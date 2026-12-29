@@ -1,12 +1,17 @@
 /**
  * @fileoverview File browser component
- * Browse Drive files and folders with navigation
+ * Browse Drive files and folders with navigation.
+ *
+ * No delete here: the route Space can reach removes a file's bytes, skips the
+ * trash, and leaves Stash listing a file nobody can open. Only Stash can
+ * publish the change to its own record.
  */
 
 import { useState, useCallback } from 'react';
 import { useDrive } from '@/services/cloistr';
 import { getDrive } from '@/services/cloistr';
 import { FileUploadModal } from '@/components/activity/FileUploadModal';
+import { config } from '@/config/environment';
 import type { DriveFile, DriveFolder } from '@/types/drive';
 
 interface FileBrowserProps {
@@ -35,8 +40,6 @@ export function FileBrowser({
     error,
     navigateTo,
     createFolder,
-    deleteFile,
-    deleteFolder,
     refresh,
   } = useDrive({ initialFolder });
 
@@ -52,18 +55,6 @@ export function FileBrowser({
     setNewFolderName('');
     setShowNewFolderInput(false);
   }, [newFolderName, createFolder]);
-
-  const handleDeleteFile = useCallback(async (file: DriveFile) => {
-    if (!confirm(`Delete "${file.name}"?`)) return;
-    await deleteFile(file.sha256);
-    setSelectedItem(null);
-  }, [deleteFile]);
-
-  const handleDeleteFolder = useCallback(async (folder: DriveFolder) => {
-    if (!confirm(`Delete folder "${folder.name}" and all its contents?`)) return;
-    await deleteFolder(folder.id);
-    setSelectedItem(null);
-  }, [deleteFolder]);
 
   const handleFileClick = useCallback((file: DriveFile) => {
     setSelectedItem(`file:${file.sha256}`);
@@ -272,22 +263,6 @@ export function FileBrowser({
                     <p className="truncate font-medium text-cloistr-light">{folder.name}</p>
                     <p className="text-xs text-cloistr-light/60">{formatDate(folder.createdAt)}</p>
                   </div>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteFolder(folder);
-                    }}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1 text-cloistr-light/40 hover:bg-cloistr-error/10 hover:text-cloistr-error"
-                  >
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                      />
-                    </svg>
-                  </button>
                 </div>
               ))}
 
@@ -344,29 +319,40 @@ export function FileBrowser({
                         </svg>
                       </button>
                     )}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteFile(file);
-                      }}
-                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1 text-cloistr-light/40 hover:bg-cloistr-error/10 hover:text-cloistr-error"
-                      title="Delete"
+                    <a
+                      href={config.driveApiUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Open ${file.name} in Stash`}
+                      title="Open in Stash"
+                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1 text-cloistr-light/40 hover:bg-cloistr-light/10 hover:text-cloistr-light"
                     >
                       <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path
                           strokeLinecap="round"
                           strokeLinejoin="round"
                           strokeWidth={2}
-                          d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                          d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
                         />
                       </svg>
-                    </button>
+                    </a>
                   </div>
                 </div>
               ))}
             </div>
           )}
         </div>
+      )}
+
+      {!isLoading && (files.length > 0 || folders.length > 0) && (
+        <p className="mt-3 text-xs text-cloistr-light/60">
+          To delete or restore something, use{' '}
+          <a href={config.driveApiUrl} target="_blank" rel="noopener noreferrer" className="text-cloistr-primary underline hover:no-underline">
+            Stash
+          </a>
+          , where it goes to the trash first.
+        </p>
       )}
 
       {/* Upload modal */}
