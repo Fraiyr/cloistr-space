@@ -250,3 +250,15 @@ export function reactionPayload(entry: EmojiEntry): { content: string; tags: str
     tags: entry.url ? [['emoji', entry.shortcode, entry.url]] : [],
   };
 }
+
+/**
+ * The custom icon a kind:7 reaction carries, if any (NIP-30): content is
+ * exactly `:shortcode:` and an `emoji` tag names that shortcode's image.
+ * Returns null for unicode reactions, "+", and a `:name:` with no tag.
+ */
+export function reactionCustomEmoji(content: string, tags: string[][]): EmojiEntry | null {
+  const m = /^:([A-Za-z0-9_-]+):$/.exec(content.trim());
+  if (!m) return null;
+  const tag = tags.find((t) => t[0] === 'emoji' && t[1] === m[1] && typeof t[2] === 'string' && t[2]);
+  return tag ? { shortcode: m[1], url: tag[2] } : null;
+}

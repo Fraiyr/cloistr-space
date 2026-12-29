@@ -430,6 +430,32 @@ describe('ThreadsView private thread', () => {
     expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('indents a deep reply by 64px at most, so it stays on a phone screen', () => {
+    const base = priv({ title: 'Fleet', at: 200 });
+    const id = (n: number) => String(n).repeat(64);
+    const messages = Array.from({ length: 9 }, (_, n) => ({
+      ...base.messages[0],
+      id: `w-${n}`,
+      rumorId: id(n),
+      parentId: n > 0 ? id(n - 1) : undefined,
+      text: `level ${n}`,
+      createdAt: 200 + n,
+    }));
+    privateFixtures = [{ ...base, messages }];
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Fleet'));
+
+    // Nested boxes: the distance from the edge is the SUM of the margins.
+    const total = (text: string) => {
+      let px = 0;
+      for (let el: HTMLElement | null = screen.getByText(text); el; el = el.parentElement) {
+        px += parseInt(el.style.marginLeft || '0', 10);
+      }
+      return px;
+    };
+    expect([0, 1, 2, 3, 4, 8].map((n) => total(`level ${n}`))).toEqual([0, 16, 32, 48, 64, 64]);
+  });
+
   it("replies sealed to that thread's own key", async () => {
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
     sendMessage.mockResolvedValue(undefined);

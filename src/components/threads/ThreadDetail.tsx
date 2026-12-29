@@ -262,10 +262,19 @@ function DetailHeader({ onBack, title, children }: { onBack: () => void; title: 
   );
 }
 
+/**
+ * One level's own indent. Replies are nested boxes, so their margins add up:
+ * each box adds only its own step, and none past level 4, keeping the total at
+ * 64px. (Giving each box its full depth's indent pushed level 8 out by 416px,
+ * past the edge of a phone.)
+ */
+function indentStep(depth: number): string {
+  return depth >= 1 && depth <= 4 ? '16px' : '0px';
+}
+
 function ReplyTree({ node, onSelect }: { node: Node; onSelect?: (n: Node) => void }) {
   return (
-    // Indent by depth, capped so a deep thread keeps a readable column on mobile.
-    <div style={{ marginLeft: `${Math.min(node.depth, 4) * 16}px` }} className="space-y-2">
+    <div style={{ marginLeft: indentStep(node.depth) }} className="space-y-2">
       <Message
         author={shortNpub(node.pubkey)}
         createdAt={node.createdAt}
@@ -289,8 +298,7 @@ interface GateContext {
 function SealedReplyTree({ node, gate }: { node: MessageNode; gate: GateContext }) {
   const request = node.grantRequest;
   return (
-    // Same indent as the public tree: capped so a deep thread stays readable on mobile.
-    <div style={{ marginLeft: `${Math.min(node.depth, 4) * 16}px` }} className="space-y-2">
+    <div style={{ marginLeft: indentStep(node.depth) }} className="space-y-2">
       <Message
         // A signed yes names the key that signed it, so it is not "unverified".
         author={node.gateYes ? shortNpub(node.gateYes.signer) : <UnverifiedSender pubkeyHex={node.pubkey} />}

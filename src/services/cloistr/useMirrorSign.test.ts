@@ -1,77 +1,180 @@
 /**
- * @fileoverview Tests for the mirror sign logic.
+ * @fileoverview The custom-icon mirror cache is ONE cache for the whole app.
  *
- * useMirrorSign is a hook; this tests only the pure-function reasoning and the
- * batch-filter logic (which URLs to send on a second call) in isolation, since
- * the fetch and signing paths are covered by integration tests.
- *
- * Key invariants this suite pins:
- *  - ok entries that are still fresh are NOT re-sent.
- *  - refused entries are NOT retried (permanent).
- *  - unreachable entries ARE re-sent (transient).
- *  - disabled short-circuits the whole batch.
+ * Each hook instance used to hold its own Map. The feed signed its icons; the
+ * post detail view, holding a separate empty Map and never calling sign(),
+ * showed every custom icon as text forever. These tests drive the real hook,
+ * not a copy of its filter logic.
  */
 
-import { describe, it, expect } from "vitest";
-import type { MirrorStatus } from "./useMirrorSign";
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { renderHook, waitFor, act } from '@testing-library/react';
 
-function pendingUrls(
-  urls: string[],
-  mirrorMap: Map<string, MirrorStatus>,
-  nowSeconds: number,
-  disabled: boolean
-): string[] {
-  if (disabled) return [];
-  return urls.filter((url) => {
-    const existing = mirrorMap.get(url);
-    if (!existing) return true;
-    if (existing.state === "ok" && existing.expiresAt > nowSeconds + 30) return false;
-    if (existing.state === "refused" || existing.state === "disabled") return false;
-    return true;
+vi.mock('@/config/environment', () => ({ config: { blossomApiUrl: 'https://files.test' } }));
+
+const createEvent = vi.fn(() => ({
+  kind: 0,
+  content: '',
+  tags: [] as string[][],
+  sign: vi.fn(async () => undefined),
+  rawEvent: () => ({ kind: 24242 }),
+}));
+vi.mock('@/services/nostr', () => ({ useNdk: () => ({ createEvent }) }));
+
+import { useMirrorSign, resetMirrorCache } from './useMirrorSign';
+
+const A = 'https://stranger.test/a.png';
+const B = 'https://stranger.test/b.png';
+
+type Reply = { status: number; body?: unknown };
+
+function mockServer(capable: boolean, reply: (urls: string[]) => Reply) {
+  const signCalls: string[][] = [];
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/.well-known/blossom')) {
+      return new Response(JSON.stringify({ features: { media_mirror: capable } }), { status: 200 });
+    }
+    const urls = JSON.parse(String(init?.body)).urls as string[];
+    signCalls.push(urls);
+    const r = reply(urls);
+    return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status });
   });
+  vi.stubGlobal('fetch', fetchMock);
+  return { fetchMock, signCalls };
 }
 
-const NOW = 1_000_000;
-const FRESH_EXPIRY = NOW + 300;
-const STALE_EXPIRY = NOW - 1;
+const allSigned = (urls: string[]): Reply => ({
+  status: 200,
+  body: {
+    signed: urls.map((u) => ({ source: u, url: `/media/mirror?u=${encodeURIComponent(u)}`, expires_at: 9_999_999_999 })),
+    rejected: [],
+  },
+});
 
-describe("useMirrorSign pending-URL filter", () => {
-  it("sends everything on a fresh map", () => {
-    const urls = ["https://a.test/a.png", "https://b.test/b.png"];
-    expect(pendingUrls(urls, new Map(), NOW, false)).toEqual(urls);
+beforeEach(() => resetMirrorCache());
+afterEach(() => vi.unstubAllGlobals());
+
+describe('useMirrorSign', () => {
+  it('a link signed on one screen is known to every other screen', async () => {
+    mockServer(true, allSigned);
+    const feed = renderHook(() => useMirrorSign());
+    const detail = renderHook(() => useMirrorSign());
+
+    await act(() => feed.result.current.sign([A]));
+
+    await waitFor(() => expect(detail.result.current.mirrorMap.get(A)?.state).toBe('ok'));
+    const hit = detail.result.current.mirrorMap.get(A);
+    expect(hit?.state === 'ok' && hit.url).toBe(`https://files.test/media/mirror?u=${encodeURIComponent(A)}`);
   });
 
-  it("skips a fresh ok entry", () => {
-    const map = new Map<string, MirrorStatus>([
-      ["https://a.test/a.png", { state: "ok", url: "/m?u=a&s=x", expiresAt: FRESH_EXPIRY }],
-    ]);
-    const result = pendingUrls(["https://a.test/a.png", "https://b.test/b.png"], map, NOW, false);
-    expect(result).toEqual(["https://b.test/b.png"]);
+  it('requests from several screens in the same tick share one signed request', async () => {
+    const { signCalls } = mockServer(true, allSigned);
+    const one = renderHook(() => useMirrorSign());
+    const two = renderHook(() => useMirrorSign());
+
+    await act(() => Promise.all([one.result.current.sign([A]), two.result.current.sign([A, B])]));
+
+    // Each request costs a signer round trip, so this is the number that matters.
+    expect(signCalls).toEqual([[A, B]]);
+    expect(createEvent).toHaveBeenCalled();
   });
 
-  it("retries an expired ok entry", () => {
-    const map = new Map<string, MirrorStatus>([
-      ["https://a.test/a.png", { state: "ok", url: "/m?u=a&s=x", expiresAt: STALE_EXPIRY }],
-    ]);
-    const result = pendingUrls(["https://a.test/a.png"], map, NOW, false);
-    expect(result).toEqual(["https://a.test/a.png"]);
+  it('does not re-send a fresh link or a refused one', async () => {
+    const { signCalls } = mockServer(true, (urls) => ({
+      status: 200,
+      body: { signed: allSigned([A]).body && (allSigned([A]).body as { signed: unknown[] }).signed, rejected: urls.includes(B) ? [{ source: B, reason: 'type' }] : [] },
+    }));
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(() => result.current.sign([A, B]));
+    await act(() => result.current.sign([A, B]));
+
+    expect(signCalls).toHaveLength(1);
+    expect(result.current.mirrorMap.get(B)?.state).toBe('refused');
   });
 
-  it("never retries a refused entry", () => {
-    const map = new Map<string, MirrorStatus>([
-      ["https://a.test/a.png", { state: "refused" }],
-    ]);
-    expect(pendingUrls(["https://a.test/a.png"], map, NOW, false)).toEqual([]);
+  it('asks the server nothing more once it says mirroring is off', async () => {
+    const { fetchMock, signCalls } = mockServer(false, allSigned);
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(() => result.current.sign([A]));
+    await act(() => result.current.sign([B]));
+
+    expect(signCalls).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // the one capability check
   });
 
-  it("retries an unreachable entry", () => {
-    const map = new Map<string, MirrorStatus>([
-      ["https://a.test/a.png", { state: "unreachable", retryAfter: NOW - 5 }],
-    ]);
-    expect(pendingUrls(["https://a.test/a.png"], map, NOW, false)).toEqual(["https://a.test/a.png"]);
+  it('marks links disabled when the sign endpoint answers 501', async () => {
+    mockServer(true, () => ({ status: 501 }));
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(() => result.current.sign([A]));
+
+    expect(result.current.mirrorMap.get(A)?.state).toBe('disabled');
   });
 
-  it("returns nothing when disabled", () => {
-    expect(pendingUrls(["https://a.test/a.png"], new Map(), NOW, true)).toEqual([]);
+  it('sends links requested while an earlier request is still being signed', async () => {
+    const { signCalls } = mockServer(true, allSigned);
+    let release!: () => void;
+    const held = new Promise<undefined>((resolve) => (release = () => resolve(undefined)));
+    createEvent.mockImplementationOnce(() => ({
+      kind: 0,
+      content: '',
+      tags: [],
+      sign: vi.fn(() => held),
+      rawEvent: () => ({ kind: 24242 }),
+    }));
+    const calls = createEvent.mock.calls.length;
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(async () => {
+      const first = result.current.sign([A]);
+      // The signer has been asked for A and has not answered yet.
+      await vi.waitFor(() => expect(createEvent.mock.calls.length).toBe(calls + 1));
+      const second = result.current.sign([B]);
+      release();
+      await Promise.all([first, second]);
+    });
+
+    expect(signCalls).toEqual([[A], [B]]);
+    expect(result.current.mirrorMap.get(B)?.state).toBe('ok');
+  });
+
+  it('a failed capability check is retried, not remembered as "off"', async () => {
+    const { signCalls, fetchMock } = mockServer(true, allSigned);
+    fetchMock.mockRejectedValueOnce(new TypeError('network down'));
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(() => result.current.sign([A]));
+    expect(signCalls).toHaveLength(0);
+    await act(() => result.current.sign([A]));
+
+    expect(result.current.mirrorMap.get(A)?.state).toBe('ok');
+  });
+
+  it('retries an unreachable link after its wait, and re-signs an expired one', async () => {
+    const start = 1_800_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start * 1000);
+    let down = true;
+    const { signCalls } = mockServer(true, (urls) =>
+      down
+        ? { status: 502 }
+        : { status: 200, body: { signed: urls.map((u) => ({ source: u, url: '/m', expires_at: start + 361 })), rejected: [] } }
+    );
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(() => result.current.sign([A]));
+    await act(() => result.current.sign([A]));
+    expect(signCalls).toHaveLength(1); // still inside the 60 s wait
+
+    down = false;
+    clock.mockReturnValue((start + 61) * 1000);
+    await act(() => result.current.sign([A]));
+    expect(result.current.mirrorMap.get(A)?.state).toBe('ok');
+
+    clock.mockReturnValue((start + 400) * 1000);
+    await act(() => result.current.sign([A]));
+    expect(signCalls).toHaveLength(3);
+    clock.mockRestore();
   });
 });

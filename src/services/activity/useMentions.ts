@@ -16,6 +16,7 @@ import {
   showsContent,
 } from './notificationKinds';
 import { inboxRelayUrls } from './inboxRelays';
+import { reactionCustomEmoji } from '@/services/social/emojiSets';
 
 /** How long to wait for the user's relay list before asking our relays alone. */
 export const RELAY_LIST_READ_TIMEOUT_MS = 8_000;
@@ -62,8 +63,14 @@ const MAX_MENTIONS = 20;
 /** Storage key for read status */
 const READ_MENTIONS_KEY = 'cloistr-read-mentions';
 
+/** A reaction's custom icon, in the shape Mention carries. */
+function customEmojiOf(event: NDKEvent): Mention['customEmoji'] {
+  const entry = reactionCustomEmoji(event.content, event.tags);
+  return entry?.url ? { shortcode: entry.shortcode, url: entry.url } : undefined;
+}
+
 /** Parse a kind:1 event into Mention */
-function parseMentionEvent(event: NDKEvent, readIds: Set<string>): Mention {
+export function parseMentionEvent(event: NDKEvent, readIds: Set<string>): Mention {
   const tags = event.tags;
 
   // Reply to (e tag with "reply" marker, or last e tag)
@@ -108,6 +115,7 @@ function parseMentionEvent(event: NDKEvent, readIds: Set<string>): Mention {
     replyTo,
     rootEvent,
     zapSats,
+    customEmoji: type === 'reaction' ? customEmojiOf(event) : undefined,
     createdAt: event.created_at || Math.floor(Date.now() / 1000),
     read: readIds.has(event.id),
   };
