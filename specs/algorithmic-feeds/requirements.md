@@ -1,8 +1,14 @@
+Status: REQUIREMENTS DRAFT
+Owner: cloistr-space
+Tier: d
+Signed-requirements:
+Signed-design:
+
 # Opt-in algorithmic feeds (Nostr DVMs) — requirements
 
-Status: **DRAFT, awaiting the operator's signature.** This feature contacts
-third parties on the user's behalf, so it is tier (d): nothing here is built until
-the operator signs the decisions in section 6.
+Awaiting the operator's signature. This feature contacts third parties on the
+user's behalf, so it is tier (d): nothing here is built until the operator signs
+the decisions in section 6.
 
 Operator, 2026-12-29: "I'd like to add a new section (I think nostr was calling
 these DVMs) where people can opt-in to an algorithmic feed."
@@ -96,13 +102,14 @@ IDs are stable; the design and tasks refer to them.
 
 | ID | Requirement |
 |---|---|
-| R-PRIV1 | Before opt-in, Space says in plain words: "When you open one of these feeds, Space sends a request to a service run by someone else. That service, and the public relays the request passes through, can see that the request was made and when. If you choose a personalised feed, they also learn whose feed it is, and can work out who you follow. Cloistr does not control these services." The same summary is one tap away inside the section at all times. |
+| R-PRIV1 | Before opt-in, Space says in plain words: "When you open one of these feeds, Space sends a request to a service run by someone else. That service, and the public relays the request passes through, can see that the request was made and when. Those relays, and the relays Space then fetches the posts from, also see your device's network address, as every website you visit does. If you choose a personalised feed, the service also learns whose feed it is, and can work out who you follow. Cloistr does not control these services." The same summary is one tap away inside the section at all times. |
 | R-PRIV2 | Each feed's card states which of these it learns: nothing about you (anonymous), your public key (personalised), any topic you typed. |
-| R-PRIV3 | **One-time keys by default.** Every request is signed by a fresh key made for that request and thrown away after the result arrives. An anonymous request therefore carries nothing that links it to the user. |
+| R-PRIV3 | **One-time keys by default.** Every request is signed by a fresh key made for that request and thrown away after the result arrives. This hides the user's Nostr identity from the feed service and the relays. It does not hide the device's network address (R-PRIV1), and it only holds together with R-PRIV8. |
 | R-PRIV4 | A **personalised** request has to name the user (whose feed to build: the documented `p` param, and the `param user` form clients actually send), even when a one-time key signs it. This is a separate per-feed choice with its own one-line warning: "This feed will know it is your feed." Off unless the user picks it. |
 | R-PRIV5 | Where the DVM announces `encryptionSupported`, personalised requests are encrypted so the relays carrying them cannot read the parameters. The copy never claims this hides anything from the DVM itself, and never calls it private. |
 | R-PRIV6 | Requests go only to relays the DVM announced plus Cloistr's relay; never to the user's full relay list. Requests to Cloistr's own feed DVM (section 5) go only to Cloistr's relay. |
 | R-PRIV7 | Space never sends the user's mute list, follow list, DMs, or anything not listed in R-PRIV2 to a DVM. |
+| R-PRIV8 | **One-time-key traffic never travels over a connection signed in as the user.** A relay connection that has signed in (NIP-42) as the user ties everything sent on it to the user, which would undo R-PRIV3. So a one-time-key request, the wait for its answer, and the fetch of the result's posts each use a relay connection that has not signed in as the user. Where a relay requires sign-in before it accepts a write (Cloistr's relay does, `AUTH_POLICY=auth-write`), that separate connection signs in as the one-time key and nothing else. A personalised request names the user anyway (R-PRIV4), so this rule is about anonymous requests, but it applies to both so the two paths cannot be confused. |
 
 ### 3.4 Slow, dead and paid DVMs
 
@@ -123,7 +130,7 @@ IDs are stable; the design and tasks refer to them.
 | AF18 | Every fetched post has its id recomputed and its signature verified on a clean copy before display. Anything that fails, or that cannot be found, is dropped silently and counted. |
 | AF19 | Only kinds Space already renders in the Social feed are shown (notes, reposts, quotes, long-form). Other kinds are dropped. A result is capped at 100 items. |
 | AF20 | Parsing is defensive: a malformed result (including the spec's own unbracketed example) is repaired if unambiguous, otherwise rejected as "this feed sent something unreadable", never a crash. |
-| AF21 | **Muted people stay hidden.** The user's NIP-51 mute list (kind 10000: people, threads, hashtags, words) is applied to every result before display, so a muted person never appears through a DVM. Space has no mute handling today (social-gap-analysis), so the mute reader is built as a shared piece the Social feed (FD6) uses too, not a copy inside this feature. |
+| AF21 | **Muted people stay hidden.** The user's NIP-51 mute list (kind 10000: people, threads, hashtags, words) is applied to every result before display, so a muted person never appears through a DVM. Depends on the shared mute support cloistr-space builds under social-spec FD6; this feature uses it and does not build its own. |
 | AF22 | Posts in an algorithmic feed render with the same card, actions and moderation as the Social feed. Each feed tab names its source ("from Trending Notes by …") so the user always knows a third party chose these. |
 
 ### 3.6 Phone layout
@@ -189,10 +196,8 @@ payment.
 
 Cost (estimates, not measured):
 
-- **Build:** about 2-3 weeks of one worker: service scaffold and deploy (2-3
-  days), public-relay ingest of a rolling 48 h window (3-4 days), scorer moved
-  and batched (2-3 days), request handling, NIP-89 announcement and tests (3-4
-  days), live proof with Space and one outside client (1-2 days).
+- **Size:** one new small service, one moved and batched scorer, a rolling 48 h
+  ingest from 3-5 public relays, and its NIP-89 announcement.
 - **Running:** one small pod (estimate 200m CPU / 256-512 MiB), a rolling 48 h
   table in the shared Postgres (estimate under 1 GB, kept small by only storing
   posts from ranked authors), and outbound connections to 3-5 public relays.
@@ -214,11 +219,9 @@ new service.
 | Q1 | A separate "Feeds" section, off until turned on, never the default feed (AF1-AF5). | **Yes**, as you described. |
 | Q2 | Requests signed by a one-time key by default; a personalised feed is a separate per-feed choice that tells the DVM it is you (R-PRIV3, R-PRIV4). | **Yes.** No other client does this for signed-in users, and it costs nothing in compatibility. |
 | Q3 | Paid feeds: show the price, never pay in v1 (AF16). | **Yes.** Only one feed asked for money and none named a price, so there is nothing to pay for yet. |
-| Q4 | Cloistr runs its own feed DVM (section 5). | **Yes, phase 2**, ~2-3 worker-weeks and one small pod. Space ships first with the vetted third-party feeds. |
+| Q4 | Cloistr runs its own feed DVM (section 5). | **Yes, phase 2**, one small new service and one small pod. Space ships first with the vetted third-party feeds. |
 | Q5 | Browse shows only vetted feeds by default (in your web of trust, recommended by someone you follow, or on Cloistr's short list), the rest behind "Show all" (AF7). Cloistr's list starts as the feeds that answered our test. | **Yes.** Over 95% of announcements do not answer. |
 | Q6 | The subscription list syncs across devices, encrypted to the user's own key (AF10). | **Yes**, rather than device-only. Nobody can read which feeds a user follows. |
 
-One dependency the operator should know about, not a decision: Space has no mute
-support at all today. "Muted people stay hidden" (AF21) means building it first,
-as a shared piece the Social feed also needs (social-spec FD6, already a
-pre-launch gap).
+One dependency, not a decision: Space has no mute support today. AF21 depends on
+the shared mute support cloistr-space builds under social-spec FD6.

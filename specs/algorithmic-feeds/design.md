@@ -1,7 +1,13 @@
+Status: REQUIREMENTS DRAFT
+Owner: cloistr-space
+Tier: d
+Signed-requirements:
+Signed-design:
+
 # Opt-in algorithmic feeds — design
 
-Status: **DRAFT, written on the recommended answers in `requirements.md`
-section 6, before the operator has signed.** If an answer changes, the sections
+Draft, written on the recommended answers in `requirements.md` section 6,
+before the operator has signed. If an answer changes, the sections
 marked with that question change with it. Requirement IDs (AF*, R-PRIV*) refer
 to `requirements.md`.
 
@@ -15,7 +21,6 @@ All logic is pure TypeScript under `src/services/feeds/`, taking the existing
 calls hooks.
 
 ```
-src/services/moderation/muteList.ts     shared: read + apply NIP-51 mutes (AF21, social FD6)
 src/services/feeds/
   types.ts           FeedRef, FeedInfo, FeedRun, FeedOutcome, FeedPrefs
   directory.ts       discover + vet feed announcements (AF6, AF7)
@@ -102,6 +107,14 @@ A feed is identified by its NIP-89 address: `FeedRef = "31990:<dvm-pubkey>:<d>"`
 4. `answerRelays` = the feed's announced relays (first 4) + Cloistr's relay. The
    request is published only there (R-PRIV6). For Cloistr's own feed DVM, only
    Cloistr's relay.
+4a. **Separate connections (R-PRIV8).** The request, the answer subscription
+   (step 5) and the post fetches (section 5) use a dedicated nostr-tools pool,
+   not Space's NDK instance, so they never share a socket that has signed in as
+   the user. If a relay sends an AUTH challenge on that pool, it is answered only
+   with the one-time key of the request in flight; for post fetches, which have
+   no request key, the pool makes a fresh one-time key per resolve. The pool is
+   closed when the request settles. A test asserts no AUTH event signed by the
+   user's key is ever sent on this pool.
 5. Subscribe on the same relays: kinds `[6300, 7000]`, `authors: [dvm]`,
    `#e: [requestId]`, `since: now - 10`. **A result from any other author, or
    not tagged with our request id, is ignored (AF16a).** Every incoming event is
@@ -131,7 +144,7 @@ A feed is identified by its NIP-89 address: `FeedRef = "31990:<dvm-pubkey>:<d>"`
    hint?]` with a 64-hex id and `["a", "k:pubkey:d", hint?]`. Anything else is
    dropped. Nothing parseable → `unreadable`. Cap at 100 refs (AF19).
 2. **Ignore any event bodies** the DVM includes (AF17).
-3. **Fetch** by id and by address from the result's relay hints, the feed's
+3. **Fetch**, over the separate pool of section 4 step 4a, by id and by address from the result's relay hints, the feed's
    relays, and the user's read relays, in one batched filter per relay (ids are
    chunked by 50). The 2026-12-29 test found a quarter of posts were not on the
    big three relays, so hints matter.
@@ -147,17 +160,14 @@ A feed is identified by its NIP-89 address: `FeedRef = "31990:<dvm-pubkey>:<d>"`
    against the reposted author too. Applied before anything renders.
 7. Return events in the DVM's order, plus the drop counts.
 
-### Mute list (shared, `services/moderation/muteList.ts`)
+### Mute list (dependency: social FD6)
 
-- `readMuteList(signer, relay, pubkey)`: kind 10000, newest. Public items from
-  tags (`p`, `e`, `t`, `word`); private items from `content`, decrypted with
-  `nip44Decrypt`, falling back to `nip04Decrypt` (NIP-51 allows both). A failed
-  decrypt keeps the public items and reports `privateUnreadable: true`.
-- `applyMutes(events, mutes)` is pure and synchronous.
-- Kind 10000 is a replaceable list on the author's relays: route it outbox
-  (`relayRouting.ts` new row).
-- Built here first, adopted by `useFeed.ts` as the first step of social FD6. It
-  only reads; mute and unmute actions are FD6's own work.
+Uses the shared mute support cloistr-space builds under social-spec FD6, which
+this design assumes exposes a pure read of the user's kind 10000 list (public
+tags and the encrypted private part) and a pure `applyMutes(events, mutes)`
+covering people, threads, hashtags and words, reposts included. This feature
+builds no mute code of its own. Until FD6 lands, the feeds section does not ship
+(AF21 is not optional).
 
 ## 6. Health and cache (AF13, AF14)
 
@@ -233,7 +243,7 @@ unsubscribe(signer, relay, ref): Promise<PrefsWrite>
 listFeeds(relay, { viewerPubkey, follows, showAll }): Promise<FeedInfo[]>
 requestFeed(ref, opts, relay): AsyncIterable<FeedRunState>   // ends in a FeedOutcome
 resolveResult(result, { mutes, relay }): Promise<ResolvedFeed>
-readMuteList(signer, relay, pubkey): Promise<MuteListRead>   // from services/moderation
+// mute read and applyMutes come from the FD6 shared module
 ```
 
 Every function refuses (`{ ok: false, reason: 'disabled' }`) when prefs say off,
@@ -272,8 +282,8 @@ Each written before its fix and shown failing (repo practice):
    without throwing (AF20).
 4. A result id whose fetched event has a bad signature, or a mismatched id, is
    dropped (AF18).
-5. A muted author, a muted hashtag, a muted word, and a repost of a muted author
-   are all absent from resolved results (AF21).
+5. With FD6's mute support, a muted author, a muted hashtag, a muted word, and a
+   repost of a muted author are all absent from resolved results (AF21).
 6. No answer: `slow` at 10 s, `no-answer` at 30 s, a late answer at 45 s still
    resolves (AF12), using fake timers.
 7. `payment-required` produces the state and no other network call (AF16).
@@ -283,6 +293,8 @@ Each written before its fix and shown failing (repo practice):
 9. Opt-out clears cache and health and drops in-flight requests (AF3).
 10. A 31990 read with `#k=5300` is not routed to own relays only (section 3).
 11. The default-feed selector offers no algorithmic feed (AF4).
+12. On the separate pool, an AUTH challenge is answered only with a one-time key,
+    never the user's (R-PRIV8).
 
 ## 12. Cloistr's own feed DVM (Q4)
 
