@@ -55,6 +55,10 @@ import type { NDKEvent } from "@nostr-dev-kit/ndk";
 const MIRROR_SIGN_PATH = "/media/mirror/sign";
 /** Links are minted with 5-minute leeway so we do not re-sign mid-session. */
 const EXPIRY_SECONDS = 300;
+/** A signer that has not answered by now is treated as not answering. */
+export const SIGN_TIMEOUT_MS = 30_000;
+/** Most links in one request. */
+export const MAX_BATCH = 50;
 
 export type MirrorStatus =
   | { state: "ok"; url: string; expiresAt: number }
@@ -147,6 +151,17 @@ const queued = new Set<string>();
 const inFlight = new Set<string>();
 let flushing: Promise<void> | null = null;
 let latestCreateEvent: CreateEvent | null = null;
+/** Goes up on every reset, so work begun for the previous account stops. */
+let generation = 0;
+
+/** Reject when the signer never answers, or every later icon would wait on it. */
+function signInTime(event: NDKEvent): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The signer did not answer in time.')), SIGN_TIMEOUT_MS);
+  });
+  return Promise.race([event.sign(), late]).finally(() => clearTimeout(timer));
+}
 
 /** URLs worth sending: not fresh, not permanently refused, not already on their way. */
 function needsSigning(url: string, now: number): boolean {
@@ -160,6 +175,7 @@ function needsSigning(url: string, now: number): boolean {
 }
 
 async function signBatch(pending: string[], createEvent: CreateEvent): Promise<void> {
+  const mine = generation;
   const now = Math.floor(Date.now() / 1000);
   useMirrorStore.setState({ isSigning: true });
   try {
@@ -174,7 +190,9 @@ async function signBatch(pending: string[], createEvent: CreateEvent): Promise<v
       ["expiration", String(now + EXPIRY_SECONDS)],
     ];
 
-    await event.sign();
+    await signInTime(event);
+    // Signed as someone who has since signed out: do not use it.
+    if (mine !== generation) return;
 
     const rawEvent = event.rawEvent();
     const authHeader = `Nostr ${btoa(JSON.stringify(rawEvent))}`;
@@ -188,6 +206,7 @@ async function signBatch(pending: string[], createEvent: CreateEvent): Promise<v
       },
       body: JSON.stringify({ urls: pending }),
     });
+    if (mine !== generation) return;
 
     // 501 = explicitly disabled. 404 = endpoint absent (pre-mirror server,
     // deploy window, or a third-party Blossom impl that never had it).
@@ -218,6 +237,7 @@ async function signBatch(pending: string[], createEvent: CreateEvent): Promise<v
     }
 
     const body: SignResponse = await res.json();
+    if (mine !== generation) return;
     const results = new Map<string, MirrorStatus>();
     for (const item of body.signed) {
       results.set(item.source, {
@@ -233,22 +253,25 @@ async function signBatch(pending: string[], createEvent: CreateEvent): Promise<v
     }
     setEntries([...results.keys()], (url) => results.get(url));
   } catch {
-    // Network-level failure -- transient.
+    if (mine !== generation) return;
+    // Network failure or a silent signer -- transient.
     const retryAfter = Math.floor(Date.now() / 1000) + 60;
     const known = useMirrorStore.getState().map;
     setEntries(pending, (url) => (known.has(url) ? undefined : { state: "unreachable", retryAfter }));
   } finally {
-    useMirrorStore.setState({ isSigning: false });
+    if (mine === generation) useMirrorStore.setState({ isSigning: false });
   }
 }
 
 /** Send everything queued this tick as one request. */
 async function flush(): Promise<void> {
+  const mine = generation;
   // Let every caller in this tick add its URLs first.
   await Promise.resolve();
   try {
     if (!capability) capability = checkMirrorCapability(config.blossomApiUrl);
     const capable = await capability;
+    if (mine !== generation) return;
     if (!capable) {
       // Only a server's answer turns icons off; a failed check is asked again.
       if (capable === false) disabled = true;
@@ -258,21 +281,24 @@ async function flush(): Promise<void> {
     }
     // A signer can take seconds. Links requested meanwhile land in `queued`,
     // so keep going until it is empty or they would never be sent.
-    while (queued.size > 0 && !disabled) {
+    while (mine === generation && queued.size > 0 && !disabled) {
       const createEvent = latestCreateEvent;
       const now = Math.floor(Date.now() / 1000);
-      const pending = [...queued].filter((url) => needsSigning(url, now));
-      queued.clear();
-      if (pending.length === 0 || !createEvent) return;
+      const pending = [...queued].filter((url) => needsSigning(url, now)).slice(0, MAX_BATCH);
+      if (pending.length === 0 || !createEvent) {
+        queued.clear();
+        return;
+      }
+      pending.forEach((url) => queued.delete(url));
       pending.forEach((url) => inFlight.add(url));
       try {
         await signBatch(pending, createEvent);
       } finally {
-        pending.forEach((url) => inFlight.delete(url));
+        if (mine === generation) pending.forEach((url) => inFlight.delete(url));
       }
     }
   } finally {
-    flushing = null;
+    if (mine === generation) flushing = null;
   }
 }
 
@@ -286,8 +312,9 @@ function requestSign(urls: string[], createEvent: CreateEvent): Promise<void> {
   return flushing;
 }
 
-/** Test seam: forget everything, as a fresh page load would. */
+/** Forget everything, as a fresh page load would. Called when the account changes. */
 export function resetMirrorCache(): void {
+  generation += 1;
   disabled = false;
   capability = null;
   queued.clear();

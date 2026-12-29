@@ -19,6 +19,7 @@ import {
 import { useSharedSessionMaybe } from '@cloistr/ui/components';
 import { useAuthStore } from '@/stores/authStore';
 import { config } from '@/config/environment';
+import { resetMirrorCache } from '@/services/cloistr/useMirrorSign';
 import { useContactsStore } from '@/stores/contactsStore';
 import { clearAll as clearCache } from '@/services/cache';
 import { clearTriedWraps } from '@/services/threads/triedWraps';
@@ -147,7 +148,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useIdentityChange(
     useCallback(
       (event: { pubkey: string }) => {
-        if (useContactsStore.getState().owner !== event.pubkey) resetContacts(event.pubkey);
+        if (useContactsStore.getState().owner === event.pubkey) return;
+        resetContacts(event.pubkey);
+        resetMirrorCache();
       },
       [resetContacts]
     )
@@ -180,7 +183,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 3. Start an empty, unread contact list owned by the new key, unless
     //    useIdentityChange already did -- resetting again would mark a list
     //    the new key's sync has just read as unread.
-    if (useContactsStore.getState().owner !== activePubkey) resetContacts(activePubkey);
+    if (useContactsStore.getState().owner !== activePubkey) {
+      resetContacts(activePubkey);
+      resetMirrorCache();
+    }
   }, [shared.authState, shared.signer, storeLogin, resetContacts]);
 
   // Check for NIP-07 extension on mount
@@ -447,6 +453,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // And the in-memory contact list, CRDT and pending changes with it, so
       // the next key to sign in in this tab starts from nothing.
       useContactsStore.getState().resetFor(null);
+      resetMirrorCache();
       storeLogout();
     }
   }, [signer, storeLogout]);
