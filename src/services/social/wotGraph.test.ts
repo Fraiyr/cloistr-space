@@ -6,8 +6,7 @@ import {
   fetchFollowLists,
   splitAuthorFilters,
   isWotCacheFresh,
-  WOT_CACHE_TTL_MS,
-} from './wotGraph';
+  WOT_CACHE_TTL_MS, nextPageUntil } from './wotGraph';
 
 /** Deterministic 64-char hex pubkey, sortable by `n`. */
 function pk(n: number): string {
@@ -437,5 +436,17 @@ describe('isWotCacheFresh', () => {
   it('uses the floor of 3 for small follow counts', () => {
     expect(isWotCacheFresh(NOW, 10, 13, NOW)).toBe(true);
     expect(isWotCacheFresh(NOW, 10, 14, NOW)).toBe(false);
+  });
+});
+
+describe('nextPageUntil', () => {
+  const chunk = (n: number, oldest: number) => ({ ids: new Set(Array.from({ length: n }, (_, i) => `${oldest}-${i}`)), oldest });
+  it('continues from the newest edge among full chunks, else from the oldest post', () => {
+    expect(nextPageUntil([chunk(4, 800), chunk(4, 600), chunk(1, 100)], 4, 1000)).toBe(800);
+    expect(nextPageUntil([chunk(3, 800), chunk(1, 100)], 4, 1000)).toBe(100);
+  });
+  it('always moves on, and stays put when nothing came', () => {
+    expect(nextPageUntil([chunk(4, 1000)], 4, 1000)).toBe(999);
+    expect(nextPageUntil([chunk(0, Infinity)], 4, 1000)).toBe(1000);
   });
 });

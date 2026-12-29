@@ -72,11 +72,11 @@ export function widenRelays(previous: string[], current: string[]): string[] {
 /**
  * Whether this feed mode needs an explicit relay set.
  *
- * Only global. following and wot carry authors, so NDK's outbox routing already
- * spans the right relays for them -- overriding it would make their feeds WORSE
- * by confining them to relays we happen to be connected to rather than the ones
- * their authors actually write to.
+ * global, because it carries no authors. wot, because it carries up to a
+ * thousand: outbox routing would open a connection to every relay any of them
+ * writes to. following does not: its authors are the user's own choice, few
+ * enough for outbox routing to find each on the relays they write to.
  */
 export function needsExplicitRelays(mode: string): boolean {
-  return mode === 'global';
+  return mode === 'global' || mode === 'wot';
 }

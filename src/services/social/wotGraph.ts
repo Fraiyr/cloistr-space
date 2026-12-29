@@ -206,7 +206,9 @@ export function computeWotAuthors(
   }
 
   if (threshold === 1) {
-    extras = capDomination(extras, listsFound, MIN_EXTRAS);
+    // Twice what can be used is plenty to choose from, and keeps the trimming
+    // below quick when one list names thousands of people.
+    extras = capDomination(extras.slice(0, MAX_AUTHORS * 2), listsFound, MIN_EXTRAS);
   }
 
   let toppedUp = false;
@@ -364,6 +366,27 @@ export function splitAuthorFilters(
   }
 
   return groups;
+}
+
+/** What one author chunk returned for the page being read. */
+export interface ChunkPage {
+  ids: Set<string>;
+  oldest: number;
+}
+
+/**
+ * Where the next page starts. A chunk that returned its full limit may hold
+ * more just below its own oldest post, so the next page starts from the
+ * NEWEST such edge: starting from the oldest post received would skip what the
+ * busier chunks had left. Posts seen twice are dropped by id.
+ */
+export function nextPageUntil(chunks: ChunkPage[], limit: number, current: number): number {
+  const got = chunks.filter((c) => c.ids.size > 0);
+  if (got.length === 0) return current;
+  const full = got.filter((c) => c.ids.size >= limit);
+  const edge = full.length > 0 ? Math.max(...full.map((c) => c.oldest)) : Math.min(...got.map((c) => c.oldest));
+  // Always move, or a second with more posts than the limit would stop paging.
+  return edge < current ? edge : current - 1;
 }
 
 // ---- Cache freshness --------------------------------------------------------
