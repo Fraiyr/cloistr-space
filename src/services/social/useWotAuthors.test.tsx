@@ -28,6 +28,9 @@ vi.mock('@/services/cache', () => ({
   loadWotSet: async (owner: string) => saved.get(owner) ?? null,
   saveWotSet: vi.fn(async (set: { pubkey: string }) => void saved.set(set.pubkey, set)),
 }));
+// The real list is a product decision and changes; these tests are not about it.
+const seed = vi.hoisted(() => [] as string[]);
+vi.mock('@/config/wotSeed', () => ({ WOT_SEED: seed }));
 const { useWotAuthors, CONTACTS_WAIT_MS } = await import('./useWotAuthors');
 
 const list = (author: string, names: string[]) => ({
@@ -40,6 +43,7 @@ const EXTRAS = Array.from({ length: 40 }, (_, n) => pk(100 + n));
 
 beforeEach(() => {
   saved.clear();
+  seed.length = 0;
   state.pubkey = ALICE;
   state.loadedFor = ALICE;
   follow(BOB);
@@ -109,6 +113,15 @@ describe('useWotAuthors', () => {
   it('does nothing while another tab is open', async () => {
     renderHook(() => useWotAuthors(false));
     await act(async () => {});
+    expect(state.read).not.toHaveBeenCalled();
+  });
+
+  it('suggests the starter list to someone who follows nobody', async () => {
+    seed.push(pk(900), pk(901));
+    follow();
+    const { result } = renderHook(() => useWotAuthors(true));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    expect(result.current).toMatchObject({ authors: [pk(900), pk(901)], usedFallback: true });
     expect(state.read).not.toHaveBeenCalled();
   });
 });
