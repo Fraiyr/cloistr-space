@@ -40,10 +40,16 @@ export function nestMessages(messages: StandaloneMessage[]): MessageNode[] {
     unique.push(m);
   }
 
+  // The kit points at a message by its own id for it (UnwrappedMessage.kitId).
+  // Never let that shadow a message whose real id it is.
+  const byAnyId = new Map(byRumor);
+  for (const m of byRumor.values()) if (m.kitId && !byAnyId.has(m.kitId)) byAnyId.set(m.kitId, m);
+
   const TOP = '';
   const childrenOf = new Map<string, StandaloneMessage[]>();
   for (const m of unique) {
-    const parent = m.parentId && m.parentId !== m.rumorId && byRumor.has(m.parentId) ? m.parentId : TOP;
+    const answered = m.parentId ? byAnyId.get(m.parentId) : undefined;
+    const parent = answered && answered !== m ? answered.rumorId! : TOP;
     const bucket = childrenOf.get(parent);
     if (bucket) bucket.push(m);
     else childrenOf.set(parent, [m]);

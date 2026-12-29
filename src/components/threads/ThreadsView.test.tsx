@@ -9,6 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { PublicThreadItem, StandaloneThread } from '@/services/threads';
+import type { Reaction } from '@/services/threads/replyRanking';
 import { shortNpub } from './sealedParts';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
@@ -66,6 +67,7 @@ vi.mock('@/services/threads', async () => {
       allAdminPubkeys: [],
       sealedReader: reader,
       isLoading: false,
+      publicReplies,
       error: null,
     }),
     matchesSearch: list.matchesSearch,
@@ -80,6 +82,10 @@ vi.mock('@/services/threads', async () => {
 vi.mock('@/services/nostr', () => ({
   useHeadlessAdapters: () => ({ signer: fakeSigner, relay: fakeRelay }),
 }));
+
+let publicReactions: Reaction[] = [];
+let publicReplies = 'ready';
+vi.mock('@/services/threads/useThreadReactions', () => ({ useThreadReactions: () => publicReactions }));
 
 vi.mock('@/services/threads/pendingKeyOffers', () => ({
   usePendingKeyWraps: () => pendingKeyWraps,
@@ -178,6 +184,8 @@ beforeEach(() => {
   replyToPublicThread.mockReset();
   archivePublicThread.mockReset();
   sendMessage.mockReset();
+  publicReactions = [];
+  publicReplies = 'ready';
   sendGateYes.mockReset();
   authState.signer = null;
   authState.pubkey = ME;
@@ -457,6 +465,7 @@ describe('ThreadsView private thread', () => {
   });
 
   it("replies sealed to that thread's own key", async () => {
+    authState.signer = fakeSigner;
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
     sendMessage.mockResolvedValue(undefined);
     render(<ThreadsView />);
@@ -464,10 +473,54 @@ describe('ThreadsView private thread', () => {
 
     fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'ack' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('ack', ME, 'd'.repeat(64)));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('ack', authState.signer, 'd'.repeat(64), null));
+  });
+
+  it('answers the exact private comment whose Reply was clicked, at depth 2', async () => {
+    authState.signer = fakeSigner;
+    const id = (c: string) => c.repeat(64);
+    const base = priv({ title: 'Fleet', at: 200 });
+    const msg = (n: number, over: Partial<StandaloneMessage>) => ({
+      ...base.messages[0], id: `w-${n}`, text: `level ${n}`, createdAt: 200 + n, rumorKind: 14, verified: true, ...over,
+    });
+    privateFixtures = [{ ...base, messages: [
+      msg(0, { rumorId: id('0'), pubkey: OTHER }),
+      msg(1, { rumorId: id('1'), parentId: id('0'), rootId: id('0'), rootPubkey: OTHER, rootKind: 14 }),
+      msg(2, { rumorId: id('2'), parentId: id('1'), rootId: id('0'), rootPubkey: OTHER, rootKind: 14, pubkey: OTHER }),
+    ] }];
+    sendMessage.mockResolvedValue(undefined);
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Fleet'));
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply' })[2]);
+    expect(screen.getByText(/Replying to/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'deeper' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    await waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith('deeper', fakeSigner, 'd'.repeat(64), {
+        parentId: id('2'), parentPubkey: OTHER, parentKind: 14, rootId: id('0'), rootPubkey: OTHER, rootKind: 14,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText(/Replying to/)).toBeNull());
+  });
+
+  it('shows a proven sender without the unverified mark, and offers no Reply on an older message', () => {
+    const base = priv({ title: 'Fleet', at: 200 });
+    privateFixtures = [{ ...base, messages: [
+      { ...base.messages[0], id: 'v2', text: 'proven', rumorId: 'e'.repeat(64), verified: true },
+      { ...base.messages[0], id: 'v1', text: 'claimed', rumorId: undefined, verified: false },
+    ] }];
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Fleet'));
+
+    expect(screen.getAllByText('unverified')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Reply' })).toHaveLength(1);
+    expect(screen.getByText(/Older message/)).toBeInTheDocument();
   });
 
   it('shows the relay’s reason when a send fails, and keeps the text', async () => {
+    authState.signer = fakeSigner;
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
     sendMessage.mockRejectedValue(new Error('rate-limited: slow down'));
     render(<ThreadsView />);
@@ -628,5 +681,73 @@ describe('ThreadsView gate requests', () => {
     openThread([messageSaying(JSON.stringify(env), 'tampered')]);
     expect(screen.queryByRole('button', YES_BUTTON)).toBeNull();
     expect(screen.queryByText('something else entirely')).toBeNull();
+  });
+});
+
+describe('collapsing, counting and sorting replies', () => {
+  const id = (n: number) => String(n).repeat(64);
+  const like = (targetId: string, pubkey: string, content = '+'): Reaction => ({ targetId, pubkey, content, createdAt: 1 });
+
+  /** root > 1 > (2 > 4, 3): the same shape in both kinds of thread. */
+  function openPublic() {
+    const node = (n: number, depth: number, replies: unknown[] = []) => ({
+      id: id(n), pubkey: OTHER, groupId: '', content: `level ${n}`, createdAt: n, rootId: id(9), parentId: id(9), depth, replies,
+    });
+    const item = pub({ id: id(9), title: 'Tree', at: 100 });
+    item.thread.replies = [node(1, 1, [node(2, 2, [node(4, 3)]), node(3, 2)])] as never;
+    publicFixtures = [item];
+  }
+  function openPrivate(reactions: Reaction[] = []) {
+    const base = priv({ title: 'Tree', at: 200 });
+    const m = (n: number, parent?: number) => ({
+      ...base.messages[0], id: `w-${n}`, text: `level ${n}`, createdAt: n, rumorId: id(n), parentId: parent ? id(parent) : undefined, verified: true,
+    });
+    privateFixtures = [{ ...base, messages: [m(1), m(2, 1), m(3, 1), m(4, 2)], reactions }];
+  }
+  const shown = () => screen.getAllByText(/^level \d$/).map((e) => e.textContent);
+
+  it.each([['public', openPublic], ['private', () => openPrivate()]] as const)(
+    'hides a %s branch and says how many replies it holds, at any depth',
+    (_kind, open) => {
+      open();
+      render(<ThreadsView />);
+      fireEvent.click(screen.getByText('Tree'));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Hide 3 replies' }));
+      expect(shown()).toEqual(['level 1']);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show 3 replies' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Hide 1 reply' }));
+      expect(shown()).toEqual(['level 1', 'level 2', 'level 3']);
+      expect(screen.getByRole('button', { name: 'Show 1 reply' })).toHaveAttribute('aria-expanded', 'false');
+    },
+  );
+
+  it('puts a reply people reacted to first, below the top level too, and shows no number for it', () => {
+    openPrivate([like(id(3), 'e'.repeat(64)), like(id(3), 'f'.repeat(64))]);
+    const other = { ...privateFixtures[0].messages[0], id: 'w-5', text: 'level 5', createdAt: 5, rumorId: id(5) };
+    privateFixtures[0].messages.push(other);
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Tree'));
+    expect(shown()).toEqual(['level 1', 'level 3', 'level 2', 'level 4', 'level 5']);
+    expect(document.body.textContent).not.toMatch(/point|score|karma|like/i);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Oldest' }));
+    expect(shown()).toEqual(['level 1', 'level 2', 'level 4', 'level 3', 'level 5']);
+    fireEvent.click(screen.getByRole('button', { name: 'Newest' }));
+    expect(shown()).toEqual(['level 5', 'level 1', 'level 3', 'level 2', 'level 4']);
+  });
+
+  it('says whether a public thread has no replies, is loading them, or could not get them', () => {
+    publicFixtures = [pub({ id: id(9), title: 'Quiet', at: 100 })];
+    const { rerender } = render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Quiet'));
+    expect(screen.getByText('No replies yet.')).toBeInTheDocument();
+    publicReplies = 'loading';
+    rerender(<ThreadsView />);
+    expect(screen.getByText('Loading replies…')).toBeInTheDocument();
+    publicReplies = 'unreachable';
+    rerender(<ThreadsView />);
+    expect(screen.getByText("Could not load this thread's replies.")).toBeInTheDocument();
   });
 });
