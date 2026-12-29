@@ -177,4 +177,58 @@ describe('useMirrorSign', () => {
     expect(signCalls).toHaveLength(3);
     clock.mockRestore();
   });
+
+  it('a signer that never answers does not block later icons', async () => {
+    vi.useFakeTimers();
+    try {
+      const { signCalls } = mockServer(true, allSigned);
+      createEvent.mockImplementationOnce(() => ({
+        kind: 0, content: '', tags: [], sign: vi.fn(() => new Promise<undefined>(() => {})), rawEvent: () => ({ kind: 24242 }),
+      }));
+      const { result } = renderHook(() => useMirrorSign());
+
+      act(() => void result.current.sign([A]));
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      act(() => void result.current.sign([B]));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+
+      expect(signCalls).toEqual([[B]]);
+      expect(result.current.mirrorMap.get(A)?.state).toBe('unreachable');
+      expect(result.current.isSigning).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends at most 50 links in one request, and sends them all', async () => {
+    const { signCalls } = mockServer(true, allSigned);
+    const urls = Array.from({ length: 120 }, (_, n) => `https://stranger.test/${n}.png`);
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(() => result.current.sign(urls));
+
+    expect(signCalls.map((c) => c.length)).toEqual([50, 50, 20]);
+    expect(signCalls.flat()).toEqual(urls);
+  });
+
+  it('a request still out when the account changes writes nothing into the next one', async () => {
+    const { signCalls } = mockServer(true, allSigned);
+    let release!: () => void;
+    const held = new Promise<undefined>((resolve) => (release = () => resolve(undefined)));
+    const calls = createEvent.mock.calls.length;
+    createEvent.mockImplementationOnce(() => ({ kind: 0, content: '', tags: [], sign: vi.fn(() => held), rawEvent: () => ({ kind: 24242 }) }));
+    const { result } = renderHook(() => useMirrorSign());
+
+    await act(async () => {
+      const old = result.current.sign([A]);
+      await vi.waitFor(() => expect(createEvent.mock.calls.length).toBe(calls + 1));
+      resetMirrorCache();
+      const next = result.current.sign([B]);
+      release();
+      await Promise.all([old, next]);
+    });
+
+    expect(signCalls).toEqual([[B]]);
+    expect([...result.current.mirrorMap.keys()]).toEqual([B]);
+  });
 });
