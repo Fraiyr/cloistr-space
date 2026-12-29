@@ -25,6 +25,7 @@ import { decryptThreadContent, type ThreadKeyStore } from './threadKeyStore';
 import { parseFleetEnvelope } from './fleetEnvelope';
 import { parseGateYes, type GateRequest } from './gateRequest';
 import type { UnwrappedHandoff, UnwrappedMessage } from './giftWrap';
+import type { Reaction } from './replyRanking';
 import { getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
 
@@ -48,6 +49,14 @@ export interface StandaloneMessage {
   rumorId?: string;
   /** Wrap mode, v2 only: the rumor id of the message this one answers. */
   parentId?: string;
+  /** Wrap mode, v2 only: what a reply to this message must carry. See UnwrappedMessage. */
+  rootId?: string;
+  rootPubkey?: string;
+  rootKind?: number;
+  rumorKind?: number;
+  kitId?: string;
+  /** The sender signed this message; without it `pubkey` is only a claim. */
+  verified?: boolean;
   /** A kit gate request the envelope carries, only when its id covers its text. */
   grantRequest?: GateRequest | null;
   /**
@@ -84,6 +93,8 @@ export interface StandaloneThread {
   lastActivity: number;
   /** The newest message's time is approximate. */
   lastActivityApprox: boolean;
+  /** Sealed reactions to its messages; they order replies and are never shown. */
+  reactions?: Reaction[];
 }
 
 interface RawEvent {
@@ -150,6 +161,24 @@ export function groupStandalone(messages: StandaloneMessage[]): StandaloneThread
   return threads.sort((a, b) => b.lastActivity - a.lastActivity);
 }
 
+/** Rumor kinds that are text someone wrote: the kit's 14, a thread root, a reply. */
+const MESSAGE_KINDS = new Set([14, 11, THREAD_KIND]);
+
+/** A sealed reaction in a thread the user holds, or null. Only a proven sender's counts. */
+export function acceptWrappedReaction(
+  msg: UnwrappedMessage,
+  ctx: { keyStore: Pick<ThreadKeyStore, 'has'> },
+): (Reaction & { threadKey: string }) | null {
+  if (msg.rumorKind !== 7 || !msg.verified || !msg.parentId || !ctx.keyStore.has(msg.threadId)) return null;
+  return {
+    threadKey: `sealed:${msg.threadId}`,
+    targetId: msg.parentId,
+    pubkey: msg.authorHex,
+    content: msg.plaintext,
+    createdAt: msg.createdAt,
+  };
+}
+
 /**
  * A wrap-mode message (kind 1059), already opened by the bucket reader with a
  * held key. It joins the same conversation as that thread's kind:1111s.
@@ -157,15 +186,18 @@ export function groupStandalone(messages: StandaloneMessage[]): StandaloneThread
  * The key is checked again here because the reader's list outlives a key: one
  * signed out, or replaced by another key's, must take its messages with it.
  *
- * The author is what the sender wrote inside the encryption, not a signature:
- * the wrap is signed by a one-time key. Anyone holding the thread key can name
- * any author, which is the same trust the Sealed box already extends.
+ * The wrap is signed by a one-time key, so the author comes from inside it: a
+ * v2 message's seal proves it (`verified`), a v1 message only claims it, and
+ * anyone holding the thread key can claim to be any author.
  */
 export function acceptWrapped(
   msg: UnwrappedMessage,
   ctx: { keyStore: ThreadKeyStore; threadIds: Map<string, string> }
 ): StandaloneMessage | null {
   if (!ctx.keyStore.has(msg.threadId)) return null;
+  // A sealed rumor can also be a reaction, a status label or a member change
+  // (threads.md 3.1). None of those is something anyone said.
+  if (msg.rumorKind !== undefined && !MESSAGE_KINDS.has(msg.rumorKind)) return null;
   const { envelope, gateYes, grantRequest, text } = readable(msg.plaintext);
   return {
     id: msg.wrapId,
@@ -180,6 +212,12 @@ export function acceptWrapped(
     projectId: null,
     rumorId: msg.rumorId,
     parentId: msg.parentId,
+    rootId: msg.rootId,
+    rootPubkey: msg.rootPubkey,
+    rootKind: msg.rootKind,
+    rumorKind: msg.rumorKind,
+    kitId: msg.kitId,
+    verified: msg.verified,
     grantRequest,
     gateYes,
   };

@@ -16,18 +16,20 @@
 import { useCallback } from 'react';
 import { useNdk } from '@/services/nostr';
 import {
-  publishMessage,
+  publishSealedMessage,
   publishKeyHandoff,
   publishGateYes,
 } from './threadPublish';
 import type { GateYesSigner } from './gateRequest';
+import type { SealedReplyTarget, SealingSigner } from './giftWrap';
 
 export interface BucketWriterReturn {
+  /** Send a message, or a reply when `target` is given, sealed by the user's signer. */
   sendMessage: (
     plaintext: string,
-    authorPubkey: string,
+    signer: SealingSigner,
     threadSecretHex: string,
-    nowSec?: number,
+    target?: SealedReplyTarget | null,
   ) => Promise<void>;
 
   grantKey: (
@@ -51,11 +53,11 @@ export function useBucketWriter(): BucketWriterReturn {
   const sendMessage = useCallback(
     async (
       plaintext: string,
-      authorPubkey: string,
+      signer: SealingSigner,
       threadSecretHex: string,
-      nowSec?: number,
+      target: SealedReplyTarget | null = null,
     ) => {
-      await publishMessage(plaintext, authorPubkey, threadSecretHex, { nowSec });
+      await publishSealedMessage(plaintext, signer, threadSecretHex, target);
     },
     [],
   );

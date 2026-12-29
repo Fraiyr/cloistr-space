@@ -32,6 +32,7 @@ import { config } from '@/config/environment';
 import {
   acceptStandalone,
   acceptWrapped,
+  acceptWrappedReaction,
   groupStandalone,
   threadIdsFromHandoffs,
   type StandaloneMessage,
@@ -60,8 +61,13 @@ export interface UseAllThreadsReturn {
    */
   sealedReader: BucketReaderReturn;
   isLoading: boolean;
+  /** Whether the replies to the public threads have been read, for an opened thread with none. */
+  publicReplies: 'loading' | 'ready' | 'unreachable';
   error: string | null;
 }
+
+/** How long a relay may take over the replies before the screen says it could not get them. */
+export const REPLIES_WAIT_MS = 15_000;
 
 function toPublicEvent(event: NDKEvent): PublicEvent {
   return {
@@ -133,6 +139,7 @@ export function useAllThreads(): UseAllThreadsReturn {
   });
   const [settled, setSettled] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [replies, setReplies] = useState<{ key: string; state: 'ready' | 'unreachable' } | null>(null);
 
   // Sealed threads. The kit signs each message with the sending ROLE's own key
   // (there are dozens), so asking by author cannot find them. What a relay CAN
@@ -220,6 +227,7 @@ export function useAllThreads(): UseAllThreadsReturn {
   const outsideRootsKey = sortedKey(roots.filter((r) => !r.groupId || !memberGroups.has(r.groupId)).map((r) => r.id));
   const allRootsKey = sortedKey(roots.map((r) => r.id));
   const rootAuthorsKey = sortedKey(roots.map((r) => r.pubkey));
+  const repliesKey = `${meKey}|${allRootsKey}|${outsideRootsKey}`;
   useEffect(() => {
     if (!subscribe || !isConnected || !allRootsKey) return;
     const filters: NDKFilter[] = [
@@ -248,9 +256,20 @@ export function useAllThreads(): UseAllThreadsReturn {
           prev.me === meKey ? { ...prev, comments: new Map(prev.comments).set(comment.id, comment) } : prev,
         );
       },
+      onEose: () => setReplies({ key: repliesKey, state: 'ready' }),
     });
-    if (!sub) return;
-    return () => sub.stop();
+    if (!sub) {
+      setReplies({ key: repliesKey, state: 'unreachable' });
+      return;
+    }
+    const late = setTimeout(
+      () => setReplies((prev) => (prev?.key === repliesKey ? prev : { key: repliesKey, state: 'unreachable' })),
+      REPLIES_WAIT_MS,
+    );
+    return () => {
+      clearTimeout(late);
+      sub.stop();
+    };
     // me is read through meKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subscribe, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
@@ -269,7 +288,11 @@ export function useAllThreads(): UseAllThreadsReturn {
       const name = threadIds.get(m.threadKey.slice('sealed:'.length));
       return name ? { ...m, title: name } : m;
     });
-    return groupStandalone(named);
+    const reactions = sealedReader.messages.flatMap((m) => acceptWrappedReaction(m, { keyStore }) ?? []);
+    return groupStandalone(named).map((t) => ({
+      ...t,
+      reactions: reactions.filter((r) => r.threadKey === t.threadKey),
+    }));
   }, [sealedState, meKey, sealedReader.messages, keyStore, threadIds]);
 
   // Nothing to ask about until groups resolve and someone is signed in, and
@@ -278,5 +301,7 @@ export function useAllThreads(): UseAllThreadsReturn {
   const somethingToAsk = Boolean(groupIdsKey || meKey || threadIdsKey);
   const isLoading = groupsLoading || (somethingToAsk && Boolean(isConnected) && settled !== scopeKey);
 
-  return { publicThreads, privateThreads, groups, allAdminPubkeys, sealedReader, isLoading, error };
+  const publicReplies = replies?.key === repliesKey ? replies.state : 'loading';
+
+  return { publicThreads, privateThreads, groups, allAdminPubkeys, sealedReader, isLoading, publicReplies, error };
 }
