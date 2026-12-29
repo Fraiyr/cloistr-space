@@ -77,7 +77,7 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
 
   const projectOf = (r: Row) => (r.kind === 'public' ? r.item.groupId : r.thread.projectId);
   const inProject = (r: Row) => projectFilter === 'all' || (projectOf(r) ?? NO_PROJECT) === projectFilter;
-  const isArchived = (r: Row) => r.kind === 'public' && r.item.thread.status === 'archived';
+  const isArchived = (r: Row) => (r.kind === 'public' ? r.item.thread.status : r.thread.status) === 'archived';
   const searching = query.trim() !== '';
 
   // A search covers archived threads too: archived means out of the active
@@ -265,7 +265,7 @@ function ThreadRow({ row, projectLabel, onOpen }: { row: Row; projectLabel: stri
     row.kind === 'public'
       ? row.item.thread.root.subject || row.item.thread.root.content.slice(0, 80) || 'Untitled thread'
       : row.thread.title;
-  const archived = row.kind === 'public' && row.item.thread.status === 'archived';
+  const archived = (row.kind === 'public' ? row.item.thread.status : row.thread.status) === 'archived';
 
   return (
     <li>

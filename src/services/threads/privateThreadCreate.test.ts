@@ -8,8 +8,8 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip44, type Event, type
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { computeHandoffBucket, ecdhHex, getWindowId } from './bucketCrypto';
 import { openSealedHandoff, tryUnwrapMessage, wrapSealedHandoff, wrapSealedMessageWithKey } from './giftWrap';
-import { createPrivateThread } from './privateThreadService';
-import { acceptWrapped, withQuietThreads } from './standaloneThreads';
+import { archivePrivateThread, createPrivateThread } from './privateThreadService';
+import { acceptWrapped, groupStandalone, sealedLabels, withQuietThreads } from './standaloneThreads';
 import { nestMessages } from './sealedNesting';
 import { ThreadKeyStore } from './threadKeyStore';
 import { isSpaceThreadId, mergeLists, newThreadId, openThreadsList, usableRows, type ListSigner, type ThreadRow } from './threadsList';
@@ -218,5 +218,59 @@ describe('the threads list', () => {
     expect(withQuietThreads([], [r])).toMatchObject([
       { title: 'Garden', messages: [], lastActivity: 10, root: { id: 'e'.repeat(64), pubkey: alice.pk } },
     ]);
+  });
+});
+
+describe('archiving a private thread', () => {
+  async function thread() {
+    const { stored, opts } = relays();
+    const { row } = await createPrivateThread(asSigner(alice), { title: 'T', body: 'hi', members: [bob.pk] }, async () => {}, opts);
+    const keys = new ThreadKeyStore();
+    keys.importHex(row.tpk, row.sec);
+    const read = () => stored.flatMap((w) => tryUnwrapMessage(w, keys, NOW + 100) ?? []);
+    const view = (rows: ThreadRow[], messages = read()) =>
+      withQuietThreads(
+        groupStandalone(messages.flatMap((m) => acceptWrapped(m, { keyStore: keys, threadIds: new Map() }) ?? [])),
+        rows,
+        sealedLabels(messages, rows),
+      )[0];
+    return { stored, opts, row, read, view };
+  }
+
+  it('is seen by every member, hides what comes after, and survives the label expiring', async () => {
+    const t = await thread();
+    expect(t.view([t.row]).status).toBeUndefined();
+    const archived = await archivePrivateThread(asSigner(alice), t.row, { ...(t.opts as object), nowSec: NOW + 10 });
+    const late = await wrapSealedMessageWithKey('late', bob.signer, t.row.sec, null, NOW + 20);
+    t.stored.push(late.event);
+
+    expect(t.view([t.row])).toMatchObject({ status: 'archived', hiddenLater: 1, messages: [{ text: 'hi' }] });
+    // Two days on: no wraps left, only the row.
+    expect(t.view([archived], [])).toMatchObject({ status: 'archived', messages: [], root: { pubkey: alice.pk } });
+  });
+
+  it('cannot be done by a member, nor faked with a label of their own', async () => {
+    const t = await thread();
+    await expect(archivePrivateThread(asSigner(bob), t.row, t.opts)).rejects.toThrow(/Only the person who started/);
+    await archivePrivateThread(asSigner(bob), { ...t.row, owner: bob.pk }, t.opts);
+    expect(t.view([t.row]).status).toBeUndefined();
+  });
+
+  it('reaches a member who was away through a repeated invitation, from the owner only', async () => {
+    const status = { s: 'archived' as const, at: NOW };
+    const open = async (from: ReturnType<typeof person>) => {
+      const { event } = await wrapSealedHandoff('space:x', 'd'.repeat(64), { name: 'T', owner: alice.pk, root: 'e'.repeat(64), status }, from.signer, bob.pk, 'ab', NOW);
+      return openSealedHandoff(openOuter(event, bob)!, 'w', bob.signer.nip44Decrypt, [alice.pk, carol.pk]);
+    };
+    expect((await open(alice))!.status).toEqual(status);
+    expect((await open(carol))!.status).toBeUndefined();
+  });
+
+  it('keeps the newest status when two copies of the list meet', () => {
+    const base = { tpk: 'a', sec: 'b', hist: [], name: '', vis: 'private' as const, added: 1, left: null };
+    const at = (n: number) => ({ v: 1, threads: [{ ...base, status: { s: 'archived' as const, at: n } }] });
+    expect(mergeLists(at(5), at(9)).threads[0].status?.at).toBe(9);
+    expect(mergeLists(at(9), at(5)).threads[0].status?.at).toBe(9);
+    expect(mergeLists(at(9), { v: 1, threads: [base] }).threads[0].status?.at).toBe(9);
   });
 });

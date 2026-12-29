@@ -12,7 +12,7 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthStore } from '@/stores/authStore';
 import { useHeadlessAdapters, useNdk } from '@/services/nostr';
 import { useThreadKeyStore, useThreadKeysRestored } from './useThreadKeyStore';
-import { openThreadsList, usableRows, type ThreadRow, type ThreadsList } from './threadsList';
+import { mergeLists, openThreadsList, usableRows, type ThreadRow, type ThreadsList, type ThreadStatusMark } from './threadsList';
 
 interface ListState {
   owner: string | null;
@@ -35,10 +35,32 @@ export function useThreadRows(): { rows: ThreadRow[]; status: ListState['status'
   return owner === pubkey ? { rows, status } : { rows: [], status: 'idle' };
 }
 
-/** Remember what a verified invitation said, for the row its key will get. */
+/**
+ * Remember what a verified invitation said: in the row when there is one,
+ * otherwise for the row its key will get. Owners repeat invitations with the
+ * thread's status, which is how a member who was away learns of an archive.
+ */
 export function noteInvitation(threadPubkey: string, about: Partial<ThreadRow>): void {
-  const { notes } = useListStore.getState();
+  const { notes, rows } = useListStore.getState();
   useListStore.setState({ notes: new Map(notes).set(threadPubkey, about) });
+  const row = rows.find((r) => r.tpk === threadPubkey);
+  if (!row) return;
+  const [next] = mergeLists({ v: 1, threads: [row] }, { v: 1, threads: [{ ...row, ...about, name: row.name || about.name || '' }] }).threads;
+  if (next.owner !== row.owner || next.status?.at !== row.status?.at) void writeRows([next]).catch(() => {});
+}
+
+const keeping = new Set<string>();
+
+/** Save newer statuses into the list, once each. */
+export function keepStatuses(labels: ReadonlyMap<string, ThreadStatusMark>): void {
+  const { rows } = useListStore.getState();
+  const newer = rows.filter((r) => (labels.get(r.tpk)?.at ?? 0) > (r.status?.at ?? 0));
+  const fresh = newer.filter((r) => !keeping.has(`${r.tpk}:${labels.get(r.tpk)!.at}`));
+  if (fresh.length === 0) return;
+  fresh.forEach((r) => keeping.add(`${r.tpk}:${labels.get(r.tpk)!.at}`));
+  void writeRows(fresh.map((r) => ({ ...r, status: labels.get(r.tpk) }))).catch(() => {
+    fresh.forEach((r) => keeping.delete(`${r.tpk}:${labels.get(r.tpk)!.at}`));
+  });
 }
 
 async function writeRows(rows: ThreadRow[]): Promise<void> {

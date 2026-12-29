@@ -7,7 +7,7 @@
 import { useCallback } from 'react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthStore } from '@/stores/authStore';
-import { createPrivateThread, type CreatedThread } from './privateThreadService';
+import { archivePrivateThread, createPrivateThread, type CreatedThread } from './privateThreadService';
 import { openHandoffGrants } from './handoffGrants';
 import { getWindowId } from './bucketCrypto';
 import { useThreadKeyGrant } from './useThreadKeyGrant';
@@ -50,4 +50,31 @@ export function useCreatePrivateThread(): {
   );
 
   return { create, canCreate: canGrant && status !== 'idle' };
+}
+
+/**
+ * Archive a private thread the user started. Its members are told by the
+ * sealed label, and by their invitations being repeated with the new status
+ * for the usual two weeks, so one who was away learns of it too.
+ */
+export function useArchivePrivateThread(): (threadPubkey: string) => Promise<void> {
+  const { signer } = useAuth();
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const { rows } = useThreadRows();
+  const saveRow = useSaveThreadRow();
+
+  return useCallback(
+    async (threadPubkey: string) => {
+      const row = rows.find((r) => r.tpk === threadPubkey);
+      if (!signer || !pubkey || !row) throw new Error('Your list of private threads has not loaded yet. Try again in a moment.');
+      await saveRow(await archivePrivateThread(signer, row));
+
+      const encrypt = signer.nip44Encrypt?.bind(signer);
+      const decrypt = signer.nip44Decrypt?.bind(signer);
+      if (!encrypt || !decrypt || !row.tid) return;
+      const grants = await openHandoffGrants(pubkey, { encrypt, decrypt }, () => useAuthStore.getState().pubkey === pubkey);
+      for (const m of row.members ?? []) await grants.record(row.tpk, m, row.tid, getWindowId());
+    },
+    [signer, pubkey, rows, saveRow],
+  );
 }

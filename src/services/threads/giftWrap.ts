@@ -21,7 +21,8 @@ import {
   type Event,
   type UnsignedEvent,
 } from 'nostr-tools';
-import { makeRumor, THREAD_ROOT_KIND } from '@cloistr/threads';
+import { makeRumor, STATUS_LABEL_KIND, STATUS_NAMESPACE, THREAD_ROOT_KIND } from '@cloistr/threads';
+import type { ThreadStatusMark } from './threadsList';
 import { verifyFresh } from '../nostr/verifyFresh';
 import { hexToBytes } from 'nostr-tools/utils';
 import {
@@ -55,6 +56,8 @@ export interface UnwrappedMessage {
   approxTime: boolean;
   /** v2 only: the title a thread's opening message carries. */
   title?: string;
+  /** v2 only: the status a sealed label sets (rumor kind 1985). */
+  label?: 'open' | 'archived';
   /**
    * True only for a v2 message: authorHex signed the seal, and the rumor inside
    * names the same key. A v1 message's author is whatever its sender typed.
@@ -96,11 +99,16 @@ type SealVerdict =
 
 type RumorLinks = Pick<
   UnwrappedMessage,
-  'rumorId' | 'parentId' | 'rootId' | 'rootPubkey' | 'rootKind' | 'rumorKind' | 'kitId' | 'title'
+  'rumorId' | 'parentId' | 'rootId' | 'rootPubkey' | 'rootKind' | 'rumorKind' | 'kitId' | 'title' | 'label'
 >;
 
 /** The kind the kit's envelopes use, and the kind it hashes every rumor as. */
 const KIT_RUMOR_KIND = 14;
+
+function statusLabel(tags: string[][]): 'open' | 'archived' | undefined {
+  const v = tags.find((t) => t[0] === 'l' && t[2] === STATUS_NAMESPACE)?.[1];
+  return v === 'open' || v === 'archived' ? v : undefined;
+}
 
 /** The rumor's id and NIP-22 pointers, or none of them when its fields cannot be hashed. */
 function rumorLinks(r: { pubkey: string; content: string; created_at?: unknown; kind?: unknown; tags?: unknown }): RumorLinks {
@@ -122,6 +130,7 @@ function rumorLinks(r: { pubkey: string; content: string; created_at?: unknown; 
     return {
       rumorId: getEventHash({ ...base, kind: r.kind }),
       rumorKind: r.kind,
+      label: r.kind === STATUS_LABEL_KIND ? statusLabel(tags as string[][]) : undefined,
       title: r.kind === THREAD_ROOT_KIND ? first('title')?.[1] : undefined,
       kitId: r.kind === KIT_RUMOR_KIND ? undefined : getEventHash({ ...base, kind: KIT_RUMOR_KIND }),
       parentId: hex(first('e')?.[1]),
@@ -199,6 +208,7 @@ export interface UnwrappedHandoff {
   name?: string;
   owner?: string;
   root?: string;
+  status?: ThreadStatusMark;
 }
 
 /**
@@ -355,6 +365,11 @@ async function sealRumor(
   return { seal, rumorJson, rumorId: rumor.id };
 }
 
+function statusMark(v: unknown): ThreadStatusMark | undefined {
+  const m = v as ThreadStatusMark | undefined;
+  return m && (m.s === 'open' || m.s === 'archived') && Number.isSafeInteger(m.at) ? { s: m.s, at: m.at } : undefined;
+}
+
 /** The rumor kind inside a v2 hand-off (threads.md 3.6). */
 export const HANDOFF_RUMOR_KIND = 33311;
 
@@ -363,6 +378,7 @@ export interface HandoffDetails {
   name: string;
   owner?: string;
   root?: string;
+  status?: ThreadStatusMark;
 }
 
 /**
@@ -411,8 +427,9 @@ export async function openSealedHandoff(
       wrapId,
       verified: true,
       name: typeof p.name === 'string' ? p.name : undefined,
-      // Who started a thread is believed only from that person.
-      ...(p.owner === seal.pubkey ? { owner: seal.pubkey, root: hex(p.root) } : {}),
+      // Who started a thread, and whether it is archived, is believed only
+      // from that person.
+      ...(p.owner === seal.pubkey ? { owner: seal.pubkey, root: hex(p.root), status: statusMark(p.status) } : {}),
     };
   } catch {
     return null;

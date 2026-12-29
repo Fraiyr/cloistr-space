@@ -8,7 +8,7 @@
  * Pure: no React, no NDK.
  */
 
-import { THREAD_ROOT_KIND } from '@cloistr/threads';
+import { STATUS_LABEL_KIND, THREAD_ROOT_KIND, buildStatusLabelTags } from '@cloistr/threads';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { bytesToHex } from 'nostr-tools/utils';
 import type { SignerInterface } from '../headless';
@@ -58,6 +58,7 @@ export async function createPrivateThread(
     tid: newThreadId(),
     owner,
     root: root.rumorId,
+    members,
     added: now,
     left: null,
   };
@@ -84,4 +85,28 @@ export async function createPrivateThread(
     }
   }
   return { row, notInvited };
+}
+
+/**
+ * Archive a private thread: read-only from now on for everyone in it. Readers
+ * honour only the person who started it, so anyone else is refused here.
+ * Returns the row to save; the label itself expires, the row does not.
+ */
+export async function archivePrivateThread(
+  signer: SignerInterface,
+  row: ThreadRow,
+  opts: ThreadPublishOptions = {},
+): Promise<ThreadRow> {
+  if (!row.root || (await signer.getPublicKey()) !== row.owner) {
+    throw new Error('Only the person who started a thread can archive it');
+  }
+  const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const { event, oneTimeSk } = await wrapSealedRumor(
+    { kind: STATUS_LABEL_KIND, content: '', tags: buildStatusLabelTags(row.root, 'archived') },
+    signer,
+    row.sec,
+    now,
+  );
+  await publishWrap(event, oneTimeSk, opts);
+  return { ...row, status: { s: 'archived', at: now } };
 }

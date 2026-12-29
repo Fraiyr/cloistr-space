@@ -27,7 +27,7 @@ import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useGroups } from '@/services/groups';
 import { THREAD_KIND } from './threadEvents';
 import { useThreadKeyStore } from './useThreadKeyStore';
-import { useThreadRows } from './useThreadsList';
+import { keepStatuses, useThreadRows } from './useThreadsList';
 import { isSpaceThreadId } from './threadsList';
 import { useAuthStore } from '@/stores/authStore';
 import { config } from '@/config/environment';
@@ -38,6 +38,7 @@ import {
   groupStandalone,
   threadIdsFromHandoffs,
   withQuietThreads,
+  sealedLabels,
   type StandaloneMessage,
   type StandaloneThread,
 } from './standaloneThreads';
@@ -297,6 +298,10 @@ export function useAllThreads(): UseAllThreadsReturn {
     [comments, publicState, meKey],
   );
 
+  const labels = useMemo(() => sealedLabels(sealedReader.messages, rows), [sealedReader.messages, rows]);
+  // A label is gone from the relays in about two days; what it said is kept.
+  useEffect(() => keepStatuses(labels), [labels]);
+
   const privateThreads = useMemo(() => {
     const legacy = sealedState.me === meKey ? sealedState.messages : [];
     const wrapped = sealedReader.messages
@@ -311,8 +316,8 @@ export function useAllThreads(): UseAllThreadsReturn {
       ...t,
       reactions: reactions.filter((r) => r.threadKey === t.threadKey),
     }));
-    return withQuietThreads(live, rows);
-  }, [sealedState, meKey, sealedReader.messages, keyStore, titles, rows]);
+    return withQuietThreads(live, rows, labels);
+  }, [sealedState, meKey, sealedReader.messages, keyStore, titles, rows, labels]);
 
   // Nothing to ask about until groups resolve and someone is signed in, and
   // "no threads" then would be the same lie as every other empty-versus-

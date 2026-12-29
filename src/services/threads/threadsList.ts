@@ -21,6 +21,12 @@ import type { SealingSigner } from './giftWrap';
 export const THREADS_LIST_KIND = 33310;
 export const THREADS_LIST_D = 'cloistr-threads';
 
+/** The owner's latest word on a thread, kept because the sealed label expires. */
+export interface ThreadStatusMark {
+  s: 'open' | 'archived';
+  at: number;
+}
+
 export interface ThreadRow {
   /** The thread's public key. */
   tpk: string;
@@ -35,6 +41,10 @@ export interface ThreadRow {
   owner?: string;
   /** The opening message's rumor id. Set together with owner. */
   root?: string;
+  /** Set only from the owner's own seal. */
+  status?: ThreadStatusMark;
+  /** On the owner's row: who was invited, to tell them of an archive. */
+  members?: string[];
   added: number;
   left: number | null;
 }
@@ -75,6 +85,10 @@ function isRow(x: unknown): x is ThreadRow {
   }
 }
 
+export function newerStatus(a?: ThreadStatusMark, b?: ThreadStatusMark): ThreadStatusMark | undefined {
+  return a && b ? (b.at > a.at ? b : a) : a ?? b;
+}
+
 function mergeRow(a: ThreadRow, b: ThreadRow): ThreadRow {
   const owned = a.owner ? a : b;
   return {
@@ -85,6 +99,7 @@ function mergeRow(a: ThreadRow, b: ThreadRow): ThreadRow {
     tid: a.tid ?? b.tid,
     owner: owned.owner,
     root: owned.root,
+    status: newerStatus(a.status, b.status),
     added: Math.min(a.added ?? b.added, b.added ?? a.added),
     left: b.left ?? a.left ?? null,
   };

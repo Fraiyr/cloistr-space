@@ -84,9 +84,11 @@ vi.mock('@/services/nostr', () => ({
 }));
 
 const createPrivate = vi.fn();
+const archivePrivate = vi.fn();
 let canCreate = true;
 vi.mock('@/services/threads/useCreatePrivateThread', () => ({
   useCreatePrivateThread: () => ({ create: createPrivate, canCreate }),
+  useArchivePrivateThread: () => archivePrivate,
 }));
 vi.mock('@/services/groups/useGroupMembers', () => ({
   useGroupMembers: () => ({ members: [{ pubkey: ME }, { pubkey: OTHER }], isLoading: false, error: null }),
@@ -827,5 +829,40 @@ describe('starting a private thread', () => {
     await waitFor(() =>
       expect(sendMessage).toHaveBeenCalledWith('still here', fakeSigner, 'd'.repeat(64), expect.objectContaining({ parentId: root.id, rootId: root.id, rootKind: 11 })),
     );
+  });
+});
+
+describe('archiving a private thread', () => {
+  const root = { id: 'e'.repeat(64), pubkey: ME };
+
+  it('is offered to the person who started it, and asks first', async () => {
+    authState.signer = fakeSigner;
+    archivePrivate.mockReset().mockResolvedValue(undefined);
+    privateFixtures = [{ ...priv({ title: 'Mine', at: 200 }), root }];
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Mine'));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive thread' }));
+    expect(archivePrivate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(archivePrivate).toHaveBeenCalledWith(THREAD_PK));
+  });
+
+  it('is not offered to anyone else', () => {
+    privateFixtures = [{ ...priv({ title: 'Theirs', at: 200 }), root: { ...root, pubkey: OTHER } }];
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Theirs'));
+    expect(screen.queryByRole('button', { name: 'Archive thread' })).toBeNull();
+  });
+
+  it('moves the thread under Archived and makes it read-only', () => {
+    privateFixtures = [{ ...priv({ title: 'Done', at: 200 }), root, status: 'archived', hiddenLater: 2 }];
+    render(<ThreadsView />);
+    expect(screen.queryByText('Done')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Archived (1)' }));
+    fireEvent.click(screen.getByText('Done'));
+    expect(screen.getByText('This thread is archived and read-only.')).toBeInTheDocument();
+    expect(screen.getByText(/2 later replies hidden/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Sealed reply…')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
   });
 });

@@ -43,7 +43,7 @@ function canWorkOutMailbox(signer: SignerInterface | null | undefined): signer i
 /** Only a thread made in Space has an owner on record; its hand-offs are sealed. */
 function detailsOf(rows: ThreadRow[], threadPubkey: string): HandoffDetails | undefined {
   const row = rows.find((r) => r.tpk === threadPubkey);
-  return row?.owner ? { name: row.name, owner: row.owner, root: row.root } : undefined;
+  return row?.owner ? { name: row.name, owner: row.owner, root: row.root, status: row.status } : undefined;
 }
 
 function useRowsRef() {

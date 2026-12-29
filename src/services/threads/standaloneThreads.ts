@@ -26,7 +26,7 @@ import { parseFleetEnvelope } from './fleetEnvelope';
 import { parseGateYes, type GateRequest } from './gateRequest';
 import type { UnwrappedHandoff, UnwrappedMessage } from './giftWrap';
 import type { Reaction } from './replyRanking';
-import type { ThreadRow } from './threadsList';
+import { newerStatus, type ThreadRow, type ThreadStatusMark } from './threadsList';
 import { getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
 
@@ -98,6 +98,9 @@ export interface StandaloneThread {
   reactions?: Reaction[];
   /** The opening message and who sealed it, when known. Outlives the message itself. */
   root?: { id: string; pubkey: string };
+  status?: 'open' | 'archived';
+  /** Messages dated after the archive: hidden, and counted. */
+  hiddenLater?: number;
 }
 
 interface RawEvent {
@@ -138,11 +141,33 @@ export function acceptStandalone(event: RawEvent, ctx: { keyStore: ThreadKeyStor
   };
 }
 
+function archivedView(thread: StandaloneThread, status: ThreadStatusMark | undefined): StandaloneThread {
+  if (status?.s !== 'archived') return { ...thread, status: status?.s };
+  const messages = thread.messages.filter((m) => m.createdAt <= status.at);
+  return { ...thread, messages, status: 'archived', hiddenLater: thread.messages.length - messages.length };
+}
+
+/** Each thread's newest live label, from the person its row says started it and about its own opening message. */
+export function sealedLabels(messages: UnwrappedMessage[], rows: ThreadRow[]): Map<string, ThreadStatusMark> {
+  const byThread = new Map(rows.map((r) => [r.tpk, r]));
+  const out = new Map<string, ThreadStatusMark>();
+  for (const m of messages) {
+    const row = byThread.get(m.threadId);
+    if (!m.label || !m.verified || !row?.owner || m.authorHex !== row.owner || m.parentId !== row.root) continue;
+    out.set(m.threadId, newerStatus(out.get(m.threadId), { s: m.label, at: m.createdAt })!);
+  }
+  return out;
+}
+
 /**
  * Threads the user holds but which have no message on the relays right now.
  * Private messages expire after about two days; the thread must not.
  */
-export function withQuietThreads(threads: StandaloneThread[], rows: ThreadRow[]): StandaloneThread[] {
+export function withQuietThreads(
+  threads: StandaloneThread[],
+  rows: ThreadRow[],
+  labels: ReadonlyMap<string, ThreadStatusMark> = new Map(),
+): StandaloneThread[] {
   const shown = new Map(threads.map((t) => [t.threadKey, t]));
   for (const r of rows) {
     const threadKey = `sealed:${r.tpk}`;
@@ -151,7 +176,7 @@ export function withQuietThreads(threads: StandaloneThread[], rows: ThreadRow[])
     shown.set(
       threadKey,
       live
-        ? { ...live, root }
+        ? archivedView({ ...live, root }, newerStatus(r.status, labels.get(r.tpk)))
         : {
             threadKey,
             title: r.name || 'Sealed thread',
@@ -161,6 +186,7 @@ export function withQuietThreads(threads: StandaloneThread[], rows: ThreadRow[])
             lastActivity: r.added,
             lastActivityApprox: false,
             root,
+            status: newerStatus(r.status, labels.get(r.tpk))?.s,
           },
     );
   }
