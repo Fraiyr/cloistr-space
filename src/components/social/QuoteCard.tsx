@@ -36,7 +36,7 @@ export function QuoteCard({ noteId, relayHints = [], author }: Props) {
   if (unavailable) {
     return (
       <div className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-sm text-cloistr-light/60">
-        This is not a public post, so it can&apos;t be shown here
+        This isn&apos;t a post Space can preview
       </div>
     );
   }
