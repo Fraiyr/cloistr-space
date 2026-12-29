@@ -64,6 +64,9 @@ export function useAuthorNotes(pubkey: string | null): UseAuthorNotesReturn {
     if (!subscribe || !isConnected || !pubkey) return;
     if (ownerRef.current === pubkey) return;
 
+    // The last person's posts keep arriving until this is stopped, and would
+    // land in this one's list.
+    subRef.current?.stop();
     ownerRef.current = pubkey;
     bufferRef.current = new Map();
 
@@ -74,12 +77,16 @@ export function useAuthorNotes(pubkey: string | null): UseAuthorNotesReturn {
       [{ kinds: [NOTE_KIND], authors: [pubkey], limit: PAGE_SIZE }],
       {
         onEvent: (event: NDKEvent) => {
+          // Stopping is not instant, and a relay can answer with anything.
+          if (ownerRef.current !== pubkey || event.pubkey !== pubkey) return;
           const note = toNote(event);
           // Keyed by id, so the same note from eleven relays counts once.
           if (note) bufferRef.current.set(note.id, note);
           flush();
         },
-        onEose: () => flush(),
+        onEose: () => {
+          if (ownerRef.current === pubkey) flush();
+        },
       }
     );
   }, [subscribe, isConnected, pubkey, flush]);

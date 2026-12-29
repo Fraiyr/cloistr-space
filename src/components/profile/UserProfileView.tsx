@@ -33,10 +33,10 @@ import { FollowCounts } from './FollowCounts';
  * A scheme-less value resolves relative to the current page.
  */
 function safeImageUrl(src: string | undefined): string | null {
-  if (!src) return null;
-  const t = src.trim();
-  if (!t.startsWith('https://') && !t.startsWith('http://')) return null;
-  return t;
+  const t = src?.trim();
+  if (!t || !/^https?:\/\//i.test(t)) return null;
+  // "https://" alone passes the check above, and is not an address.
+  return URL.canParse(t) ? t : null;
 }
 
 /**
@@ -112,7 +112,8 @@ export function UserProfileView() {
     return <Navigate to="/social" replace />;
   }
 
-  return <ProfileBody pubkey={resolved.value.pubkey} />;
+  // Keyed: nothing of one person's page may carry over to the next.
+  return <ProfileBody key={resolved.value.pubkey} pubkey={resolved.value.pubkey} />;
 }
 
 function ProfileBody({ pubkey }: { pubkey: string }) {

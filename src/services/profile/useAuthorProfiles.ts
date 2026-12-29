@@ -149,7 +149,9 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
         // relay that never purged an old profile otherwise overwrites the
         // current one depending on which relay answers last.
         const createdAt = event.created_at ?? 0;
-        if (existing?.createdAt !== undefined && createdAt <= existing.createdAt) return;
+        // The same event again is read again: a copy saved before a field was
+        // kept (banner, website) would otherwise never gain it.
+        if (existing?.createdAt !== undefined && createdAt < existing.createdAt) return;
 
         const fields = parseProfileContent(event.content ?? '');
         const next: AuthorProfile = {

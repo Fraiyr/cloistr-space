@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { profilePath } from '@/services/nostr';
 
 const pk = (n: number) => n.toString(16).padStart(64, '0');
@@ -36,7 +36,8 @@ vi.mock('@/services/profile/useAuthorProfiles', () => ({
   useAuthorProfiles: () =>
     new Map([
       [THEM, { name: 'Robin', banner: 'https://img.test/b.png', website: 'https://robin.test/' }],
-      [pk(5), { name: 'Sam' }],
+      [pk(5), { name: 'Sam', banner: 'https://img.test/b.png' }],
+      [pk(6), { name: 'Kit', banner: 'https://', website: 'https://', picture: 'http://' }],
     ]),
 }));
 const notes = [{
@@ -153,5 +154,35 @@ describe('a person’s profile', () => {
       for (let i = 0; i < FOLLOWERS_LIMIT; i++) fans.onEvent(ev({ kind: 3, pubkey: pk(1000 + i), tags: [['p', THEM]] }));
     });
     expect(screen.getByRole('button', { name: /^501\+ followers found$/ })).toBeInTheDocument();
+  });
+
+  it('carries nothing of one person’s page over to the next', () => {
+    render(
+      <MemoryRouter initialEntries={[profilePath(THEM)]}>
+        <Link to={profilePath(pk(5))}>next person</Link>
+        <Routes>
+          <Route path={profilePath(THEM).replace(/[^/]+$/, ':id')} element={<UserProfileView />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Show banner from img.test' }));
+    fireEvent.click(screen.getByText('next person'));
+    expect(screen.getByRole('heading', { name: 'Sam' })).toBeInTheDocument();
+    // Same picture, but it was agreed to for the other person's page.
+    expect(screen.getByRole('button', { name: 'Show banner from img.test' })).toBeInTheDocument();
+  });
+
+  it('shows the profile when its addresses are not addresses', () => {
+    const path = profilePath(pk(6));
+    const { container } = render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path={path.replace(/[^/]+$/, ':id')} element={<UserProfileView />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('heading', { name: 'Kit' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show banner/ })).toBeNull();
+    expect(container.querySelector('header img')).toBeNull();
   });
 });
