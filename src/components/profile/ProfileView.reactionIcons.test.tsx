@@ -28,7 +28,10 @@ vi.mock('@/services/nostr', () => ({
   useHeadlessAdapters: () => ({ signer: null, relay: null }),
 }));
 
-vi.mock('@/stores/authStore', () => ({ useAuthStore: () => null }));
+vi.mock('@/stores/authStore', () => {
+  const state = { pubkey: null };
+  return { useAuthStore: (pick?: (s: typeof state) => unknown) => (pick ? pick(state) : state) };
+});
 
 const mirror = vi.hoisted(() => ({ sign: vi.fn(), mirrorMap: new Map() }));
 vi.mock('@/services/cloistr/useMirrorSign', () => ({
