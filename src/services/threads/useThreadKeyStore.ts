@@ -8,6 +8,7 @@
  */
 
 import { useMemo, useEffect, useState, useRef } from 'react';
+import { create } from 'zustand';
 
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthStore } from '@/stores/authStore';
@@ -34,6 +35,15 @@ function getStore(): ThreadKeyStore {
     globalStore = new ThreadKeyStore();
   }
   return globalStore;
+}
+
+/** Whose saved keys have been read back, so a reader can tell "none" from "not yet". */
+const useRestoredFor = create<{ owner: string | null }>(() => ({ owner: null }));
+
+export function useThreadKeysRestored(): boolean {
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const owner = useRestoredFor((s) => s.owner);
+  return Boolean(pubkey) && owner === pubkey;
 }
 
 /**
@@ -97,6 +107,7 @@ export function useThreadKeyLoader(): { loaded: boolean; keyCount: number } {
           }
         }
         setRestored({ owner: pubkey, keyCount: store.size });
+        useRestoredFor.setState({ owner: pubkey });
       } catch {
         // Storage unavailable or corrupted: hand-offs on the relays still arrive
       }
@@ -114,6 +125,7 @@ export function useThreadKeyLoader(): { loaded: boolean; keyCount: number } {
       // Another account's keys must not read this account's threads. Only a
       // sign-out also deletes the saved copy: a switch may come back.
       store.clear();
+      useRestoredFor.setState({ owner: null });
       clearKeyWraps();
       if (!pubkey) {
         const storage = getStorageAdapter();

@@ -32,13 +32,19 @@ import {
 import { nestMessages, type MessageNode } from '@/services/threads/sealedNesting';
 import type { SealedReplyTarget } from '@/services/threads/giftWrap';
 import { THREAD_KIND } from '@/services/threads/threadEvents';
+import { THREAD_ROOT_KIND } from '@cloistr/threads';
 import type { GateRequest, GateYesSigner } from '@/services/threads/gateRequest';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { useArchivePrivateThread } from '@/services/threads/useCreatePrivateThread';
 import { useThreadReactions } from '@/services/threads/useThreadReactions';
 import { UnverifiedSender, shortNpub } from './sealedParts';
 import { BranchToggle, SortControl, useTreeControls, type TreeControls } from './treeControls';
 
 type Node = PublicThreadItem['thread']['replies'][number];
+
+const publicIds = (n: Node) => [n.id];
+/** A fleet reaction may name a message by the kit's own id for it. */
+const sealedIds = (n: MessageNode) => [n.rumorId, n.kitId];
 
 /** The root and every reply, oldest first: what a public thread's reactions can name. */
 function threadIds(thread: PublicThreadItem['thread']): string[] {
@@ -64,13 +70,12 @@ export function PublicThreadDetail({
   const archived = thread.status === 'archived';
   const isOwner = Boolean(pubkey) && pubkey === root.pubkey;
   const reactions = useThreadReactions(useMemo(() => threadIds(thread), [thread]));
-  const tree = useTreeControls<Node>(reactions, (n) => [n.id]);
+  const tree = useTreeControls<Node>(reactions, publicIds);
 
   const [replyTo, setReplyTo] = useState<{ id: string; pubkey: string } | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [confirmArchive, setConfirmArchive] = useState(false);
 
   const submit = useCallback(async () => {
     if (!signer || !relay || !text.trim()) return;
@@ -101,19 +106,9 @@ export function PublicThreadDetail({
     }
   }, [signer, relay, text, replyTo, root.id, root.pubkey, rootKind, groupId]);
 
-  const archive = useCallback(async () => {
-    if (!signer || !relay) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      await archivePublicThread(signer, relay, root);
-      setConfirmArchive(false);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not archive the thread');
-    } finally {
-      setBusy(false);
-    }
-  }, [signer, relay, root]);
+  const archive = async () => {
+    if (signer && relay) await archivePublicThread(signer, relay, root);
+  };
 
   return (
     <div className="space-y-4">
@@ -124,38 +119,7 @@ export function PublicThreadDetail({
         )}
       </DetailHeader>
 
-      {isOwner && !archived && !confirmArchive && (
-        <button onClick={() => setConfirmArchive(true)} className="text-xs text-cloistr-light/60 hover:text-cloistr-light">
-          Archive thread
-        </button>
-      )}
-      {confirmArchive && (
-        <div
-          role="alertdialog"
-          aria-label="Archive this thread?"
-          className="rounded border border-cloistr-warning/40 bg-cloistr-warning/10 p-3 text-sm text-cloistr-light"
-        >
-          <p className="font-medium">Archive this thread?</p>
-          <p className="mt-1 text-xs text-cloistr-light/70">
-            It becomes read-only and leaves the active list. It stays searchable, and it cannot be deleted.
-          </p>
-          <div className="mt-2 flex gap-2">
-            <button
-              onClick={() => void archive()}
-              disabled={busy || !signer || !relay}
-              className="rounded bg-cloistr-primary px-3 py-1 text-xs text-cloistr-dark disabled:opacity-50"
-            >
-              {busy ? 'Archiving…' : 'Archive'}
-            </button>
-            <button
-              onClick={() => setConfirmArchive(false)}
-              className="rounded px-3 py-1 text-xs text-cloistr-light/60 hover:bg-cloistr-light/5 hover:text-cloistr-light"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
+      {isOwner && !archived && <ArchiveControl onArchive={archive} disabled={!signer || !relay} />}
 
       <div className="space-y-2">
         <Message author={shortNpub(root.pubkey)} createdAt={root.createdAt} text={root.content} />
@@ -212,6 +176,8 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
   const keyStore = useThreadKeyStore();
   const { sendMessage, canPublish } = useBucketWriter();
   const { signer } = useAuth();
+  const archiveThread = useArchivePrivateThread();
+  const archived = thread.status === 'archived';
   const threadPk = thread.threadKey.slice('sealed:'.length);
 
   // Requests the signed-in key has already said a signed yes to. Anyone's
@@ -228,8 +194,7 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
   const gate: GateContext = { answeredByMe, signer, threadPk, pubkey };
 
   const nodes = useMemo(() => nestMessages(thread.messages), [thread.messages]);
-  // A fleet reaction may name a message by the kit's own id for it.
-  const tree = useTreeControls<MessageNode>(thread.reactions, (n) => [n.rumorId, n.kitId]);
+  const tree = useTreeControls<MessageNode>(thread.reactions, sealedIds);
 
   const [replyTo, setReplyTo] = useState<MessageNode | null>(null);
   const [text, setText] = useState('');
@@ -242,7 +207,7 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
     setBusy(true);
     setErr(null);
     try {
-      await sendMessage(text.trim(), signer, secret, replyTo && replyTarget(replyTo));
+      await sendMessage(text.trim(), signer, secret, replyTo ? replyTarget(replyTo) : openingTarget(thread));
       setText('');
       setReplyTo(null);
     } catch (e) {
@@ -251,36 +216,58 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
     } finally {
       setBusy(false);
     }
-  }, [keyStore, threadPk, pubkey, signer, text, replyTo, sendMessage]);
+  }, [keyStore, threadPk, pubkey, signer, text, replyTo, thread, sendMessage]);
 
   return (
     <div className="space-y-4">
       <DetailHeader onBack={onBack} title={thread.title}>
         <span className="shrink-0 rounded bg-cloistr-light/10 px-1.5 py-0.5 text-xs text-cloistr-light/70">🔒 Private</span>
+        {archived && (
+          <span className="shrink-0 rounded bg-cloistr-warning/15 px-1.5 py-0.5 text-xs text-cloistr-warning">Archived</span>
+        )}
       </DetailHeader>
 
+      {thread.root && thread.root.pubkey === pubkey && !archived && (
+        <ArchiveControl onArchive={() => archiveThread(threadPk)} disabled={!signer || !canPublish} />
+      )}
+
+      <p className="text-xs text-cloistr-light/50">
+        {nodes.length === 0
+          ? 'Nothing from the last two days is on the relays. Private messages are kept for about two days for now.'
+          : 'Private messages are kept for about two days for now.'}
+      </p>
       {nodes.length > 1 && <SortControl mode={tree.mode} setMode={tree.setMode} />}
       <ol className="space-y-2">
         {tree.order(nodes).map((node) => (
           <li key={node.id}>
-            <SealedReplyTree node={node} tree={tree} gate={gate} onSelect={setReplyTo} />
+            <SealedReplyTree node={node} tree={tree} gate={gate} onSelect={archived ? undefined : setReplyTo} />
           </li>
         ))}
       </ol>
 
       {err && <p className="text-xs text-cloistr-error">{err}</p>}
 
-      <ReplyBox
-        value={text}
-        onChange={setText}
-        onSend={() => void send()}
-        busy={busy}
-        disabledReason={
-          !pubkey || !signer ? 'Sign in to reply.' : !canPublish ? 'Not connected to a relay yet, so this cannot be sent.' : null
-        }
-        context={replyTo && <ReplyingTo pubkey={replyTo.pubkey} onClear={() => setReplyTo(null)} />}
-        placeholder="Sealed reply…"
-      />
+      {(thread.hiddenLater ?? 0) > 0 && (
+        <p className="text-xs text-cloistr-light/50">
+          {thread.hiddenLater} later {thread.hiddenLater === 1 ? 'reply' : 'replies'} hidden: posted after the thread was
+          archived.
+        </p>
+      )}
+      {archived ? (
+        <p className="text-xs text-cloistr-light/50">This thread is archived and read-only.</p>
+      ) : (
+        <ReplyBox
+          value={text}
+          onChange={setText}
+          onSend={() => void send()}
+          busy={busy}
+          disabledReason={
+            !pubkey || !signer ? 'Sign in to reply.' : !canPublish ? 'Not connected to a relay yet, so this cannot be sent.' : null
+          }
+          context={replyTo && <ReplyingTo pubkey={replyTo.pubkey} onClear={() => setReplyTo(null)} />}
+          placeholder="Sealed reply…"
+        />
+      )}
     </div>
   );
 }
@@ -294,6 +281,13 @@ function replyTarget(m: MessageNode): SealedReplyTarget | null {
     : { ...parent, rootId: m.rumorId, rootPubkey: m.pubkey, rootKind: parent.parentKind };
 }
 
+/** A message to the thread as a whole answers its opening message, still named after that has expired. */
+function openingTarget(thread: StandaloneThread): SealedReplyTarget | null {
+  if (!thread.root) return null;
+  const { id, pubkey } = thread.root;
+  return { parentId: id, parentPubkey: pubkey, parentKind: THREAD_ROOT_KIND, rootId: id, rootPubkey: pubkey, rootKind: THREAD_ROOT_KIND };
+}
+
 function ReplyingTo({ pubkey, onClear }: { pubkey: string; onClear: () => void }) {
   return (
     <>
@@ -302,6 +296,62 @@ function ReplyingTo({ pubkey, onClear }: { pubkey: string; onClear: () => void }
         clear
       </button>
     </>
+  );
+}
+
+/** Archive, with a confirmation. The same for public and private threads. */
+function ArchiveControl({ onArchive, disabled }: { onArchive: () => Promise<void>; disabled: boolean }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const archive = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await onArchive();
+      setConfirming(false);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not archive the thread');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!confirming) {
+    return (
+      <button onClick={() => setConfirming(true)} className="text-xs text-cloistr-light/60 hover:text-cloistr-light">
+        Archive thread
+      </button>
+    );
+  }
+  return (
+    <div
+      role="alertdialog"
+      aria-label="Archive this thread?"
+      className="rounded border border-cloistr-warning/40 bg-cloistr-warning/10 p-3 text-sm text-cloistr-light"
+    >
+      <p className="font-medium">Archive this thread?</p>
+      <p className="mt-1 text-xs text-cloistr-light/70">
+        It becomes read-only and leaves the active list. It stays searchable, and it cannot be deleted.
+      </p>
+      {err && <p className="mt-1 text-xs text-cloistr-error">{err}</p>}
+      <div className="mt-2 flex gap-2">
+        <button
+          onClick={() => void archive()}
+          disabled={busy || disabled}
+          className="rounded bg-cloistr-primary px-3 py-1 text-xs text-cloistr-dark disabled:opacity-50"
+        >
+          {busy ? 'Archiving…' : 'Archive'}
+        </button>
+        <button
+          onClick={() => setConfirming(false)}
+          className="rounded px-3 py-1 text-xs text-cloistr-light/60 hover:bg-cloistr-light/5 hover:text-cloistr-light"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -368,7 +418,7 @@ function SealedReplyTree({
   node: MessageNode;
   tree: TreeControls<MessageNode>;
   gate: GateContext;
-  onSelect: (n: MessageNode) => void;
+  onSelect?: (n: MessageNode) => void;
 }) {
   const request = node.grantRequest;
   const collapsed = tree.isCollapsed(node.id);
@@ -388,7 +438,7 @@ function SealedReplyTree({
         createdAt={node.createdAt}
         approx={node.approxTime === true}
         text={request ? null : node.text}
-        onReply={node.rumorId ? () => onSelect(node) : undefined}
+        onReply={node.rumorId && onSelect ? () => onSelect(node) : undefined}
         actions={<BranchToggle node={node} collapsed={collapsed} onToggle={() => tree.toggle(node.id)} />}
       >
         {request && (

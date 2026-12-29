@@ -34,6 +34,9 @@ export function VideoLinkPreview({ href, host, embedUrl }: Props) {
           <iframe
             src={embedUrl}
             title={host}
+            // The site only, never which page. YouTube refuses to play an embed
+            // that sends no referrer at all, so no-referrer is not an option.
+            referrerPolicy="strict-origin"
             className="h-full w-full"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
             allowFullScreen

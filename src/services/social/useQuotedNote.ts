@@ -18,7 +18,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNdk, subscribeOnce } from '@/services/nostr';
 import { verifyFresh } from '@/services/nostr/verifyFresh';
 import { toNote } from './noteProjection';
-import type { Note } from '@/types/social';
+import { NOTE_KIND, type Note } from '@/types/social';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 
 interface UseQuotedNoteReturn {
@@ -26,12 +26,15 @@ interface UseQuotedNoteReturn {
   isLoading: boolean;
   /** True once the query settled without finding (or verifying) the note. */
   notFound: boolean;
+  /** The id exists but is not a public post: a sealed message, say. */
+  unavailable: boolean;
 }
 
 interface FetchState {
   owner: string;
   note: Note | null;
   settled: boolean;
+  unavailable?: boolean;
 }
 
 /** Rebuilds the event from its own fields before checking -- see verifyFresh.ts. */
@@ -52,7 +55,12 @@ function signatureHolds(event: NDKEvent): boolean {
   }
 }
 
-export function useQuotedNote(noteId: string | null, relayHints: string[] = [], author?: string): UseQuotedNoteReturn {
+/**
+ * The relays a quote names are not contacted: whoever wrote the post chose
+ * them, and showing a feed must not connect the viewer to a stranger's server.
+ * `author` finds the note on the relays its author writes to instead.
+ */
+export function useQuotedNote(noteId: string | null, author?: string): UseQuotedNoteReturn {
   const { subscribe, isConnected } = useNdk();
   const [state, setState] = useState<FetchState | null>(null);
 
@@ -75,6 +83,12 @@ export function useQuotedNote(noteId: string | null, relayHints: string[] = [], 
         onEvent: (event: NDKEvent) => {
           if (ownerRef.current !== noteId || noteRef.current) return;
           if (!signatureHolds(event)) return;
+          // Any event can be named here. Only a public post may be previewed:
+          // the content of anything else is ciphertext, or not meant for a card.
+          if (event.kind !== NOTE_KIND) {
+            setState({ owner: noteId, note: null, settled: true, unavailable: true });
+            return;
+          }
 
           const note = toNote(event);
           if (!note) return;
@@ -93,7 +107,7 @@ export function useQuotedNote(noteId: string | null, relayHints: string[] = [], 
     );
 
     return () => sub.stop();
-  }, [subscribe, isConnected, noteId, author, relayHints]);
+  }, [subscribe, isConnected, noteId, author]);
 
   const current = state && state.owner === noteId ? state : null;
 
@@ -102,6 +116,7 @@ export function useQuotedNote(noteId: string | null, relayHints: string[] = [], 
     isLoading: Boolean(subscribe && isConnected && noteId) && !current?.settled,
     // Only claim "not found" once the query actually settled -- indistinguishable
     // from still looking before that (CLAUDE.md failure pattern #1/#2).
-    notFound: Boolean(current?.settled) && current?.note === null,
+    notFound: Boolean(current?.settled) && current?.note === null && !current?.unavailable,
+    unavailable: Boolean(current?.unavailable),
   };
 }
