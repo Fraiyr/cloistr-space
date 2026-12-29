@@ -190,7 +190,7 @@ function NoteBody({
         </span>
       </div>
 
-      <NoteContent content={note.content} compact={!featured} />
+      <NoteContent content={note.content} media={note.media} />
 
       {/* The featured (root) note gets interactive action buttons. Reply
           cards navigate to their own thread when clicked, where they become

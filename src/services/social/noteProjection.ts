@@ -11,6 +11,7 @@
 
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { NOTE_KIND, type Note } from '@/types/social';
+import { describedMedia } from './noteContent';
 
 /** Engagement starts empty; it is folded in separately by whoever tracks it. */
 export const EMPTY_ENGAGEMENT = {
@@ -38,7 +39,7 @@ export function toNote(event: NDKEvent): Note | null {
     createdAt: event.created_at ?? 0,
     mentions: event.tags.filter((t) => t[0] === 'p' && t[1]).map((t) => t[1]),
     hashtags: event.tags.filter((t) => t[0] === 't' && t[1]).map((t) => t[1]),
-    media: [],
+    media: describedMedia(event.tags),
     engagement: { ...EMPTY_ENGAGEMENT },
     userReacted: false,
     userReposted: false,

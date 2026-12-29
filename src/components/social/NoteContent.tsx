@@ -12,18 +12,21 @@
 
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { parseNoteContent, type Segment } from '@/services/social/noteContent';
+import { parseNoteContent, displayUrl, type Segment } from '@/services/social/noteContent';
 import { decodeIdentifier, profilePath, notePath, abbreviate } from '@/services/nostr';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
+import type { MediaAttachment } from '@/types/social';
 
 interface Props {
   content: string;
-  /** Suppress media, for dense contexts like a reply preview. */
+  /** Media the post's imeta tags describe (Note.media). */
+  media?: MediaAttachment[];
+  /** Show media as a small link instead of inline, for dense contexts. */
   compact?: boolean;
 }
 
-export function NoteContent({ content, compact = false }: Props) {
-  const segments = useMemo(() => parseNoteContent(content), [content]);
+export function NoteContent({ content, media, compact = false }: Props) {
+  const segments = useMemo(() => parseNoteContent(content, media), [content, media]);
 
   // Mentioned pubkeys, so an npub can render as a name instead of gibberish.
   const mentioned = useMemo(() => {
@@ -50,7 +53,7 @@ export function NoteContent({ content, compact = false }: Props) {
           a long unbroken URL widening the card and then the page. */}
       <p className="whitespace-pre-wrap break-words text-sm text-cloistr-light">
         {segments.map((segment, i) => (
-          <SegmentView key={i} segment={segment} profiles={profiles} inline />
+          <SegmentView key={i} segment={segment} profiles={profiles} compact={compact} />
         ))}
       </p>
 
@@ -62,11 +65,11 @@ export function NoteContent({ content, compact = false }: Props) {
 function SegmentView({
   segment,
   profiles,
-  inline,
+  compact,
 }: {
   segment: Segment;
   profiles: Map<string, { name?: string; displayName?: string }>;
-  inline: boolean;
+  compact: boolean;
 }) {
   switch (segment.type) {
     case 'text':
@@ -97,10 +100,21 @@ function SegmentView({
       return <EntityView id={segment.id} profiles={profiles} />;
 
     // Media is pulled out below the text rather than rendered mid-sentence, so
-    // it does not break the flow of a paragraph.
+    // it does not break the flow of a paragraph. A compact view has no media
+    // block, so it names the file here: a post that is only a picture would
+    // otherwise render as nothing at all.
     case 'image':
     case 'video':
-      return inline ? null : <></>;
+      return compact ? (
+        <a
+          href={segment.src}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="text-cloistr-primary hover:underline"
+        >
+          {segment.type === 'image' ? '[picture]' : '[video]'}
+        </a>
+      ) : null;
 
     default:
       return null;
@@ -151,36 +165,31 @@ function EntityView({
 }
 
 function Media({ segments }: { segments: Segment[] }) {
-  const images = segments.filter((s) => s.type === 'image');
-  const videos = segments.filter((s) => s.type === 'video');
+  // Each file once, even when the text links it twice.
+  const images = new Map(segments.flatMap((s) => (s.type === 'image' ? [[s.src, s.guessed === true] as const] : [])));
+  const videos = [...new Set(segments.flatMap((s) => (s.type === 'video' ? [s.src] : [])))];
 
-  if (images.length === 0 && videos.length === 0) return null;
+  if (images.size === 0 && videos.length === 0) return null;
 
   return (
-    <div className={`grid gap-2 ${images.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-      {images.map((s) => s.type === 'image' && <RemoteImage key={s.src} src={s.src} />)}
-      {videos.map(
-        (s) =>
-          s.type === 'video' && (
-            <video
-              key={s.src}
-              src={s.src}
-              controls
-              preload="metadata"
-              className="max-h-96 w-full rounded-lg bg-black"
-            />
-          )
-      )}
+    <div className={`grid gap-2 ${images.size > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+      {[...images].map(([src, guessed]) => (
+        <RemoteImage key={src} src={src} guessed={guessed} />
+      ))}
+      {videos.map((src) => (
+        <video key={src} src={src} controls preload="metadata" className="max-h-96 w-full rounded-lg bg-black" />
+      ))}
     </div>
   );
 }
 
-function RemoteImage({ src }: { src: string }) {
+function RemoteImage({ src, guessed }: { src: string; guessed: boolean }) {
   const [failed, setFailed] = useState(false);
 
   // A dead image host is ordinary -- one turned up in the operator's own
   // console tonight -- and a broken-image glyph with no explanation reads as
-  // our bug. Say what happened and leave the URL reachable.
+  // our bug. Say what happened and leave the URL reachable. When only the URL's
+  // shape suggested a picture, it may never have been one: show a plain link.
   if (failed) {
     return (
       <a
@@ -189,7 +198,7 @@ function RemoteImage({ src }: { src: string }) {
         rel="noopener noreferrer nofollow"
         className="block rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-xs text-cloistr-light/50 hover:text-cloistr-light/80"
       >
-        Image could not be loaded — open it directly
+        {guessed ? displayUrl(src) : 'Image could not be loaded — open it directly'}
       </a>
     );
   }
@@ -204,7 +213,7 @@ function RemoteImage({ src }: { src: string }) {
       // free to withhold.
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="max-h-96 w-full rounded-lg object-cover"
+      className="max-h-96 w-full rounded-lg object-contain"
     />
   );
 }
