@@ -47,6 +47,81 @@ const URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
 /** `#tag`, not preceded by a word character so `C#` and `#1` behave. */
 const HASHTAG = /(^|\s)#([\p{L}\p{N}_-]{1,64})/gu;
 
+/** A bare NIP-19 id, the part njump.me/primal.net wrap in a path segment. */
+const WRAPPED_NOSTR_ID = /^(npub|nprofile|note|nevent|naddr)1[023456789acdefghjklmnpqrstuvwxyz]+$/i;
+
+/**
+ * njump.me/<id> or primal.net/e|p/<id> wrap a NIP-19 id in an ordinary-looking
+ * URL (R8). Extracted here, before the generic link classification, so the
+ * rest of the pipeline treats it exactly like a bare `nostr:` reference --
+ * EntityView does not know or care that the id arrived wrapped in a URL.
+ *
+ * Exact hostname match only: `njump.me.evil.com` and `www.njump.me` are not
+ * this host, by design -- a wrapper host gets to decide what it wraps, and a
+ * look-alike domain is not that host.
+ */
+function wrappedEntityId(host: string, pathname: string): string | null {
+  if (host === 'njump.me') {
+    const id = pathname.slice(1).split('/')[0];
+    return WRAPPED_NOSTR_ID.test(id) ? id : null;
+  }
+  if (host === 'primal.net') {
+    const [kind, id] = pathname.slice(1).split('/');
+    return (kind === 'e' || kind === 'p') && id && WRAPPED_NOSTR_ID.test(id) ? id : null;
+  }
+  return null;
+}
+
+/**
+ * Video-sharing hosts that get a click-to-load card instead of a bare link
+ * (R4/R5). Nothing -- not even a thumbnail -- is requested from any of these
+ * until the viewer clicks; a thumbnail is a stranger's server learning a
+ * viewer opened this post just as much as the full page would be.
+ */
+interface VideoHost {
+  label: string;
+  test: (host: string) => boolean;
+  /** Only YouTube gets an actual embed; the rest link out on click. */
+  embed: boolean;
+}
+
+const VIDEO_HOSTS: VideoHost[] = [
+  { label: 'YouTube video', test: (h) => h === 'youtu.be' || h === 'youtube.com' || h.endsWith('.youtube.com'), embed: true },
+  { label: 'Vimeo video', test: (h) => h === 'vimeo.com' || h.endsWith('.vimeo.com'), embed: false },
+  { label: 'Rumble video', test: (h) => h === 'rumble.com' || h.endsWith('.rumble.com'), embed: false },
+  { label: 'Odysee video', test: (h) => h === 'odysee.com' || h.endsWith('.odysee.com'), embed: false },
+  { label: 'Twitch', test: (h) => h === 'twitch.tv' || h.endsWith('.twitch.tv'), embed: false },
+];
+
+/** 11 characters of [A-Za-z0-9_-] -- anything else is not a real YouTube video id, and must never reach an iframe src. */
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** Null for a channel, playlist, or any other YouTube URL that names no single video. */
+function extractYouTubeId(url: URL): string | null {
+  if (url.hostname.toLowerCase() === 'youtu.be') {
+    const id = url.pathname.slice(1).split('/')[0];
+    return YOUTUBE_ID.test(id) ? id : null;
+  }
+  const v = url.searchParams.get('v');
+  if (v && YOUTUBE_ID.test(v)) return v;
+  const embed = url.pathname.match(/^\/(?:embed|shorts|live)\/([^/?#]+)/);
+  return embed && YOUTUBE_ID.test(embed[1]) ? embed[1] : null;
+}
+
+/**
+ * Cloistr's own subdomains (R9), keyed by the FULL hostname so
+ * `evil-cloistr.xyz` and `docs.cloistr.xyz.evil.com` never match -- only the
+ * exact string wins.
+ */
+const CLOISTR_SERVICES: Record<string, { label: string; icon: string }> = {
+  'pages.cloistr.xyz': { label: 'Cloistr Pages', icon: 'file-text' },
+  'stash.cloistr.xyz': { label: 'Stash', icon: 'folder' },
+  'tasks.cloistr.xyz': { label: 'Tasks', icon: 'check-square' },
+  'docs.cloistr.xyz': { label: 'Docs', icon: 'file' },
+  'files.cloistr.xyz': { label: 'Files', icon: 'paperclip' },
+  'drive.cloistr.xyz': { label: 'Drive', icon: 'hard-drive' },
+};
+
 export type Segment =
   | { type: 'text'; value: string }
   | { type: 'link'; href: string; label: string }
@@ -54,7 +129,11 @@ export type Segment =
   | { type: 'image'; src: string; guessed?: true }
   | { type: 'video'; src: string }
   | { type: 'entity'; id: string }
-  | { type: 'hashtag'; tag: string };
+  | { type: 'hashtag'; tag: string }
+  /** YouTube/Vimeo/Rumble/Odysee/Twitch. `embedUrl` is set only when the id was validated (YouTube). */
+  | { type: 'video-embed'; href: string; host: string; embedUrl?: string }
+  /** One of Cloistr's own subdomains. Built from the URL string alone -- nothing fetched. */
+  | { type: 'cloistr'; href: string; label: string; icon: string };
 
 interface Match {
   start: number;
@@ -111,14 +190,46 @@ export function describedMedia(tags: string[][]): MediaAttachment[] {
 }
 
 function urlSegment(url: string, mimeType?: string): Segment {
-  switch (classifyUrl(url, mimeType)) {
-    case 'image':
-      return !mimeType && isBareHash(url) ? { type: 'image', src: url, guessed: true } : { type: 'image', src: url };
-    case 'video':
-      return { type: 'video', src: url };
-    default:
-      return { type: 'link', href: url, label: displayUrl(url) };
+  const kind = classifyUrl(url, mimeType);
+  if (kind === 'image') {
+    return !mimeType && isBareHash(url) ? { type: 'image', src: url, guessed: true } : { type: 'image', src: url };
   }
+  if (kind === 'video') {
+    return { type: 'video', src: url };
+  }
+
+  // Not media (an image on files.cloistr.xyz already returned above -- an
+  // extension or imeta tag wins over the hostname). Check the more specific
+  // non-media card types before falling back to a plain link.
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { type: 'link', href: url, label: displayUrl(url) };
+  }
+  const host = parsed.hostname.toLowerCase();
+
+  const wrapped = wrappedEntityId(host, parsed.pathname);
+  if (wrapped) return { type: 'entity', id: wrapped };
+
+  const video = VIDEO_HOSTS.find((v) => v.test(host));
+  if (video) {
+    if (video.embed) {
+      const id = extractYouTubeId(parsed);
+      // A YouTube URL with no video id -- a channel, a playlist -- stays an
+      // ordinary link; there is nothing to load on click.
+      if (id) return { type: 'video-embed', href: url, host: video.label, embedUrl: `https://www.youtube-nocookie.com/embed/${id}` };
+    } else {
+      return { type: 'video-embed', href: url, host: video.label };
+    }
+  }
+
+  const cloistr = CLOISTR_SERVICES[host];
+  if (cloistr) return { type: 'cloistr', href: url, label: cloistr.label, icon: cloistr.icon };
+
+  // twitter.com/x.com and every other ordinary page: the generic link card,
+  // deliberately -- it already satisfies "label only, no fetch" (R6).
+  return { type: 'link', href: url, label: displayUrl(url) };
 }
 
 /**

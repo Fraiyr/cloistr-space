@@ -10,11 +10,14 @@
  * elements, so a hostile note is at worst ugly.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { parseNoteContent, displayUrl, type Segment } from '@/services/social/noteContent';
 import { decodeIdentifier, profilePath, notePath, abbreviate } from '@/services/nostr';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
+import { VideoLinkPreview } from './VideoLinkPreview';
+import { CloistrLinkCard } from './CloistrLinkCard';
+import { QuoteCard } from './QuoteCard';
 import type { MediaAttachment } from '@/types/social';
 
 interface Props {
@@ -24,6 +27,13 @@ interface Props {
   /** Show media as a small link instead of inline, for dense contexts. */
   compact?: boolean;
 }
+
+/**
+ * Classes for note content laid over a card-wide "open this post" link: the
+ * text lets clicks through to it, and anything interactive keeps its own.
+ */
+export const OVER_CARD_LINK =
+  'relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto [&_button]:pointer-events-auto [&_iframe]:pointer-events-auto';
 
 export function NoteContent({ content, media, compact = false }: Props) {
   const segments = useMemo(() => parseNoteContent(content, media), [content, media]);
@@ -58,6 +68,7 @@ export function NoteContent({ content, media, compact = false }: Props) {
       </p>
 
       {!compact && <Media segments={segments} />}
+      {!compact && <Cards segments={segments} />}
     </div>
   );
 }
@@ -97,7 +108,7 @@ function SegmentView({
       );
 
     case 'entity':
-      return <EntityView id={segment.id} profiles={profiles} />;
+      return <EntityView id={segment.id} profiles={profiles} compact={compact} />;
 
     // Media is pulled out below the text rather than rendered mid-sentence, so
     // it does not break the flow of a paragraph. A compact view has no media
@@ -116,6 +127,23 @@ function SegmentView({
         </a>
       ) : null;
 
+    // Both are block-level cards (a <div>/<button>/<iframe> cannot nest
+    // inside this component's <p>), so the real card renders in Cards below;
+    // compact names the link here the same way image/video do above.
+    case 'video-embed':
+      return compact ? (
+        <a href={segment.href} target="_blank" rel="noopener noreferrer nofollow" className="text-cloistr-primary hover:underline">
+          {segment.host}
+        </a>
+      ) : null;
+
+    case 'cloistr':
+      return compact ? (
+        <a href={segment.href} target="_blank" rel="noopener noreferrer nofollow" className="text-cloistr-primary hover:underline">
+          {segment.label}
+        </a>
+      ) : null;
+
     default:
       return null;
   }
@@ -124,9 +152,11 @@ function SegmentView({
 function EntityView({
   id,
   profiles,
+  compact,
 }: {
   id: string;
   profiles: Map<string, { name?: string; displayName?: string }>;
+  compact: boolean;
 }) {
   let decoded: ReturnType<typeof decodeIdentifier>;
   try {
@@ -149,6 +179,9 @@ function EntityView({
   }
 
   if (decoded?.type === 'event') {
+    // Non-compact: a block-level QuoteCard, rendered in Cards below (it
+    // cannot nest inside this component's <p>). Compact keeps the plain link.
+    if (!compact) return null;
     return (
       <Link
         to={notePath(decoded.id, decoded.relays, decoded.author)}
@@ -181,6 +214,50 @@ function Media({ segments }: { segments: Segment[] }) {
       ))}
     </div>
   );
+}
+
+/** True when a nostr: entity id decodes to an event (a quote), not a profile/naddr. */
+function isQuoteEntity(id: string): boolean {
+  try {
+    return decodeIdentifier(id)?.type === 'event';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Block-level cards (video embeds, Cloistr links, quote previews) rendered
+ * below the text, same reason Media is: a <div>/<button>/<iframe> cannot
+ * nest inside this component's <p>.
+ */
+function Cards({ segments }: { segments: Segment[] }) {
+  const hasCards = segments.some(
+    (s) => s.type === 'video-embed' || s.type === 'cloistr' || (s.type === 'entity' && isQuoteEntity(s.id))
+  );
+  if (!hasCards) return null;
+
+  const items: ReactNode[] = segments.map((segment, i) => {
+    if (segment.type === 'video-embed') {
+      return <VideoLinkPreview key={i} href={segment.href} host={segment.host} embedUrl={segment.embedUrl} />;
+    }
+    if (segment.type === 'cloistr') {
+      return <CloistrLinkCard key={i} href={segment.href} label={segment.label} icon={segment.icon} />;
+    }
+    if (segment.type === 'entity') {
+      let decoded: ReturnType<typeof decodeIdentifier>;
+      try {
+        decoded = decodeIdentifier(segment.id);
+      } catch {
+        return null;
+      }
+      if (decoded?.type === 'event') {
+        return <QuoteCard key={i} noteId={decoded.id} relayHints={decoded.relays} author={decoded.author} />;
+      }
+    }
+    return null;
+  });
+
+  return <div className="space-y-2">{items}</div>;
 }
 
 function RemoteImage({ src, guessed }: { src: string; guessed: boolean }) {
