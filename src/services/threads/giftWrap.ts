@@ -4,14 +4,24 @@
  * Wire format matches the kit's thread_wrap.py:
  *   message inner, v2 (kit seal-author-v2): a kind 13 seal signed by the author,
  *     its content NIP-44(author -> thread pubkey, rumor JSON), the rumor
- *     {pubkey, created_at, kind, tags, content}. Read; Space does not write it yet.
+ *     {pubkey, created_at, kind, tags, content}. What Space writes for every message.
  *   message inner, v1: JSON {"p": plaintext, "a": author_pubkey_hex, "ts": sent_at_unix}
- *     (`ts` added 2026-10-19). Still read, and still what Space writes.
+ *     (`ts` added 2026-10-19). Still read; Space writes it only around a gate yes,
+ *     which carries its own signature.
  *   handoff inner: JSON {"tid": thread_id, "sec": secret_hex, "g": granter_hex}
  *   tags: [['t', bucket_hex], ['expiration', String((window+2)*86400)]]
  */
 
-import { generateSecretKey, getEventHash, getPublicKey, nip44, finalizeEvent, type Event } from 'nostr-tools';
+import {
+  generateSecretKey,
+  getEventHash,
+  getPublicKey,
+  nip44,
+  finalizeEvent,
+  type Event,
+  type UnsignedEvent,
+} from 'nostr-tools';
+import { makeRumor } from '@cloistr/threads';
 import { verifyFresh } from '../nostr/verifyFresh';
 import { hexToBytes } from 'nostr-tools/utils';
 import {
@@ -24,6 +34,7 @@ import {
   WINDOW_SECONDS,
 } from './bucketCrypto';
 import type { ThreadKeyStore } from './threadKeyStore';
+import { THREAD_KIND } from './threadEvents';
 
 export const GIFT_WRAP_KIND = 1059;
 
@@ -58,6 +69,17 @@ export interface UnwrappedMessage {
   parentId?: string;
   /** v2 only: the thread root, the rumor's first uppercase `E` tag. */
   rootId?: string;
+  /** v2 only: the root's author and kind, as the `E` and `K` tags give them. */
+  rootPubkey?: string;
+  rootKind?: number;
+  /** v2 only: the rumor's own kind. The kit writes 14, Space 1111. */
+  rumorKind?: number;
+  /**
+   * The id the kit gives this rumor: it hashes every rumor as kind 14, so its
+   * answer to a message of another kind points here instead of at rumorId.
+   * Absent when the two are the same.
+   */
+  kitId?: string;
 }
 
 export const SEAL_KIND = 13;
@@ -70,11 +92,13 @@ type SealVerdict =
   | { kind: 'refused' }
   | { kind: 'ok'; plaintext: string; authorHex: string; sentAt: unknown; links: RumorLinks };
 
-interface RumorLinks {
-  rumorId?: string;
-  parentId?: string;
-  rootId?: string;
-}
+type RumorLinks = Pick<
+  UnwrappedMessage,
+  'rumorId' | 'parentId' | 'rootId' | 'rootPubkey' | 'rootKind' | 'rumorKind' | 'kitId'
+>;
+
+/** The kind the kit's envelopes use, and the kind it hashes every rumor as. */
+const KIT_RUMOR_KIND = 14;
 
 /** The rumor's id and NIP-22 pointers, or none of them when its fields cannot be hashed. */
 function rumorLinks(r: { pubkey: string; content: string; created_at?: unknown; kind?: unknown; tags?: unknown }): RumorLinks {
@@ -87,13 +111,21 @@ function rumorLinks(r: { pubkey: string; content: string; created_at?: unknown; 
   ) {
     return {};
   }
-  const pointer = (name: string) => {
-    const v = (tags as string[][]).find((t) => t[0] === name)?.[1];
-    return v && /^[0-9a-f]{64}$/.test(v) ? v : undefined;
-  };
+  const hex = (v: string | undefined) => (v && /^[0-9a-f]{64}$/.test(v) ? v : undefined);
+  const first = (name: string) => (tags as string[][]).find((t) => t[0] === name);
   try {
-    const rumorId = getEventHash({ pubkey: r.pubkey, created_at: r.created_at, kind: r.kind, tags: tags as string[][], content: r.content });
-    return { rumorId, parentId: pointer('e'), rootId: pointer('E') };
+    const base = { pubkey: r.pubkey, created_at: r.created_at, tags: tags as string[][], content: r.content };
+    const root = first('E');
+    const rootKind = Number(first('K')?.[1]);
+    return {
+      rumorId: getEventHash({ ...base, kind: r.kind }),
+      rumorKind: r.kind,
+      kitId: r.kind === KIT_RUMOR_KIND ? undefined : getEventHash({ ...base, kind: KIT_RUMOR_KIND }),
+      parentId: hex(first('e')?.[1]),
+      rootId: hex(root?.[1]),
+      rootPubkey: hex(root?.[3]),
+      rootKind: first('K') && Number.isInteger(rootKind) ? rootKind : undefined,
+    };
   } catch {
     return {};
   }
@@ -190,12 +222,16 @@ export function wrapThreadMessageWithKey(
   nowSec?: number,
 ): SignedWrap {
   const now = nowSec ?? Math.floor(Date.now() / 1000);
+  return wrapForThread(JSON.stringify({ p: plaintext, a: authorPubkey, ts: now }), threadSecretHex, now);
+}
+
+/** The outer layer every thread message shares: a one-time key, the bucket, the expiry. */
+function wrapForThread(inner: string, threadSecretHex: string, now: number): SignedWrap {
   const wid = getWindowId(now);
   const threadPubkey = getPublicKey(hexToBytes(threadSecretHex));
 
   const oneTimeSk = generateSecretKey();
   const conversationKey = nip44.v2.utils.getConversationKey(oneTimeSk, threadPubkey);
-  const inner = JSON.stringify({ p: plaintext, a: authorPubkey, ts: now });
   const encrypted = nip44.v2.encrypt(inner, conversationKey);
 
   const bucket = computeThreadBucket(threadSecretHex, wid);
@@ -213,16 +249,93 @@ export function wrapThreadMessageWithKey(
   return { event, oneTimeSk };
 }
 
+/** The message a sealed reply answers, and the root of its exchange. */
+export interface SealedReplyTarget {
+  parentId: string;
+  parentPubkey: string;
+  parentKind: number;
+  rootId: string;
+  rootPubkey?: string;
+  rootKind?: number;
+}
+
+/** The signer calls a sealed message needs. */
+export interface SealingSigner {
+  getPublicKey(): Promise<string>;
+  signEvent(event: UnsignedEvent): Promise<Event>;
+  nip44Encrypt?(pubkey: string, plaintext: string): Promise<string>;
+}
+
 /**
- * Try to unwrap a kind 1059 event as a thread message.
- * Trial-decrypts with each held thread key.
+ * Wrap a message as a v2 seal (threads.md 3.1): a kind 1111 rumor, inside a
+ * kind 13 seal the author's own signer signs, inside the usual wrap. The
+ * signature is what proves the author to the other members; what the message
+ * answers stays inside the encryption.
+ *
+ * The signer is another program, so what it returns is checked before use:
+ * throws rather than send something members could not open or verify.
  */
+export async function wrapSealedMessageWithKey(
+  plaintext: string,
+  signer: SealingSigner,
+  threadSecretHex: string,
+  target: SealedReplyTarget | null = null,
+  nowSec?: number,
+): Promise<SignedWrap> {
+  if (!signer.nip44Encrypt) {
+    throw new Error('This sign-in method cannot encrypt messages, so it cannot send to a private thread.');
+  }
+  const now = nowSec ?? Math.floor(Date.now() / 1000);
+  const threadSk = hexToBytes(threadSecretHex);
+  const pubkey = await signer.getPublicKey();
+
+  const tags: string[][] = [];
+  if (target) {
+    tags.push(['E', target.rootId, '', target.rootPubkey ?? '']);
+    if (target.rootKind !== undefined) tags.push(['K', String(target.rootKind)]);
+    if (target.rootPubkey) tags.push(['P', target.rootPubkey]);
+    tags.push(
+      ['e', target.parentId, '', target.parentPubkey],
+      ['k', String(target.parentKind)],
+      ['p', target.parentPubkey],
+    );
+  }
+  const rumor = JSON.stringify(makeRumor({ kind: THREAD_KIND, content: plaintext, tags, created_at: now }, pubkey));
+
+  const unsigned: UnsignedEvent = {
+    kind: SEAL_KIND,
+    tags: [],
+    content: await signer.nip44Encrypt(getPublicKey(threadSk), rumor),
+    created_at: jitteredTimestamp(now),
+    pubkey,
+  };
+  const signed = await signer.signEvent(unsigned);
+  const seal = { ...unsigned, id: signed?.id, sig: signed?.sig } as Event;
+  if (signed?.pubkey !== pubkey || seal.id !== getEventHash(unsigned) || !verifyFresh(seal)) {
+    throw new Error('Your signer returned a signature that does not check out, so the message was not sent.');
+  }
+  let opened: string | null = null;
+  try {
+    opened = nip44.v2.decrypt(seal.content, nip44.v2.utils.getConversationKey(threadSk, pubkey));
+  } catch {
+    // Falls through to the refusal below.
+  }
+  if (opened !== rumor) {
+    throw new Error('Your signer encrypted the message in a way this thread cannot open, so it was not sent.');
+  }
+  return wrapForThread(JSON.stringify(seal), threadSecretHex, now);
+}
+
 /** The latest the message in a wrap made at `wrapCreatedAt` can have been sent, as of `nowSec`. */
 function latestSendTime(wrapCreatedAt: number, nowSec: number): number {
   const windowEnd = (getWindowId(wrapCreatedAt) + 1) * WINDOW_SECONDS - 1;
   return Math.max(wrapCreatedAt, Math.min(windowEnd, nowSec));
 }
 
+/**
+ * Try to unwrap a kind 1059 event as a thread message.
+ * Trial-decrypts with each held thread key.
+ */
 export function tryUnwrapMessage(
   wrapEvent: { id: string; pubkey: string; content: string; tags: string[][]; created_at?: number },
   keyStore: Pick<ThreadKeyStore, 'entries'>,
