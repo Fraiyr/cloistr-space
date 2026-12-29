@@ -664,7 +664,7 @@ export function NoteCard({
           aria-label="Open this post"
           className="absolute inset-0 z-0"
         />
-        <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto">
+        <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto [&_button]:pointer-events-auto [&_iframe]:pointer-events-auto">
           <NoteContent content={note.content} media={note.media} />
         </div>
       </div>
