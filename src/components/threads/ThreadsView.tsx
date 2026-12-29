@@ -41,7 +41,7 @@ function privateMatches(thread: StandaloneThread, query: string): boolean {
  *   project's Threads tab. New threads then go into that project.
  */
 export function ThreadsView({ groupId }: { groupId?: string } = {}) {
-  const { publicThreads, privateThreads, groups, sealedReader, isLoading, error } = useAllThreads();
+  const { publicThreads, privateThreads, groups, sealedReader, isLoading, publicReplies, error } = useAllThreads();
   const { pubkey } = useAuthStore();
 
   // The project is a filter, not a precondition (operator ruling 2026-10-13).
@@ -110,7 +110,7 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
     return (
       <Shell embedded={Boolean(groupId)}>
         {opened.kind === 'public' ? (
-          <PublicThreadDetail item={opened.item} onBack={back} />
+          <PublicThreadDetail item={opened.item} onBack={back} repliesState={publicReplies} />
         ) : (
           <PrivateThreadDetail thread={opened.thread} onBack={back} />
         )}
