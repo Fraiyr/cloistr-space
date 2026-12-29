@@ -24,6 +24,9 @@ import type { Nip05State } from '@/services/profile/useNip05';
 import { useAuthorNotes } from '@/services/profile/useAuthorNotes';
 import { useFollow, FOLLOW_BLOCKED_MESSAGE } from '@/services/profile/useFollow';
 import { NoteContent } from '@/components/social/NoteContent';
+import { NoteActions } from '@/components/social/NoteActions';
+import { useListEngagement, NOTHING_SEEN } from '@/services/social/useListEngagement';
+import { FollowCounts } from './FollowCounts';
 
 /**
  * Return src only when it has a safe absolute URL scheme (http or https).
@@ -117,6 +120,7 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
   const profiles = useAuthorProfiles(useMemo(() => [pubkey], [pubkey]));
   const { notes, isLoading } = useAuthorNotes(pubkey);
   const follow = useFollow(pubkey);
+  const engagement = useListEngagement(useMemo(() => notes.map((n) => n.id), [notes]));
 
   const profile = profiles.get(pubkey);
   const nip05State = useNip05(profile?.nip05, pubkey);
@@ -124,7 +128,19 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
 
   return (
     <div className="mx-auto max-w-2xl space-y-6 p-4">
-      <header className="flex items-start gap-4">
+      {safeImageUrl(profile?.banner) && (
+        <img
+          key={profile!.banner}
+          src={safeImageUrl(profile?.banner)!}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="h-32 w-full rounded-lg object-cover sm:h-44"
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
+        />
+      )}
+      <header className="flex flex-wrap items-start gap-4">
         {safeImageUrl(profile?.picture) ? (
           <img
             src={safeImageUrl(profile?.picture)!}
@@ -155,6 +171,16 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
           <p className="mt-1 break-all font-mono text-xs text-cloistr-light/40">
             {abbreviate(encodeProfile(pubkey), 12)}
           </p>
+          {safeImageUrl(profile?.website) && (
+            <a
+              href={safeImageUrl(profile?.website)!}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              className="block truncate text-sm text-cloistr-primary hover:underline"
+            >
+              {profile!.website!.trim().replace(/^https?:\/\//, '')}
+            </a>
+          )}
           {profile?.about && (
             <div className="mt-2">
               <NoteContent content={profile.about} compact />
@@ -164,6 +190,8 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
 
         <FollowButton follow={follow} />
       </header>
+
+      <FollowCounts key={pubkey} pubkey={pubkey} />
 
       {/* Said once, at the top, rather than silently disabling the button. */}
       {follow.blockedReason && follow.blockedReason !== 'self' && (
@@ -219,6 +247,9 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
                   <p className="mt-2 text-xs text-cloistr-light/40">
                     {new Date(note.createdAt * 1000).toLocaleString()}
                   </p>
+                </div>
+                <div className="relative z-10">
+                  <NoteActions note={note} authorProfile={profile} seen={engagement.get(note.id) ?? NOTHING_SEEN} />
                 </div>
               </article>
             </li>
