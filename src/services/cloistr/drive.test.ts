@@ -19,7 +19,6 @@ vi.mock('@/config/environment', () => ({ config: { driveApiUrl: 'https://stash.e
 const { DriveClient, DriveNotSigned } = await import('./drive');
 
 const ME = 'ab'.repeat(32);
-const SHA = 'C0'.repeat(32);
 const signEvent = vi.fn(async (e: object) => ({ ...e, id: 'id', sig: 'sig' }));
 const signer = { getPublicKey: async () => ME, signEvent };
 const fetchMock = vi.fn();
@@ -88,22 +87,6 @@ describe('writes', () => {
     expect(call[0]).toBe('https://stash.example/api/folders');
     expect(call[1]?.method).toBe('POST');
     expectNip98(call, 'POST');
-  });
-
-  it('deleteFolder is NIP-98 DELETE on /api/folders/{id}', async () => {
-    await drive.deleteFolder('f1');
-    const call = fetchMock.mock.calls[0] as Call;
-    expect(call[0]).toBe('https://stash.example/api/folders/f1');
-    expectNip98(call, 'DELETE');
-  });
-
-  it('deleteFile is a Blossom delete naming the blob', async () => {
-    await drive.deleteFile(SHA);
-    const ev = authOf(fetchMock.mock.calls[0] as Call, 'X-Blossom-Auth');
-    expect(ev.kind).toBe(24242);
-    expect(tag(ev, 't')).toBe('delete');
-    expect(tag(ev, 'x')).toBe(SHA.toLowerCase());
-    expect(Number(tag(ev, 'expiration'))).toBeGreaterThan(Date.now() / 1000);
   });
 });
 

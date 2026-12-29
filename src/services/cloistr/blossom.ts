@@ -64,19 +64,6 @@ export class BlossomClient {
   getUrl(sha256: string): string {
     return `${this.baseUrl}/${sha256}`;
   }
-
-  /**
-   * Delete a blob (requires authentication)
-   */
-  async delete(sha256: string, authHeader: string): Promise<boolean> {
-    const response = await fetch(`${this.baseUrl}/${sha256}`, {
-      method: 'DELETE',
-      headers: {
-        'Authorization': authHeader,
-      },
-    });
-    return response.ok;
-  }
 }
 
 /** Singleton instance */
