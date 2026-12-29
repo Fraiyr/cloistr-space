@@ -16,11 +16,22 @@
  * already heard about.
  */
 
+import type { MediaAttachment } from '@/types/social';
+
 const SCHEME_OK = /^https?:\/\//i;
 
 /** Extensions we will render inline. */
 const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|bmp|svg)(\?|#|$)/i;
 const VIDEO_EXT = /\.(mp4|webm|ogg|mov|m4v)(\?|#|$)/i;
+
+/**
+ * A Blossom blob address with no extension: the whole path is one sha256.
+ *
+ * Whole path, not "contains a hash": a block explorer's /tx/<hash> is a page.
+ * Checked by shape alone, because asking the host what the file is would
+ * already be contacting a stranger's server.
+ */
+const BLOSSOM_HASH_PATH = /^\/[0-9a-f]{64}$/i;
 
 /**
  * NIP-19 entities, with or without a `nostr:` prefix.
@@ -39,7 +50,8 @@ const HASHTAG = /(^|\s)#([\p{L}\p{N}_-]{1,64})/gu;
 export type Segment =
   | { type: 'text'; value: string }
   | { type: 'link'; href: string; label: string }
-  | { type: 'image'; src: string }
+  /** `guessed`: only the URL's shape says image, so a failed load is not "a broken picture". */
+  | { type: 'image'; src: string; guessed?: true }
   | { type: 'video'; src: string }
   | { type: 'entity'; id: string }
   | { type: 'hashtag'; tag: string };
@@ -62,11 +74,51 @@ export function isSafeUrl(url: string): boolean {
   }
 }
 
-/** Classify a safe URL by what it points at. */
-export function classifyUrl(url: string): 'image' | 'video' | 'link' {
+/**
+ * Classify a safe URL by what it points at.
+ *
+ * The author's own description (the `m` field of an imeta tag) wins over the
+ * URL: it is the only thing that can say an extensionless file is a video.
+ */
+export function classifyUrl(url: string, mimeType?: string): 'image' | 'video' | 'link' {
+  if (mimeType?.startsWith('image/')) return 'image';
+  if (mimeType?.startsWith('video/')) return 'video';
   if (IMAGE_EXT.test(url)) return 'image';
   if (VIDEO_EXT.test(url)) return 'video';
-  return 'link';
+  if (mimeType) return 'link'; // described as something we do not show inline
+  return isBareHash(url) ? 'image' : 'link';
+}
+
+/** A bare hash is probably an image, but may be a video, a PDF or ciphertext. */
+function isBareHash(url: string): boolean {
+  try {
+    return BLOSSOM_HASH_PATH.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** The media a post describes in its NIP-92 `imeta` tags. */
+export function describedMedia(tags: string[][]): MediaAttachment[] {
+  const media: MediaAttachment[] = [];
+  for (const tag of tags) {
+    if (tag[0] !== 'imeta') continue;
+    const url = tag.find((t) => t.startsWith('url '))?.slice(4).trim();
+    if (!url || !isSafeUrl(url) || media.some((m) => m.url === url)) continue;
+    media.push({ url, mimeType: tag.find((t) => t.startsWith('m '))?.slice(2).trim().toLowerCase() });
+  }
+  return media;
+}
+
+function urlSegment(url: string, mimeType?: string): Segment {
+  switch (classifyUrl(url, mimeType)) {
+    case 'image':
+      return !mimeType && isBareHash(url) ? { type: 'image', src: url, guessed: true } : { type: 'image', src: url };
+    case 'video':
+      return { type: 'video', src: url };
+    default:
+      return { type: 'link', href: url, label: displayUrl(url) };
+  }
 }
 
 /**
@@ -114,26 +166,27 @@ export function displayUrl(url: string, max = 48): string {
  * Overlapping matches are resolved by taking the EARLIEST, then the LONGEST.
  * Without that, a URL containing something that looks like a hashtag would be
  * torn in half and rendered as two broken pieces.
+ *
+ * `media` is what the post's imeta tags describe (see describedMedia). It is
+ * the only other source of media, so each file is classified once, here. A
+ * described file the text never mentions is added at the end.
  */
-export function parseNoteContent(content: string): Segment[] {
-  if (!content) return [];
+export function parseNoteContent(content: string, media: MediaAttachment[] = []): Segment[] {
+  if (!content && media.length === 0) return [];
 
+  const mimeByUrl = new Map(media.map((m) => [m.url, m.mimeType]));
+  const inText = new Set<string>();
   const matches: Match[] = [];
 
   for (const m of content.matchAll(URL_PATTERN)) {
     const raw = trimTrailingPunctuation(m[0]);
     if (!isSafeUrl(raw)) continue;
 
-    const kind = classifyUrl(raw);
+    inText.add(raw);
     matches.push({
       start: m.index,
       end: m.index + raw.length,
-      segment:
-        kind === 'image'
-          ? { type: 'image', src: raw }
-          : kind === 'video'
-            ? { type: 'video', src: raw }
-            : { type: 'link', href: raw, label: displayUrl(raw) },
+      segment: urlSegment(raw, mimeByUrl.get(raw)),
     });
   }
 
@@ -176,6 +229,13 @@ export function parseNoteContent(content: string): Segment[] {
     segments.push({ type: 'text', value: content.slice(cursor) });
   }
 
+  for (const m of media) {
+    if (inText.has(m.url) || !isSafeUrl(m.url)) continue;
+    const segment = urlSegment(m.url, m.mimeType);
+    if (segment.type === 'link' && segments.length > 0) segments.push({ type: 'text', value: '\n' });
+    segments.push(segment);
+  }
+
   return segments;
 }
 
@@ -187,8 +247,8 @@ export function parseNoteContent(content: string): Segment[] {
  * and video segments are rendered inline by the Media block and should not get
  * a duplicate card.
  */
-export function firstLinkUrl(content: string): string | null {
-  const segments = parseNoteContent(content);
+export function firstLinkUrl(content: string, media: MediaAttachment[] = []): string | null {
+  const segments = parseNoteContent(content, media);
   for (const s of segments) {
     if (s.type === 'link') return s.href;
   }

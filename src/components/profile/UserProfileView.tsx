@@ -215,7 +215,7 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
                   className="absolute inset-0 z-0"
                 />
                 <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto">
-                  <NoteContent content={note.content} />
+                  <NoteContent content={note.content} media={note.media} />
                   <p className="mt-2 text-xs text-cloistr-light/40">
                     {new Date(note.createdAt * 1000).toLocaleString()}
                   </p>
