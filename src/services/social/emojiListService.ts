@@ -39,8 +39,9 @@
  *     purpose: this module has no business judging either.
  */
 
-import { signAndPublish, type RelayClient, type SignerInterface } from '../headless';
-import { getBlossom } from '../cloistr/blossom';
+import { signAndPublish, PublishTimeoutError, type RelayClient, type SignerInterface } from '../headless';
+import { getBlossom, type BlobDescriptor } from '../cloistr/blossom';
+import { undoUpload } from '../cloistr/undoUpload';
 import {
   EMOJI_LIST_KIND,
   EMOJI_NATIVE_TAG,
@@ -233,6 +234,18 @@ export function listAfterMove(
   return { ok: true, tags: rebuild(next, other) };
 }
 
+/** The current list, or a throw: an edit must never start from a failed read. */
+async function readForEdit(relay: RelayClient, pubkey: string): Promise<ListRead> {
+  const read = await readEmojiList(relay, pubkey);
+  if (!read.ok) {
+    throw new Error(
+      'Could not read your current emoji list, so nothing was changed. ' +
+        'Publishing now would have erased the rest of it.',
+    );
+  }
+  return read;
+}
+
 /**
  * READ -> compute -> PUBLISH-WHOLE, shared by every edit below.
  *
@@ -245,14 +258,7 @@ async function editList(
   pubkey: string,
   compute: (read: ListRead) => EditResult,
 ): Promise<EditResult> {
-  const read = await readEmojiList(relay, pubkey);
-  if (!read.ok) {
-    throw new Error(
-      'Could not read your current emoji list, so nothing was changed. ' +
-        'Publishing now would have erased the rest of it.',
-    );
-  }
-
+  const read = await readForEdit(relay, pubkey);
   const result = compute(read);
   if (!result.ok) return result;
 
@@ -295,10 +301,9 @@ export async function addEmojiSet(
 /**
  * Upload `file` to our own Blossom and add it as a custom entry.
  *
- * checkIconFile runs first, so an obviously-bad file is refused before any
- * network call (R2). The upload itself throws on server refusal -- the same
- * shape as every other add* function's read-failure/zero-relay throw -- so
- * the caller's existing catch handles it without a new code path.
+ * An upload is public at once, so the file, the name and the list are all
+ * checked before it (R2), and it is taken back when the icon is not saved.
+ * Failures throw, like every other add* function's, for the caller to show.
  */
 export async function addUploadedEmoji(
   signer: SignerInterface,
@@ -316,8 +321,40 @@ export async function addUploadedEmoji(
   } catch {
     return { ok: false, reason: 'unreadable' };
   }
-  const descriptor = await getBlossom().upload(signer, clean);
-  return addCustomEmoji(signer, relay, shortcode, descriptor.url);
+
+  // Anything that can be refused is refused before the picture is public.
+  const pubkey = await signer.getPublicKey();
+  const planned = await readForEdit(relay, pubkey);
+  const allowed = listAfterAddCustom(planned, shortcode, 'https://not-uploaded-yet');
+  if (!allowed.ok) return allowed;
+
+  const uploaded = await getBlossom().upload(signer, clean);
+  let result: EditResult;
+  try {
+    result = await addCustomEmoji(signer, relay, shortcode, uploaded.url);
+    if (result.ok) return result;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : 'The change was not saved.';
+    // The list may still arrive, and would then point at a picture we removed.
+    if (err instanceof PublishTimeoutError) throw new Error(`${why} The picture stays on Cloistr's server until then.`, { cause: err });
+    throw new Error(why + (await takeBack(signer, uploaded)), { cause: err });
+  }
+  // The name was taken by another device between the check and the save.
+  const left = await takeBack(signer, uploaded);
+  if (left) throw new Error(REFUSAL_MESSAGE[result.reason] + left);
+  return result;
+}
+
+/** Remove a picture whose icon was not saved. Returns what to add to the message when it is still there. */
+async function takeBack(signer: SignerInterface, uploaded: BlobDescriptor): Promise<string> {
+  // It was there before: not ours to remove, and nothing new was made public.
+  if (uploaded.created === undefined) return '';
+  try {
+    await undoUpload(signer, uploaded);
+    return '';
+  } catch {
+    return ` The picture could not be removed again and is still public at ${uploaded.url}`;
+  }
 }
 
 export async function removeEmojiEntry(

@@ -14,7 +14,7 @@
  */
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { isRenderable, isOwnHost, resolveIcon } from '@/services/social/emojiSets';
+import { isRenderable, isOwnFile, resolveIcon } from '@/services/social/emojiSets';
 import { useMirrorSign } from '@/services/cloistr/useMirrorSign';
 import { config } from '@/config/environment';
 import { useEmojiListEditor } from '@/services/social/useEmojiListEditor';
@@ -59,7 +59,7 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
   // is ready by the time it renders rather than one mirror round trip late.
   useEffect(() => {
     const urls = entries
-      .filter((e) => e.url && !isOwnHost(e.url, config.blossomApiUrl))
+      .filter((e) => e.url && !isOwnFile(e.url, config.blossomApiUrl))
       .map((e) => e.url as string);
     if (urls.length > 0) void sign(urls);
   }, [entries, sign]);

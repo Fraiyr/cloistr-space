@@ -73,6 +73,8 @@ export interface EmojiEntry {
   url?: string;
   /** The literal character, for unicode entries. */
   native?: string;
+  /** From the user's own list, not a set or a post by someone else. */
+  mine?: boolean;
 }
 
 /** A `30030:<pubkey>:<identifier>` coordinate from an `a` tag. */
@@ -177,7 +179,7 @@ export function parseDirectEmoji(tags: string[][]): EmojiEntry[] {
   const out: EmojiEntry[] = [];
 
   for (const tag of tags) {
-    if (isCustomEmojiTag(tag)) out.push({ shortcode: tag[1], url: tag[2] });
+    if (isCustomEmojiTag(tag)) out.push({ shortcode: tag[1], url: tag[2], mine: true });
     else if (isNativeEmojiTag(tag)) out.push({ shortcode: tag[1], native: tag[2] });
   }
 
@@ -195,11 +197,12 @@ export function parseDirectEmoji(tags: string[][]): EmojiEntry[] {
 function parseBareCoordinate(raw: string): SetCoordinate | 'wrong-kind' | null {
   const parts = raw.split(':');
   if (parts.length < 2) return null;
-  const [kindStr, pubkey, identifier] = parts;
+  // Everything after the second colon: an identifier may hold colons itself.
+  const [kindStr, pubkey, ...identifier] = parts;
   const kind = Number(kindStr);
   if (!pubkey || pubkey.length !== 64 || !/^[0-9a-f]+$/i.test(pubkey) || Number.isNaN(kind)) return null;
   if (kind !== EMOJI_SET_KIND) return 'wrong-kind';
-  return { kind, pubkey, identifier: identifier ?? '' };
+  return { kind, pubkey, identifier: identifier.join(':') };
 }
 
 /**
@@ -244,10 +247,11 @@ export function parseEmojiSetInput(raw: string): SetInputResult {
   return { ok: true, coord: { kind: decoded.kind, pubkey: decoded.pubkey, identifier: decoded.identifier } };
 }
 
-/** True when `url` is already on our own Blossom -- safe to render with no mirror round trip. */
-export function isOwnHost(url: string, blossomApiUrl: string): boolean {
+/** True for the plain address of a file on our own server: https, `/<64 hex>`, nothing else. */
+export function isOwnFile(url: string, blossomApiUrl: string): boolean {
   try {
-    return new URL(url).host === new URL(blossomApiUrl).host;
+    const { origin } = new URL(blossomApiUrl);
+    return origin.startsWith('https://') && url.startsWith(`${origin}/`) && /^[0-9a-f]{64}$/.test(url.slice(origin.length + 1));
   } catch {
     return false; // an unparsable "url" is never ours
   }
@@ -263,10 +267,14 @@ export type IconResolution =
  * The one place "is this safe to show as a picture" is decided. Used by
  * CustomEmoji, ReactionPicker and EmojiListEditor so none of them re-derives
  * the rule independently.
+ *
+ * Only the user's OWN icon is shown straight from our server. Anyone can put a
+ * file there, up to 100 MB, so someone else's goes through the mirror, which
+ * limits its size, like an icon from any other host.
  */
 export function resolveIcon(entry: EmojiEntry, mirrorMap: MirrorMap, blossomApiUrl: string): IconResolution {
   if (!entry.url) return { kind: 'text' };
-  if (isOwnHost(entry.url, blossomApiUrl)) return { kind: 'own', url: entry.url };
+  if (entry.mine && isOwnFile(entry.url, blossomApiUrl)) return { kind: 'own', url: entry.url };
   const mirrored = mirrorMap.get(entry.url);
   if (mirrored?.state === 'ok') return { kind: 'mirrored', url: mirrored.url };
   return { kind: 'text' };
