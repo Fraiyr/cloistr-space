@@ -395,7 +395,7 @@ describe('addUploadedEmoji', () => {
     const result = await addUploadedEmoji(signer, relay, 'party', badFile);
     expect(result).toEqual({ ok: false, reason: 'wrong-type' });
     expect(upload).not.toHaveBeenCalled();
-    expect(relay.publish).not.toHaveBeenCalled();
+    expect(relay.published).toEqual([]);
   });
 
   it('uploads, then adds the returned url as a custom entry through the normal read-compute-publish cycle', async () => {

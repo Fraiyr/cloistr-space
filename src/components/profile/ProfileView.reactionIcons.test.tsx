@@ -8,12 +8,11 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 
+// Stable references: ProfileView re-seeds its drafts whenever these change identity.
+const stable = vi.hoisted(() => ({ profile: {}, relays: [], relayListRead: 'found', existing: { status: 'found' } }));
 vi.mock('@/services/profile', () => ({
   useProfile: () => ({
-    profile: {},
-    relays: [],
-    relayListRead: 'found',
-    existing: { status: 'found' },
+    ...stable,
     isLoading: false,
     isSaving: false,
     error: null,
@@ -31,8 +30,9 @@ vi.mock('@/services/nostr', () => ({
 
 vi.mock('@/stores/authStore', () => ({ useAuthStore: () => null }));
 
+const mirror = vi.hoisted(() => ({ sign: vi.fn(), mirrorMap: new Map() }));
 vi.mock('@/services/cloistr/useMirrorSign', () => ({
-  useMirrorSign: () => ({ sign: vi.fn(), mirrorMap: new Map() }),
+  useMirrorSign: () => mirror,
 }));
 
 import { ProfileView } from './ProfileView';
