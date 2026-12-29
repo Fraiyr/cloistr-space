@@ -63,7 +63,7 @@ describe('useWotAuthors', () => {
 
   it('uses the saved set at once and does not ask again while it is fresh', async () => {
     saved.set(ALICE, {
-      pubkey: ALICE, authors: [BOB, EXTRAS[0]], mutuals: [[EXTRAS[0], 1]], toppedUp: false, usedFallback: false, followCount: 1, computedAt: Date.now(),
+      pubkey: ALICE, authors: [BOB, EXTRAS[0]], mutuals: [[EXTRAS[0], 1]], toppedUp: false, usedFallback: false, follows: [BOB], computedAt: Date.now(),
     });
     const { result } = renderHook(() => useWotAuthors(true));
     await waitFor(() => expect(result.current.authors).toEqual([BOB, EXTRAS[0]]));
@@ -106,7 +106,7 @@ describe('useWotAuthors', () => {
     await act(() => vi.advanceTimersByTimeAsync(CONTACTS_WAIT_MS - 100));
     expect(result.current.status).toBe('loading');
     await act(() => vi.advanceTimersByTimeAsync(200));
-    expect(result.current).toMatchObject({ status: 'ready', usedFallback: true });
+    expect(result.current).toMatchObject({ status: 'ready', usedFallback: true, contacts: 'unread' });
     expect(saved.size).toBe(0);
   });
 
@@ -123,5 +123,78 @@ describe('useWotAuthors', () => {
     await waitFor(() => expect(result.current.status).toBe('ready'));
     expect(result.current).toMatchObject({ authors: [pk(900), pk(901)], usedFallback: true });
     expect(state.read).not.toHaveBeenCalled();
+  });
+
+  const earlier = (over: object = {}) => ({
+    pubkey: ALICE, authors: [BOB, EXTRAS[0]], mutuals: [[EXTRAS[0], 1]], toppedUp: false, usedFallback: false, follows: [BOB], computedAt: Date.now(), ...over,
+  });
+  const unanswered = () => new Promise(() => {});
+
+  it('shows a new follow and drops an unfollowed one at once, then makes the set again', async () => {
+    saved.set(ALICE, earlier());
+    let answer!: (v: unknown) => void;
+    state.read = vi.fn(() => new Promise((resolve) => (answer = resolve)));
+    follow(DAVE);
+    const { result } = renderHook(() => useWotAuthors(true));
+    await waitFor(() => expect(result.current.authors).toEqual([DAVE, EXTRAS[0]]));
+    await waitFor(() => expect(state.read).toHaveBeenCalled());
+    await act(async () => answer({ events: [list(DAVE, EXTRAS.slice(5))], answeredBy: 1 }));
+    await waitFor(() => expect(result.current.authors).toEqual([DAVE, ...EXTRAS.slice(5)]));
+    expect(saved.get(ALICE)).toMatchObject({ follows: [DAVE] });
+  });
+
+  it('keeps a new follow in the feed when no relay answers, and the rest of the good set', async () => {
+    saved.set(ALICE, earlier());
+    state.read = vi.fn(async () => ({ events: [], answeredBy: 0 }));
+    follow(BOB, DAVE);
+    const { result } = renderHook(() => useWotAuthors(true));
+    await waitFor(() => expect(state.read).toHaveBeenCalled());
+    await act(async () => {});
+    expect(result.current).toMatchObject({ authors: [BOB, DAVE, EXTRAS[0]], status: 'ready' });
+    expect(saved.get(ALICE)).toMatchObject({ follows: [BOB] });
+  });
+
+  it('does not suggest someone who was unfollowed', async () => {
+    follow(BOB);
+    state.contacts.set(EXTRAS[0], { pubkey: EXTRAS[0], isFollowing: false });
+    const { result } = renderHook(() => useWotAuthors(true));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    expect(result.current.authors).toEqual([BOB, ...EXTRAS.slice(1)]);
+  });
+
+  it('Refresh makes a fresh set again, with the good one on screen meanwhile', async () => {
+    saved.set(ALICE, earlier());
+    const { result } = renderHook(() => useWotAuthors(true));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    expect(state.read).not.toHaveBeenCalled();
+    act(() => result.current.refresh());
+    expect(result.current.authors).toEqual([BOB, EXTRAS[0]]);
+    await waitFor(() => expect(result.current.authors).toEqual([BOB, ...EXTRAS]));
+  });
+
+  it('keeps the good set when the follow list cannot be read, and says which it is', async () => {
+    vi.useFakeTimers();
+    saved.set(ALICE, earlier({ computedAt: 1 }));
+    state.loadedFor = null;
+    follow();
+    const { result, rerender } = renderHook(() => useWotAuthors(true));
+    await act(() => vi.advanceTimersByTimeAsync(CONTACTS_WAIT_MS + 100));
+    expect(result.current).toMatchObject({ authors: [BOB, EXTRAS[0]], contacts: 'unread', usedFallback: false });
+    expect(saved.get(ALICE)).toMatchObject({ follows: [BOB] });
+    // It arrives after all.
+    state.loadedFor = ALICE;
+    follow(BOB);
+    rerender();
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(result.current).toMatchObject({ contacts: 'ready', authors: [BOB, ...EXTRAS] });
+  });
+
+  it('keeps the same list, so the feed is not reopened, when nobody was added or removed', async () => {
+    state.read = vi.fn(unanswered);
+    const { result, rerender } = renderHook(() => useWotAuthors(true));
+    const before = result.current.authors;
+    follow(BOB);
+    rerender();
+    expect(result.current.authors).toBe(before);
   });
 });

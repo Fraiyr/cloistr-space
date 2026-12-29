@@ -398,8 +398,8 @@ export interface CachedWotSet {
   mutuals: [string, number][];
   toppedUp: boolean;
   usedFallback: boolean;
-  /** To notice a follow list that has since changed. */
-  followCount: number;
+  /** Whom the owner followed when this was made, to notice any change since. */
+  follows: string[];
   computedAt: number;
 }
 

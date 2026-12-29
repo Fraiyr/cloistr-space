@@ -395,17 +395,20 @@ export function nextPageUntil(chunks: ChunkPage[], limit: number, current: numbe
 /** How long a computed author set is considered fresh. */
 export const WOT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Whether a cached result is still usable without recomputing: within the TTL
- * AND the follow count has not moved more than max(3, 5%) since it was computed.
- */
-export function isWotCacheFresh(
-  computedAt: number,
-  followCountAtCompute: number,
-  currentFollowCount: number,
-  now = Date.now(),
-): boolean {
+/** Good for a day, and only for exactly the people followed when it was made. */
+export function isWotCacheFresh(computedAt: number, followsThen: string[], followsNow: string[], now = Date.now()): boolean {
   if (now - computedAt >= WOT_CACHE_TTL_MS) return false;
-  const allowedDrift = Math.max(3, followCountAtCompute * 0.05);
-  return Math.abs(currentFollowCount - followCountAtCompute) <= allowedDrift;
+  const then = new Set(followsThen);
+  return then.size === new Set(followsNow).size && followsNow.every((p) => then.has(p));
+}
+
+/**
+ * The people to show now, from a set made earlier: everyone followed today,
+ * then its extras. Anyone followed then but not today is gone, so an unfollow
+ * never waits for the recomputation.
+ */
+export function withCurrentFollows(set: { authors: string[]; follows: string[] }, followsNow: string[]): string[] {
+  const follows = followsNow.slice(-MAX_AUTHORS);
+  const skip = new Set([...set.follows, ...followsNow]);
+  return [...follows, ...set.authors.filter((p) => !skip.has(p))].slice(0, MAX_AUTHORS);
 }

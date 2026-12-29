@@ -25,6 +25,7 @@ import { OwnNoteMenu } from './OwnNoteMenu';
 import { RelayAuthOffNotice } from './RelayAuthOffNotice';
 import { NoteContent, OVER_CARD_LINK } from './NoteContent';
 import { FindPeople } from './FindPeople';
+import { ContactsUnreadNotice } from './ContactsUnreadNotice';
 import { useAuthorProfiles } from '@/services/profile';
 import { ACTION_BLOCKED_MESSAGE } from '@/services/social/useNoteActions';
 import { firstLinkUrl, displayUrl } from '@/services/social/noteContent';
@@ -330,7 +331,12 @@ export function SocialFeed() {
         {mode === 'wot' && <p className="w-full text-xs text-cloistr-light/60">{wotCaption(wot, followingCount)}</p>}
       </div>
 
-      {(mode === 'wot' || mode === 'following') && followingCount === 0 && wot.status !== 'loading' && <FindPeople />}
+      {(mode === 'wot' || mode === 'following') &&
+        (wot.contacts === 'unread' ? (
+          <ContactsUnreadNotice />
+        ) : (
+          wot.contacts === 'ready' && followingCount === 0 && <FindPeople />
+        ))}
 
       <RelayAuthOffNotice />
 
@@ -412,6 +418,10 @@ export function SocialFeed() {
                 Try again
               </button>
             </>
+          ) : mode === 'following' && followingCount === 0 && wot.contacts !== 'ready' ? (
+            <p className="text-sm text-cloistr-light/60">
+              {wot.contacts === 'loading' ? 'Reading your contact list…' : 'Nothing to show without your contact list.'}
+            </p>
           ) : mode === 'following' && followingCount === 0 ? (
             <>
               {/* Not "no notes" -- we never ran a query. The following filter
@@ -502,6 +512,9 @@ type WotState = ReturnType<typeof useFeed>['wot'];
 
 function wotCaption(wot: WotState, followingCount: number): string {
   if (wot.status === 'loading') return 'Finding the people your follows follow…';
+  if (wot.contacts === 'unread') {
+    return wot.usedFallback ? 'Suggested accounts for now.' : 'The people in your feed as Space last knew them.';
+  }
   if (wot.status === 'unreachable') return 'No relay answered, so this shows only the people you follow.';
   if (followingCount === 0) {
     return wot.authors.length > 0

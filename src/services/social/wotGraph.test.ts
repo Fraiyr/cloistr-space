@@ -418,24 +418,17 @@ describe('fetchFollowLists', () => {
 
 describe('isWotCacheFresh', () => {
   const NOW = 1_700_000_000_000;
+  const hundred = Array.from({ length: 100 }, (_, n) => pk(n + 1));
 
-  it('is fresh just under 24h with no follow-count drift', () => {
-    expect(isWotCacheFresh(NOW - WOT_CACHE_TTL_MS + 1000, 100, 100, NOW)).toBe(true);
+  it('lasts a day, whatever order the follows come in', () => {
+    expect(isWotCacheFresh(NOW - WOT_CACHE_TTL_MS + 1000, hundred, [...hundred].reverse(), NOW)).toBe(true);
+    expect(isWotCacheFresh(NOW - WOT_CACHE_TTL_MS, hundred, hundred, NOW)).toBe(false);
   });
 
-  it('is stale at exactly 24h', () => {
-    expect(isWotCacheFresh(NOW - WOT_CACHE_TTL_MS, 100, 100, NOW)).toBe(false);
-  });
-
-  it('tolerates drift up to max(3, 5%)', () => {
-    // 5% of 100 is 5, which is also max(3, 5).
-    expect(isWotCacheFresh(NOW, 100, 105, NOW)).toBe(true);
-    expect(isWotCacheFresh(NOW, 100, 106, NOW)).toBe(false);
-  });
-
-  it('uses the floor of 3 for small follow counts', () => {
-    expect(isWotCacheFresh(NOW, 10, 13, NOW)).toBe(true);
-    expect(isWotCacheFresh(NOW, 10, 14, NOW)).toBe(false);
+  it('is stale after one follow, one unfollow, or one swapped for another', () => {
+    expect(isWotCacheFresh(NOW, hundred, [...hundred, pk(500)], NOW)).toBe(false);
+    expect(isWotCacheFresh(NOW, hundred, hundred.slice(1), NOW)).toBe(false);
+    expect(isWotCacheFresh(NOW, hundred, [...hundred.slice(1), pk(500)], NOW)).toBe(false);
   });
 });
 
