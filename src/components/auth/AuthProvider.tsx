@@ -433,30 +433,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [storeLogin, setLoading]);
 
+  const { disconnect: disconnectShared, signer: sharedSigner } = shared;
+  /**
+   * Signed out means now. Nothing here waits for the network: the next person
+   * at this screen must not see this one's projects while a signer is slow.
+   */
   const logoutHandler = useCallback(async () => {
-    try {
-      if (signer?.disconnect) {
-        await signer.disconnect();
-      }
-    } catch (err) {
-      console.warn('Error during signer disconnect:', err);
-    } finally {
-      setSigner(null);
-      setError(null);
-      setSignerError(null);
-      localStorage.removeItem(STORAGE_KEY);
-      // Clear shared session for SSO logout
-      clearSharedSession();
-      // Clear IndexedDB cache so the next user does not inherit this one's feed.
-      void clearCache();
-      clearTriedWraps();
-      // And the in-memory contact list, CRDT and pending changes with it, so
-      // the next key to sign in in this tab starts from nothing.
-      useContactsStore.getState().resetFor(null);
-      resetMirrorCache();
-      storeLogout();
+    localStorage.removeItem(STORAGE_KEY);
+    // The shared session too, in memory as well as the cookie: the SSO bridge
+    // above signs Space back in while it still says connected. It clears its
+    // state first and tells its own signers in the background.
+    clearSharedSession();
+    void disconnectShared().catch((err) => console.warn('Error during shared sign-out:', err));
+    storeLogout();
+    setSigner(null);
+    setError(null);
+    setSignerError(null);
+    // Clear IndexedDB cache so the next user does not inherit this one's feed.
+    void clearCache();
+    clearTriedWraps();
+    // And the in-memory contact list, CRDT and pending changes with it, so
+    // the next key to sign in in this tab starts from nothing.
+    useContactsStore.getState().resetFor(null);
+    resetMirrorCache();
+
+    // A signer Space connected itself is not the shared session's to close.
+    if (signer?.disconnect && signer !== sharedSigner) {
+      Promise.resolve(signer.disconnect()).catch((err) => console.warn('Error during signer disconnect:', err));
     }
-  }, [signer, storeLogout]);
+  }, [signer, sharedSigner, disconnectShared, storeLogout]);
 
   /**
    * Re-attempt the NIP-46 signer connection using the stored credentials.

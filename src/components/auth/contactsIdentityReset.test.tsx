@@ -21,6 +21,7 @@ vi.mock('@cloistr/auth', () => ({
   useNostrAuth: () => ({
     authState: { isConnected: false, pubkey: null, activePubkey: null, method: null, isSwitching: false },
     signer: null,
+    disconnect: vi.fn(async () => {}),
   }),
 }));
 
