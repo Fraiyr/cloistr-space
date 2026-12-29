@@ -11,6 +11,7 @@ import { useContactsStore } from '@/stores/contactsStore';
 import { saveSnapshot, loadSnapshot, shouldPersist, upsertNote } from './feedSnapshot';
 import { saveNotes, loadNotes } from '@/services/cache';
 import { tryParseEmbeddedNote } from './noteProjection';
+import { describedMedia } from './noteContent';
 import {
   NOTE_KIND,
   REACTION_KIND,
@@ -19,7 +20,6 @@ import {
   type Note,
   type NoteEngagement,
   type FeedMode,
-  type MediaAttachment,
 } from '@/types/social';
 import type { NDKEvent, NDKSubscription, NDKFilter } from '@nostr-dev-kit/ndk';
 import { loadTiming } from '@/services/performance';
@@ -143,8 +143,7 @@ function parseNoteEvent(event: NDKEvent): Note {
     .filter((t) => t[0] === 't')
     .map((t) => t[1].toLowerCase());
 
-  // Extract media from content and tags
-  const media = extractMedia(event.content, event.tags);
+  const media = describedMedia(event.tags);
 
   return {
     id: event.id ?? '',
@@ -167,43 +166,6 @@ function parseNoteEvent(event: NDKEvent): Note {
     userReposted: false,
     userZapped: false,
   };
-}
-
-/** Extract media URLs from content and tags */
-function extractMedia(content: string, tags: string[][]): MediaAttachment[] {
-  const media: MediaAttachment[] = [];
-  const seen = new Set<string>();
-
-  // Check for imeta tags (NIP-94 inline)
-  for (const tag of tags) {
-    if (tag[0] === 'imeta') {
-      const url = tag.find((t) => t.startsWith('url '))?.slice(4);
-      const mimeType = tag.find((t) => t.startsWith('m '))?.slice(2);
-      if (url && !seen.has(url)) {
-        seen.add(url);
-        media.push({ url, mimeType });
-      }
-    }
-  }
-
-  // Extract URLs from content
-  const urlRegex = /https?:\/\/[^\s<>"{}|\\^`[\]]+\.(jpg|jpeg|png|gif|webp|mp4|webm|mov)/gi;
-  const matches = content.match(urlRegex) || [];
-
-  for (const url of matches) {
-    if (!seen.has(url)) {
-      seen.add(url);
-      const ext = url.split('.').pop()?.toLowerCase();
-      const mimeType = ext?.match(/^(jpg|jpeg|png|gif|webp)$/)
-        ? `image/${ext === 'jpg' ? 'jpeg' : ext}`
-        : ext?.match(/^(mp4|webm|mov)$/)
-          ? `video/${ext}`
-          : undefined;
-      media.push({ url, mimeType });
-    }
-  }
-
-  return media;
 }
 
 /**
@@ -591,7 +553,7 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
             repostBy: { pubkey: event.pubkey, boostedAt },
             mentions: embedded.tags.filter((t) => t[0] === 'p').map((t) => t[1]),
             hashtags: embedded.tags.filter((t) => t[0] === 't').map((t) => t[1].toLowerCase()),
-            media: extractMedia(embedded.content, embedded.tags),
+            media: describedMedia(embedded.tags),
             engagement: { reactions: 0, replies: 0, reposts: 0, zapAmount: 0, zapCount: 0 },
             userReacted: false,
             userReposted: false,

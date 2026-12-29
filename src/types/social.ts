@@ -67,7 +67,7 @@ export interface Note {
   mentions: string[];
   /** Hashtags (t tags) */
   hashtags: string[];
-  /** Media URLs extracted from content or tags */
+  /** Media described by imeta tags; URLs in the text are found when rendering. */
   media: MediaAttachment[];
   /** Engagement counts */
   engagement: NoteEngagement;

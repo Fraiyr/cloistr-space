@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseNoteContent, isSafeUrl, classifyUrl, displayUrl } from './noteContent';
+import { parseNoteContent, isSafeUrl, classifyUrl, displayUrl, describedMedia, firstLinkUrl } from './noteContent';
 
 describe('isSafeUrl', () => {
   it('accepts http and https', () => {
@@ -176,5 +176,43 @@ describe('displayUrl', () => {
   it('truncates a very long URL', () => {
     const long = `https://example.test/${'a'.repeat(200)}`;
     expect(displayUrl(long).length).toBeLessThan(60);
+  });
+});
+
+describe('media the URL alone does not reveal', () => {
+  const HASH = 'a'.repeat(64);
+
+  it('shows an extensionless Blossom address as an image', () => {
+    expect(classifyUrl(`https://files.test/${HASH}`)).toBe('image');
+  });
+
+  it('does not mistake a page whose path contains a hash for an image', () => {
+    expect(classifyUrl(`https://explorer.test/tx/${HASH}`)).toBe('link');
+    expect(classifyUrl(`https://files.test/${HASH}.pdf`)).toBe('link');
+  });
+
+  it("uses the author's imeta description for an extensionless file", () => {
+    const url = 'https://cdn.test/watch/123';
+    const media = describedMedia([['imeta', `url ${url}`, 'm video/mp4']]);
+    expect(parseNoteContent(`look ${url}`, media)).toEqual([
+      { type: 'text', value: 'look ' },
+      { type: 'video', src: url },
+    ]);
+  });
+
+  it('adds described media the text never mentions, and only once when it does', () => {
+    const url = 'https://cdn.test/a.jpg';
+    const media = describedMedia([['imeta', `url ${url}`, 'm image/jpeg']]);
+    expect(parseNoteContent('', media)).toEqual([{ type: 'image', src: url }]);
+    expect(parseNoteContent(url, media)).toEqual([{ type: 'image', src: url }]);
+  });
+
+  it('refuses an unsafe described URL', () => {
+    expect(describedMedia([['imeta', 'url javascript:alert(1)', 'm image/png'], ['imeta']])).toEqual([]);
+  });
+
+  it('gives described media no link card', () => {
+    const url = 'https://cdn.test/watch/123';
+    expect(firstLinkUrl(url, [{ url, mimeType: 'image/png' }])).toBeNull();
   });
 });
