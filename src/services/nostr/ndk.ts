@@ -577,6 +577,53 @@ export class NdkService {
   }
 
   /**
+   * Read from each of the user's own relays separately, and say which did not
+   * answer.
+   *
+   * readFromOwnRelays cannot say: NDK ends one query over several relays once
+   * enough of them have finished, so a relay that was merely slower looks the
+   * same as one that is down. For a list where a missed copy means lost keys,
+   * the caller has to know that every relay was heard.
+   */
+  async readFromEveryOwnRelay(
+    filters: NDKFilter | NDKFilter[]
+  ): Promise<{ events: NDKEvent[]; unanswered: string[] }> {
+    const filterArray = Array.isArray(filters) ? filters : [filters];
+    const events = new Map<string, NDKEvent>();
+    const unanswered: string[] = [];
+    await Promise.all(
+      Array.from(this.configuredRelays, (url) =>
+        new Promise<void>((resolve) => {
+          let sub: { stop(): void } | undefined;
+          let done = false;
+          const finish = (answered: boolean) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            if (!answered) unanswered.push(url);
+            sub?.stop();
+            resolve();
+          };
+          const timer = setTimeout(() => finish(false), OWN_RELAY_READ_TIMEOUT_MS);
+          sub = this.ndk.subscribe(
+            filterArray,
+            { closeOnEose: false, groupable: false, relaySet: NDKRelaySet.fromRelayUrls([url], this.ndk) },
+            {
+              onEvent: (event: NDKEvent) => {
+                events.set(event.id, event);
+              },
+              // NDK can end a query no relay finished; that is not an answer.
+              onEose: (s: { eosesSeen: Set<unknown> }) => finish(s.eosesSeen.size > 0),
+            } as never
+          );
+          if (done) sub.stop();
+        })
+      )
+    );
+    return { events: [...events.values()], unanswered };
+  }
+
+  /**
    * Subscribe to events matching filters
    */
   subscribe(

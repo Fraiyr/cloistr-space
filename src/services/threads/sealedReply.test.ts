@@ -6,7 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey, nip44, type Event, type UnsignedEvent } from 'nostr-tools';
-import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
+import { hexToBytes } from 'nostr-tools/utils';
 import { wrapSealedMessageWithKey, tryUnwrapMessage, type SealedReplyTarget, type SealingSigner } from './giftWrap';
 import { publishSealedMessage } from './threadPublish';
 import { acceptWrapped, type StandaloneMessage } from './standaloneThreads';
@@ -107,9 +107,21 @@ describe('a signer that misbehaves sends nothing', () => {
     ).rejects.toThrow(/cannot open/);
     expect(published).toEqual([]);
   });
-  it('publishes the wrap when the signer behaves', async () => {
-    await attempt({});
-    expect(published).toHaveLength(1);
-    expect(bytesToHex(alice)).not.toBe('');
+  it('publishes the reply only inside a gift wrap, with nothing about it in the clear', async () => {
+    published.length = 0;
+    const target = answering(await send(bob, 'question', null, NOW));
+    await publishSealedMessage('for members only', signerOf(alice), threadSecret, target, opts as never);
+
+    // One event, a gift wrap: never the kind 1111 reply itself, nor its seal.
+    expect(published.map((e) => e.kind)).toEqual([1059]);
+    const [wrap] = published;
+    expect(wrap.pubkey).not.toBe(getPublicKey(alice));
+    expect(wrap.tags.map((t) => t[0])).toEqual(['t', 'expiration']);
+    const sent = JSON.stringify(published);
+    for (const secret of ['for members only', getPublicKey(alice), threadPk, target.parentId, target.parentPubkey]) {
+      expect(sent).not.toContain(secret);
+    }
+    // And it is the real message, not merely something unreadable.
+    expect(open(wrap)).toMatchObject({ text: 'for members only', verified: true, parentId: target.parentId });
   });
 });

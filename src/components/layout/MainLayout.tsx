@@ -9,6 +9,7 @@ import { useContactsSync } from '@/services/crdt';
 import { useRelayPrefsSync } from '@/services/nostr';
 import { useThreadKeyLoader } from '@/services/threads/useThreadKeyStore';
 import { useHandoffResender } from '@/services/threads/useThreadKeyGrant';
+import { useThreadsListSync } from '@/services/threads/useThreadsList';
 import { useAuth } from '@/components/auth/AuthProvider';
 
 /**
@@ -41,6 +42,7 @@ export function MainLayout() {
   useThreadKeyLoader();
   // Send recent private-thread hand-offs again, for members who were away.
   useHandoffResender();
+  useThreadsListSync();
 
   // Initialize contacts sync — auto-syncs on auth + connection.
   useContactsSync({
