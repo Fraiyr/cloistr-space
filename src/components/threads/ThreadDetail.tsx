@@ -58,10 +58,13 @@ export function PublicThreadDetail({
   item,
   onBack,
   repliesState = 'ready',
+  path,
 }: {
   item: PublicThreadItem;
   onBack: () => void;
   repliesState?: 'loading' | 'ready' | 'unreachable';
+  /** The thread's own address, for Copy link. */
+  path?: string;
 }) {
   const { thread, groupId, rootKind } = item;
   const { root } = thread;
@@ -117,6 +120,7 @@ export function PublicThreadDetail({
         {archived && (
           <span className="shrink-0 rounded bg-cloistr-warning/15 px-1.5 py-0.5 text-xs text-cloistr-warning">Archived</span>
         )}
+        {path && <CopyLink path={path} />}
       </DetailHeader>
 
       {isOwner && !archived && <ArchiveControl onArchive={archive} disabled={!signer || !relay} />}
@@ -171,7 +175,15 @@ export function PublicThreadDetail({
   );
 }
 
-export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThread; onBack: () => void }) {
+export function PrivateThreadDetail({
+  thread,
+  onBack,
+  path,
+}: {
+  thread: StandaloneThread;
+  onBack: () => void;
+  path?: string;
+}) {
   const { pubkey } = useAuthStore();
   const keyStore = useThreadKeyStore();
   const { sendMessage, canPublish } = useBucketWriter();
@@ -225,6 +237,7 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
         {archived && (
           <span className="shrink-0 rounded bg-cloistr-warning/15 px-1.5 py-0.5 text-xs text-cloistr-warning">Archived</span>
         )}
+        {path && <CopyLink path={path} />}
       </DetailHeader>
 
       {thread.root && thread.root.pubkey === pubkey && !archived && (
@@ -352,6 +365,25 @@ function ArchiveControl({ onArchive, disabled }: { onArchive: () => Promise<void
         </button>
       </div>
     </div>
+  );
+}
+
+function CopyLink({ path }: { path: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const url = `${window.location.origin}${path}`;
+  return (
+    <span className="ml-auto shrink-0 text-xs text-cloistr-light/60" role="status">
+      {state === 'failed' ? (
+        <span className="break-all">{url}</span>
+      ) : (
+        <button
+          onClick={() => void navigator.clipboard.writeText(url).then(() => setState('copied'), () => setState('failed'))}
+          className="min-h-[44px] px-2 hover:text-cloistr-light sm:min-h-0"
+        >
+          {state === 'copied' ? 'Link copied' : 'Copy link'}
+        </button>
+      )}
+    </span>
   );
 }
 
