@@ -277,12 +277,7 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
   const relays = withReachability(state, unreachable);
   const known = stored && stored.for === pubkey ? stored : null;
   const announced = known?.list ? relays.items.filter((f) => !isGone(f, known.list!)) : relays.items;
-  // The same content kept in Stash too: deleting it here would break it there.
-  const stashed = new Set(services.items.map((f) => f.hash));
-  const items = mergeFiles(
-    [announced.map((f) => (f.hash && stashed.has(f.hash) ? { ...f, inStash: true } : f)), services.items],
-    limit,
-  );
+  const items = mergeFiles([announced, services.items], limit);
   const servicesPending = includeServices && services.isLoading;
   // Not shown until checked, or a deleted file would flash up and vanish.
   const checking = includeServices && Boolean(signer) && hasAnnounced && !known;
