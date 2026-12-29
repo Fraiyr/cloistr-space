@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { Event } from 'nostr-tools';
 import type { RelayClient } from '../headless';
 import {

@@ -12,6 +12,7 @@
  * stranger is admitted.
  */
 
+import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import type { Event } from 'nostr-tools';
 import type { RelayClient } from '../headless';
 
@@ -340,9 +341,9 @@ const MAX_FILTERED_AUTHORS = MAX_AUTHORS_PER_FILTER * MAX_FILTERS_PER_GROUP * MA
  */
 export function splitAuthorFilters(
   authors: string[],
-  base: Record<string, unknown>,
+  base: NDKFilter,
   pageSize: number,
-): Record<string, unknown>[][] {
+): NDKFilter[][] {
   const capped = authors.slice(0, MAX_FILTERED_AUTHORS);
   const chunks: string[][] = [];
   for (let i = 0; i < capped.length; i += MAX_AUTHORS_PER_FILTER) {
@@ -353,7 +354,7 @@ export function splitAuthorFilters(
 
   const perFilterLimit = Math.ceil((pageSize * 2) / chunks.length);
 
-  const groups: Record<string, unknown>[][] = [];
+  const groups: NDKFilter[][] = [];
   for (let i = 0; i < chunks.length; i += MAX_FILTERS_PER_GROUP) {
     const groupChunks = chunks.slice(i, i + MAX_FILTERS_PER_GROUP);
     groups.push(
