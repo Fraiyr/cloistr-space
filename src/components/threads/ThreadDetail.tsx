@@ -34,17 +34,37 @@ import type { SealedReplyTarget } from '@/services/threads/giftWrap';
 import { THREAD_KIND } from '@/services/threads/threadEvents';
 import type { GateRequest, GateYesSigner } from '@/services/threads/gateRequest';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { useThreadReactions } from '@/services/threads/useThreadReactions';
 import { UnverifiedSender, shortNpub } from './sealedParts';
+import { BranchToggle, SortControl, useTreeControls, type TreeControls } from './treeControls';
 
 type Node = PublicThreadItem['thread']['replies'][number];
 
-export function PublicThreadDetail({ item, onBack }: { item: PublicThreadItem; onBack: () => void }) {
+/** The root and every reply, oldest first: what a public thread's reactions can name. */
+function threadIds(thread: PublicThreadItem['thread']): string[] {
+  const all: { id: string; createdAt: number }[] = [thread.root];
+  const walk = (nodes: Node[]) => nodes.forEach((n) => (all.push(n), walk(n.replies)));
+  walk(thread.replies);
+  return all.sort((a, b) => a.createdAt - b.createdAt).map((n) => n.id);
+}
+
+export function PublicThreadDetail({
+  item,
+  onBack,
+  repliesState = 'ready',
+}: {
+  item: PublicThreadItem;
+  onBack: () => void;
+  repliesState?: 'loading' | 'ready' | 'unreachable';
+}) {
   const { thread, groupId, rootKind } = item;
   const { root } = thread;
   const { pubkey } = useAuthStore();
   const { signer, relay } = useHeadlessAdapters();
   const archived = thread.status === 'archived';
   const isOwner = Boolean(pubkey) && pubkey === root.pubkey;
+  const reactions = useThreadReactions(useMemo(() => threadIds(thread), [thread]));
+  const tree = useTreeControls<Node>(reactions, (n) => [n.id]);
 
   const [replyTo, setReplyTo] = useState<{ id: string; pubkey: string } | null>(null);
   const [text, setText] = useState('');
@@ -139,10 +159,21 @@ export function PublicThreadDetail({ item, onBack }: { item: PublicThreadItem; o
 
       <div className="space-y-2">
         <Message author={shortNpub(root.pubkey)} createdAt={root.createdAt} text={root.content} />
-        {thread.replies.map((node) => (
+        {thread.replies.length > 1 && <SortControl mode={tree.mode} setMode={tree.setMode} />}
+        {thread.replies.length === 0 && (
+          <p className="text-xs text-cloistr-light/50">
+            {repliesState === 'loading'
+              ? 'Loading replies…'
+              : repliesState === 'unreachable'
+                ? "Could not load this thread's replies."
+                : 'No replies yet.'}
+          </p>
+        )}
+        {tree.order(thread.replies).map((node) => (
           <ReplyTree
             key={node.id}
             node={node}
+            tree={tree}
             onSelect={archived ? undefined : (n) => setReplyTo({ id: n.id, pubkey: n.pubkey })}
           />
         ))}
@@ -196,6 +227,10 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
   );
   const gate: GateContext = { answeredByMe, signer, threadPk, pubkey };
 
+  const nodes = useMemo(() => nestMessages(thread.messages), [thread.messages]);
+  // A fleet reaction may name a message by the kit's own id for it.
+  const tree = useTreeControls<MessageNode>(thread.reactions, (n) => [n.rumorId, n.kitId]);
+
   const [replyTo, setReplyTo] = useState<MessageNode | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -224,10 +259,11 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
         <span className="shrink-0 rounded bg-cloistr-light/10 px-1.5 py-0.5 text-xs text-cloistr-light/70">🔒 Private</span>
       </DetailHeader>
 
+      {nodes.length > 1 && <SortControl mode={tree.mode} setMode={tree.setMode} />}
       <ol className="space-y-2">
-        {nestMessages(thread.messages).map((node) => (
+        {tree.order(nodes).map((node) => (
           <li key={node.id}>
-            <SealedReplyTree node={node} gate={gate} onSelect={setReplyTo} />
+            <SealedReplyTree node={node} tree={tree} gate={gate} onSelect={setReplyTo} />
           </li>
         ))}
       </ol>
@@ -291,7 +327,16 @@ function indentStep(depth: number): string {
   return depth >= 1 && depth <= 4 ? '16px' : '0px';
 }
 
-function ReplyTree({ node, onSelect }: { node: Node; onSelect?: (n: Node) => void }) {
+function ReplyTree({
+  node,
+  tree,
+  onSelect,
+}: {
+  node: Node;
+  tree: TreeControls<Node>;
+  onSelect?: (n: Node) => void;
+}) {
+  const collapsed = tree.isCollapsed(node.id);
   return (
     <div style={{ marginLeft: indentStep(node.depth) }} className="space-y-2">
       <Message
@@ -299,10 +344,10 @@ function ReplyTree({ node, onSelect }: { node: Node; onSelect?: (n: Node) => voi
         createdAt={node.createdAt}
         text={node.content}
         onReply={onSelect && (() => onSelect(node))}
+        actions={<BranchToggle node={node} collapsed={collapsed} onToggle={() => tree.toggle(node.id)} />}
       />
-      {node.replies.map((child) => (
-        <ReplyTree key={child.id} node={child} onSelect={onSelect} />
-      ))}
+      {!collapsed &&
+        tree.order(node.replies).map((child) => <ReplyTree key={child.id} node={child} tree={tree} onSelect={onSelect} />)}
     </div>
   );
 }
@@ -316,14 +361,17 @@ interface GateContext {
 
 function SealedReplyTree({
   node,
+  tree,
   gate,
   onSelect,
 }: {
   node: MessageNode;
+  tree: TreeControls<MessageNode>;
   gate: GateContext;
   onSelect: (n: MessageNode) => void;
 }) {
   const request = node.grantRequest;
+  const collapsed = tree.isCollapsed(node.id);
   return (
     <div style={{ marginLeft: indentStep(node.depth) }} className="space-y-2">
       <Message
@@ -341,6 +389,7 @@ function SealedReplyTree({
         approx={node.approxTime === true}
         text={request ? null : node.text}
         onReply={node.rumorId ? () => onSelect(node) : undefined}
+        actions={<BranchToggle node={node} collapsed={collapsed} onToggle={() => tree.toggle(node.id)} />}
       >
         {request && (
           <GateRequestCard
@@ -356,9 +405,10 @@ function SealedReplyTree({
           <p className="mt-1 text-xs text-cloistr-light/40">Older message: it can&apos;t be replied to directly.</p>
         )}
       </Message>
-      {node.replies.map((child) => (
-        <SealedReplyTree key={child.id} node={child} gate={gate} onSelect={onSelect} />
-      ))}
+      {!collapsed &&
+        tree
+          .order(node.replies)
+          .map((child) => <SealedReplyTree key={child.id} node={child} tree={tree} gate={gate} onSelect={onSelect} />)}
     </div>
   );
 }
@@ -434,6 +484,7 @@ function Message({
   approx = false,
   text,
   onReply,
+  actions,
   children,
 }: {
   author: ReactNode;
@@ -441,6 +492,7 @@ function Message({
   approx?: boolean;
   text: string | null;
   onReply?: () => void;
+  actions?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -451,11 +503,17 @@ function Message({
       </div>
       {text !== null && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-cloistr-light">{text}</p>}
       {children}
-      {onReply && (
-        <button onClick={onReply} className="mt-1 text-xs text-cloistr-light/50 hover:text-cloistr-light">
-          Reply
-        </button>
-      )}
+      <div className="mt-1 flex flex-wrap items-center gap-3">
+        {onReply && (
+          <button
+            onClick={onReply}
+            className="min-h-[44px] px-1 text-xs text-cloistr-light/50 hover:text-cloistr-light sm:min-h-0"
+          >
+            Reply
+          </button>
+        )}
+        {actions}
+      </div>
     </div>
   );
 }
