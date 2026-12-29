@@ -10,6 +10,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { PublicThreadItem, StandaloneThread } from '@/services/threads';
 import type { Reaction } from '@/services/threads/replyRanking';
+import { useContactsStore } from '@/stores/contactsStore';
+import type { Contact } from '@/types/contacts';
 import { shortNpub } from './sealedParts';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
@@ -749,6 +751,16 @@ describe('collapsing, counting and sorting replies', () => {
     expect(shown()).toEqual(['level 1', 'level 2', 'level 4', 'level 3', 'level 5']);
     fireEvent.click(screen.getByRole('button', { name: 'Newest' }));
     expect(shown()).toEqual(['level 5', 'level 1', 'level 3', 'level 2', 'level 4']);
+  });
+
+  it('gives no extra weight to someone the viewer unfollowed', () => {
+    const [gone, fan] = ['e'.repeat(64), 'f'.repeat(64)];
+    useContactsStore.setState({ contacts: new Map([[gone, { pubkey: gone, isFollowing: false } as Contact]]) });
+    openPrivate([like(id(2), gone), like(id(3), fan), like(id(3), 'c'.repeat(64))]);
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Tree'));
+    expect(shown()).toEqual(['level 1', 'level 3', 'level 2', 'level 4']);
+    useContactsStore.setState({ contacts: new Map() });
   });
 
   it('says whether a public thread has no replies, is loading them, or could not get them', () => {

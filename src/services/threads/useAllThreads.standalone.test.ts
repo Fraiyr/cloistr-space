@@ -191,4 +191,27 @@ describe('useAllThreads standalone threads', () => {
       keyStore.set(threadPk, threadSk);
     }
   });
+
+  it('never sends the id of a thread made in Space to a relay', () => {
+    subs.length = 0;
+    const savedHandoffs = reader.handoffs;
+    reader.handoffs = [];
+    keyStore.setName(threadPk, `space:${'0a'.repeat(16)}`);
+    try {
+      renderHook(() => useAllThreads());
+      expect(JSON.stringify(subs.map((s) => s.filters))).not.toContain('space:');
+    } finally {
+      reader.handoffs = savedHandoffs;
+      keyStore.clear();
+      keyStore.set(threadPk, threadSk);
+    }
+  });
+
+  it('does not wait for replies when there are no public threads', async () => {
+    subs.length = 0;
+    const { result } = renderHook(() => useAllThreads());
+    expect(result.current.publicReplies).toBe('loading');
+    act(() => subs.forEach((s) => s.onEose?.()));
+    await waitFor(() => expect(result.current.publicReplies).toBe('ready'));
+  });
 });
