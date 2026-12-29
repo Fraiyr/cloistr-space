@@ -15,7 +15,7 @@ import { useParams, Link } from 'react-router-dom';
 import { useFeed } from '@/services/social';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
 import { notePath, profilePath, abbreviate, encodeProfile } from '@/services/nostr';
-import { NoteContent } from './NoteContent';
+import { NoteContent, OVER_CARD_LINK } from './NoteContent';
 
 export function HashtagView() {
   const { tag = '' } = useParams();
@@ -69,7 +69,7 @@ export function HashtagView() {
                   aria-label="Open this post"
                   className="absolute inset-0 z-0"
                 />
-                <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto">
+                <div className={OVER_CARD_LINK}>
                   <div className="mb-2 flex items-center gap-2">
                     <Link
                       to={profilePath(note.pubkey)}
