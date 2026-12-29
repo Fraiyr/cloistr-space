@@ -42,6 +42,10 @@ import { BranchToggle, SortControl, useTreeControls, type TreeControls } from '.
 
 type Node = PublicThreadItem['thread']['replies'][number];
 
+const publicIds = (n: Node) => [n.id];
+/** A fleet reaction may name a message by the kit's own id for it. */
+const sealedIds = (n: MessageNode) => [n.rumorId, n.kitId];
+
 /** The root and every reply, oldest first: what a public thread's reactions can name. */
 function threadIds(thread: PublicThreadItem['thread']): string[] {
   const all: { id: string; createdAt: number }[] = [thread.root];
@@ -66,7 +70,7 @@ export function PublicThreadDetail({
   const archived = thread.status === 'archived';
   const isOwner = Boolean(pubkey) && pubkey === root.pubkey;
   const reactions = useThreadReactions(useMemo(() => threadIds(thread), [thread]));
-  const tree = useTreeControls<Node>(reactions, (n) => [n.id]);
+  const tree = useTreeControls<Node>(reactions, publicIds);
 
   const [replyTo, setReplyTo] = useState<{ id: string; pubkey: string } | null>(null);
   const [text, setText] = useState('');
@@ -190,8 +194,7 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
   const gate: GateContext = { answeredByMe, signer, threadPk, pubkey };
 
   const nodes = useMemo(() => nestMessages(thread.messages), [thread.messages]);
-  // A fleet reaction may name a message by the kit's own id for it.
-  const tree = useTreeControls<MessageNode>(thread.reactions, (n) => [n.rumorId, n.kitId]);
+  const tree = useTreeControls<MessageNode>(thread.reactions, sealedIds);
 
   const [replyTo, setReplyTo] = useState<MessageNode | null>(null);
   const [text, setText] = useState('');

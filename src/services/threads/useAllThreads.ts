@@ -325,7 +325,9 @@ export function useAllThreads(): UseAllThreadsReturn {
   const somethingToAsk = Boolean(groupIdsKey || meKey || threadIdsKey);
   const isLoading = groupsLoading || (somethingToAsk && Boolean(isConnected) && settled !== scopeKey);
 
-  const publicReplies = replies?.key === repliesKey ? replies.state : 'loading';
+  // With no public threads there are no replies to wait for.
+  const nothingToRead = !allRootsKey && !isLoading;
+  const publicReplies = replies?.key === repliesKey ? replies.state : nothingToRead ? 'ready' : 'loading';
 
   return { publicThreads, privateThreads, groups, allAdminPubkeys, sealedReader, isLoading, publicReplies, error };
 }
