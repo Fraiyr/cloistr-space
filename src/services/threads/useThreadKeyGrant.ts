@@ -11,7 +11,7 @@
  * for a while: one send lasts about two days on the relays.
  */
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthStore } from '@/stores/authStore';
 import type { SignerInterface } from '@cloistr/auth';
@@ -20,6 +20,9 @@ import { publishKeyHandoffViaSigner } from './threadPublish';
 import { openHandoffGrants } from './handoffGrants';
 import { resendDueHandoffs } from './resendHandoffs';
 import { getWindowId } from './bucketCrypto';
+import { useThreadRows } from './useThreadsList';
+import type { ThreadRow } from './threadsList';
+import type { HandoffDetails } from './giftWrap';
 
 interface UseThreadKeyGrantReturn {
   /**
@@ -37,6 +40,21 @@ function canWorkOutMailbox(signer: SignerInterface | null | undefined): signer i
   return typeof (signer as { sendRequest?: unknown } | null | undefined)?.sendRequest === 'function';
 }
 
+/** Only a thread made in Space has an owner on record; its hand-offs are sealed. */
+function detailsOf(rows: ThreadRow[], threadPubkey: string): HandoffDetails | undefined {
+  const row = rows.find((r) => r.tpk === threadPubkey);
+  return row?.owner ? { name: row.name, owner: row.owner, root: row.root } : undefined;
+}
+
+function useRowsRef() {
+  const { rows } = useThreadRows();
+  const ref = useRef(rows);
+  useEffect(() => {
+    ref.current = rows;
+  }, [rows]);
+  return ref;
+}
+
 function selfCrypt(signer: SignerInterface) {
   const encrypt = signer.nip44Encrypt?.bind(signer);
   const decrypt = signer.nip44Decrypt?.bind(signer);
@@ -47,6 +65,7 @@ export function useThreadKeyGrant(): UseThreadKeyGrantReturn {
   const { signer } = useAuth();
   const pubkey = useAuthStore((s) => s.pubkey);
   const keyStore = useThreadKeyStore();
+  const rowsRef = useRowsRef();
 
   const canGrant = Boolean(pubkey) && canWorkOutMailbox(signer);
 
@@ -62,14 +81,17 @@ export function useThreadKeyGrant(): UseThreadKeyGrantReturn {
       }
 
       const now = Math.floor(Date.now() / 1000);
-      await publishKeyHandoffViaSigner(tid, secret, signer, memberPubkey, { nowSec: now });
+      await publishKeyHandoffViaSigner(tid, secret, signer, memberPubkey, {
+        nowSec: now,
+        details: detailsOf(rowsRef.current, threadPubkey),
+      });
 
       const crypt = selfCrypt(signer);
       if (!crypt) return;
       const grants = await openHandoffGrants(pubkey, crypt, () => useAuthStore.getState().pubkey === pubkey);
       await grants.record(threadPubkey, memberPubkey, tid, getWindowId(now));
     },
-    [pubkey, signer, keyStore],
+    [pubkey, signer, keyStore, rowsRef],
   );
 
   return { grantKey, canGrant };
@@ -84,6 +106,7 @@ export function useHandoffResender(): void {
   const { signer } = useAuth();
   const pubkey = useAuthStore((s) => s.pubkey);
   const keyStore = useThreadKeyStore();
+  const rowsRef = useRowsRef();
 
   useEffect(() => {
     if (!pubkey || !canWorkOutMailbox(signer)) return;
@@ -106,7 +129,7 @@ export function useHandoffResender(): void {
           again = false;
           const grants = await grantsP;
           if (cancelled || useAuthStore.getState().pubkey !== pubkey) return;
-          await resendDueHandoffs(grants, keyStore, signer);
+          await resendDueHandoffs(grants, keyStore, signer, {}, (tpk) => detailsOf(rowsRef.current, tpk));
         } while (again && !cancelled);
       } finally {
         running = false;
@@ -119,5 +142,5 @@ export function useHandoffResender(): void {
       cancelled = true;
       off();
     };
-  }, [pubkey, signer, keyStore]);
+  }, [pubkey, signer, keyStore, rowsRef]);
 }

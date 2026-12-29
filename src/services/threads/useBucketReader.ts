@@ -18,6 +18,7 @@ import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthStore } from '@/stores/authStore';
 import { type ThreadKeyStore } from './threadKeyStore';
+import { noteInvitation } from './useThreadsList';
 import { useThreadKeyStore } from './useThreadKeyStore';
 import { saveThreadKey, type StorageAdapter } from './threadKeyPersistence';
 import { signerHandoffBuckets } from './signerEcdh';
@@ -44,6 +45,7 @@ import {
   tryUnwrapMessage,
   tryUnwrapHandoff,
   parseHandoffPayload,
+  openSealedHandoff,
   type UnwrappedMessage,
   type UnwrappedHandoff,
 } from './giftWrap';
@@ -366,7 +368,9 @@ export function useBucketReader(
                       if (isNotAddressedToUs(e) && wrapVerifies(raw)) tried.record(event.id, wrapExpiry(raw));
                       return;
                     }
-                    const handoff = parseHandoffPayload(plaintext, event.id, granterPubkeys);
+                    const handoff =
+                      parseHandoffPayload(plaintext, event.id, granterPubkeys) ??
+                      (await openSealedHandoff(plaintext, event.id, decrypt, granterPubkeys));
                     if (!handoff) return;
                     acceptHandoff(handoff, ownerPk, encrypt);
                   } catch {
@@ -485,6 +489,9 @@ export function useBucketReader(
     const { handoff, ownerPk, encryptFn } = entry;
     pendingRef.current.delete(wrapId);
     setPendingHandoffs(Array.from(pendingRef.current.values(), (p) => p.handoff));
+    if (handoff.verified) {
+      noteInvitation(handoff.threadPubkey, { name: handoff.name ?? '', owner: handoff.owner, root: handoff.root });
+    }
     if (handoff.threadId) keyStore.setName(handoff.threadPubkey, handoff.threadId);
     keyStore.set(handoff.threadPubkey, hexToBytes(handoff.threadSecretHex));
     handoffsRef.current.set(wrapId, handoff);

@@ -22,6 +22,8 @@ import {
   type StandaloneThread,
 } from '@/services/threads';
 import { KeyOffers, shortNpub } from './sealedParts';
+import { MemberPicker } from './MemberPicker';
+import { useCreatePrivateThread } from '@/services/threads/useCreatePrivateThread';
 import { PublicThreadDetail, PrivateThreadDetail, SentAt } from './ThreadDetail';
 
 const NO_PROJECT = '__none__';
@@ -305,9 +307,9 @@ function ThreadRow({ row, projectLabel, onOpen }: { row: Row; projectLabel: stri
 }
 
 /**
- * A new public thread. Private threads need members and a grant through the
- * signer, which is P4; until then this form says plainly that what it posts
- * is public.
+ * A new thread, public or private. The choice is fixed once posted. Private
+ * needs a project the user runs, because a member's Space only looks for
+ * invitations from the people who run their projects.
  */
 function NewThreadForm({
   fixedGroup,
@@ -316,7 +318,7 @@ function NewThreadForm({
   onDone,
 }: {
   fixedGroup?: string;
-  groups: { id: string; name: string }[];
+  groups: { id: string; name: string; isAdmin: boolean }[];
   initialGroup?: string;
   onDone: () => void;
 }) {
@@ -332,13 +334,34 @@ function NewThreadForm({
   const chosen = fixedGroup ?? project;
   const where = chosen === undefined ? null : chosen === NO_PROJECT ? null : chosen;
   const whereName = where ? groups.find((g) => g.id === where)?.name ?? where : null;
-  const canPost = Boolean(signer && relay && title.trim() && chosen !== undefined);
+
+  const { create, canCreate } = useCreatePrivateThread();
+  const noPrivate = !canCreate
+    ? 'Private threads need sign-in through the Cloistr signer.'
+    : !where || !groups.find((g) => g.id === where)?.isAdmin
+      ? 'A private thread needs a project you run: only its members can be invited.'
+      : null;
+  const [picked, setPicked] = useState<'public' | 'private' | null>(null);
+  const isPrivate = noPrivate === null && picked !== 'public';
+  const [members, setMembers] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const canPost =
+    Boolean(signer && relay && title.trim() && chosen !== undefined) && (!isPrivate || members.length > 0);
 
   const submit = useCallback(async () => {
     if (!signer || !relay || chosen === undefined) return;
     setBusy(true);
     setErr(null);
     try {
+      if (isPrivate) {
+        const { notInvited } = await create({ title, body, members });
+        if (notInvited.length > 0) {
+          setNotice(
+            `Your thread is started. ${notInvited.length} of ${members.length} invitations could not be sent yet. Space keeps trying while you have it open.`,
+          );
+        } else onDone();
+        return;
+      }
       await createPublicThread(signer, relay, { title, body, groupId: where ?? undefined });
       onDone();
     } catch (e) {
@@ -346,7 +369,18 @@ function NewThreadForm({
     } finally {
       setBusy(false);
     }
-  }, [signer, relay, chosen, title, body, where, onDone]);
+  }, [signer, relay, chosen, title, body, where, onDone, isPrivate, create, members]);
+
+  if (notice) {
+    return (
+      <div role="status" className="space-y-2 rounded-lg border border-cloistr-light/10 bg-cloistr-dark p-4 text-sm text-cloistr-light">
+        <p>{notice}</p>
+        <button onClick={onDone} className="min-h-[44px] rounded bg-cloistr-primary px-4 text-sm text-cloistr-dark">
+          Done
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2 rounded-lg border border-cloistr-light/10 bg-cloistr-dark p-4">
@@ -355,7 +389,10 @@ function NewThreadForm({
           <span className="text-xs text-cloistr-light/60">Project</span>
           <select
             value={project ?? ''}
-            onChange={(e) => setProject(e.target.value || undefined)}
+            onChange={(e) => {
+              setProject(e.target.value || undefined);
+              setMembers([]);
+            }}
             className="mt-1 w-full rounded border border-cloistr-light/10 bg-cloistr-light/5 p-2 text-sm text-cloistr-light"
           >
             <option value="" disabled>
@@ -389,6 +426,31 @@ function NewThreadForm({
       />
 
       {chosen !== undefined && (
+        <fieldset className="flex flex-wrap items-center gap-x-4">
+          <legend className="sr-only">Who can read it</legend>
+          {(['private', 'public'] as const).map((v) => (
+            <label key={v} className="flex min-h-[44px] items-center gap-2 text-sm text-cloistr-light">
+              <input
+                type="radio"
+                name="visibility"
+                checked={isPrivate === (v === 'private')}
+                disabled={v === 'private' && noPrivate !== null}
+                onChange={() => setPicked(v)}
+              />
+              {v === 'private' ? '🔒 Private' : 'Public'}
+            </label>
+          ))}
+          {noPrivate && <p className="w-full text-xs text-cloistr-light/50">{noPrivate}</p>}
+        </fieldset>
+      )}
+      {isPrivate && where && <MemberPicker groupId={where} selected={members} onChange={setMembers} />}
+      {isPrivate && (
+        <p className="text-xs text-cloistr-light/60">
+          Private: only you and the people you choose can read it. Private messages are kept for about two days for now.
+          This cannot be changed later.
+        </p>
+      )}
+      {chosen !== undefined && !isPrivate && (
         <p className="text-xs text-cloistr-light/60">
           Public:{' '}
           {whereName

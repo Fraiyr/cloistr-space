@@ -21,7 +21,7 @@ import {
   type Event,
   type UnsignedEvent,
 } from 'nostr-tools';
-import { makeRumor } from '@cloistr/threads';
+import { makeRumor, THREAD_ROOT_KIND } from '@cloistr/threads';
 import { verifyFresh } from '../nostr/verifyFresh';
 import { hexToBytes } from 'nostr-tools/utils';
 import {
@@ -53,6 +53,8 @@ export interface UnwrappedMessage {
    */
   createdAt: number;
   approxTime: boolean;
+  /** v2 only: the title a thread's opening message carries. */
+  title?: string;
   /**
    * True only for a v2 message: authorHex signed the seal, and the rumor inside
    * names the same key. A v1 message's author is whatever its sender typed.
@@ -94,7 +96,7 @@ type SealVerdict =
 
 type RumorLinks = Pick<
   UnwrappedMessage,
-  'rumorId' | 'parentId' | 'rootId' | 'rootPubkey' | 'rootKind' | 'rumorKind' | 'kitId'
+  'rumorId' | 'parentId' | 'rootId' | 'rootPubkey' | 'rootKind' | 'rumorKind' | 'kitId' | 'title'
 >;
 
 /** The kind the kit's envelopes use, and the kind it hashes every rumor as. */
@@ -120,6 +122,7 @@ function rumorLinks(r: { pubkey: string; content: string; created_at?: unknown; 
     return {
       rumorId: getEventHash({ ...base, kind: r.kind }),
       rumorKind: r.kind,
+      title: r.kind === THREAD_ROOT_KIND ? first('title')?.[1] : undefined,
       kitId: r.kind === KIT_RUMOR_KIND ? undefined : getEventHash({ ...base, kind: KIT_RUMOR_KIND }),
       parentId: hex(first('e')?.[1]),
       rootId: hex(root?.[1]),
@@ -186,10 +189,16 @@ export interface UnwrappedHandoff {
   /**
    * The granter the payload CLAIMS. Nothing signs it: the wrap is signed by a
    * throwaway key, so anyone can put any pubkey here. Never treat it as who
-   * sent the key.
+   * sent the key, unless `verified`.
    */
   granterPubkey: string;
   wrapId: string;
+  /** A v2 hand-off: the granter signed it. */
+  verified?: boolean;
+  /** v2 only: the thread's title, who started it and its opening message. */
+  name?: string;
+  owner?: string;
+  root?: string;
 }
 
 /**
@@ -282,13 +291,6 @@ export async function wrapSealedMessageWithKey(
   target: SealedReplyTarget | null = null,
   nowSec?: number,
 ): Promise<SignedWrap> {
-  if (!signer.nip44Encrypt) {
-    throw new Error('This sign-in method cannot encrypt messages, so it cannot send to a private thread.');
-  }
-  const now = nowSec ?? Math.floor(Date.now() / 1000);
-  const threadSk = hexToBytes(threadSecretHex);
-  const pubkey = await signer.getPublicKey();
-
   const tags: string[][] = [];
   if (target) {
     tags.push(['E', target.rootId, '', target.rootPubkey ?? '']);
@@ -300,12 +302,48 @@ export async function wrapSealedMessageWithKey(
       ['p', target.parentPubkey],
     );
   }
-  const rumor = JSON.stringify(makeRumor({ kind: THREAD_KIND, content: plaintext, tags, created_at: now }, pubkey));
+  return wrapSealedRumor({ kind: THREAD_KIND, content: plaintext, tags }, signer, threadSecretHex, nowSec);
+}
 
+/** Any rumor (a message, a thread root, a member change) sealed into a thread. */
+export async function wrapSealedRumor(
+  rumor: { kind: number; content: string; tags: string[][] },
+  signer: SealingSigner,
+  threadSecretHex: string,
+  nowSec?: number,
+): Promise<SignedWrap & { rumorId: string }> {
+  const now = nowSec ?? Math.floor(Date.now() / 1000);
+  const threadSk = hexToBytes(threadSecretHex);
+  const { seal, rumorJson, rumorId } = await sealRumor(rumor, signer, getPublicKey(threadSk), now);
+  let opened: string | null = null;
+  try {
+    opened = nip44.v2.decrypt(seal.content, nip44.v2.utils.getConversationKey(threadSk, seal.pubkey));
+  } catch {
+    // Falls through to the refusal below.
+  }
+  if (opened !== rumorJson) {
+    throw new Error('Your signer encrypted the message in a way this thread cannot open, so it was not sent.');
+  }
+  return { ...wrapForThread(JSON.stringify(seal), threadSecretHex, now), rumorId };
+}
+
+/** A rumor sealed by the signer to `recipient`, with the signer's answer checked. */
+async function sealRumor(
+  template: { kind: number; content: string; tags: string[][] },
+  signer: SealingSigner,
+  recipient: string,
+  now: number,
+): Promise<{ seal: Event; rumorJson: string; rumorId: string }> {
+  if (!signer.nip44Encrypt) {
+    throw new Error('This sign-in method cannot encrypt messages, so it cannot send to a private thread.');
+  }
+  const pubkey = await signer.getPublicKey();
+  const rumor = makeRumor({ ...template, created_at: now }, pubkey);
+  const rumorJson = JSON.stringify(rumor);
   const unsigned: UnsignedEvent = {
     kind: SEAL_KIND,
     tags: [],
-    content: await signer.nip44Encrypt(getPublicKey(threadSk), rumor),
+    content: await signer.nip44Encrypt(recipient, rumorJson),
     created_at: jitteredTimestamp(now),
     pubkey,
   };
@@ -314,16 +352,71 @@ export async function wrapSealedMessageWithKey(
   if (signed?.pubkey !== pubkey || seal.id !== getEventHash(unsigned) || !verifyFresh(seal)) {
     throw new Error('Your signer returned a signature that does not check out, so the message was not sent.');
   }
-  let opened: string | null = null;
+  return { seal, rumorJson, rumorId: rumor.id };
+}
+
+/** The rumor kind inside a v2 hand-off (threads.md 3.6). */
+export const HANDOFF_RUMOR_KIND = 33311;
+
+/** What a v2 hand-off says about its thread, beyond the key. */
+export interface HandoffDetails {
+  name: string;
+  owner?: string;
+  root?: string;
+}
+
+/**
+ * A v2 hand-off: sealed by the granter, so the member can check who sent it.
+ * `bucket` is the granter and member's mailbox for the window of `nowSec`.
+ */
+export async function wrapSealedHandoff(
+  threadId: string,
+  threadSecretHex: string,
+  details: HandoffDetails,
+  signer: SealingSigner,
+  memberPubkey: string,
+  bucket: string,
+  nowSec: number,
+): Promise<SignedWrap> {
+  const content = JSON.stringify({ tid: threadId, sec: threadSecretHex, hist: [], vis: 'private', ...details });
+  const { seal } = await sealRumor({ kind: HANDOFF_RUMOR_KIND, content, tags: [] }, signer, memberPubkey, nowSec);
+  return wrapInBucket(JSON.stringify(seal), memberPubkey, bucket, nowSec);
+}
+
+/**
+ * Open what the outer layer of a hand-off held, when it is a v2 seal. Null when
+ * it is not one, or proves nothing: a bad signature, a granter not in the list,
+ * or a rumor naming someone other than who signed. `decrypt` is the member's.
+ */
+export async function openSealedHandoff(
+  plaintext: string,
+  wrapId: string,
+  decrypt: (from: string, ciphertext: string) => Promise<string>,
+  granters: string[],
+): Promise<UnwrappedHandoff | null> {
   try {
-    opened = nip44.v2.decrypt(seal.content, nip44.v2.utils.getConversationKey(threadSk, pubkey));
+    const seal = JSON.parse(plaintext) as Event;
+    if (!EVENT_FIELDS.every((f) => f in seal) || seal.kind !== SEAL_KIND || !verifyFresh(seal)) return null;
+    if (!granters.includes(seal.pubkey)) return null;
+    const rumor = JSON.parse(await decrypt(seal.pubkey, seal.content)) as Event;
+    if (rumor.pubkey !== seal.pubkey || rumor.kind !== HANDOFF_RUMOR_KIND) return null;
+    const p = JSON.parse(rumor.content) as Record<string, unknown>;
+    const hex = (v: unknown) => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : undefined);
+    const sec = hex(p.sec);
+    if (!sec || typeof p.tid !== 'string') return null;
+    return {
+      threadId: p.tid,
+      threadSecretHex: sec,
+      granterPubkey: seal.pubkey,
+      wrapId,
+      verified: true,
+      name: typeof p.name === 'string' ? p.name : undefined,
+      // Who started a thread is believed only from that person.
+      ...(p.owner === seal.pubkey ? { owner: seal.pubkey, root: hex(p.root) } : {}),
+    };
   } catch {
-    // Falls through to the refusal below.
+    return null;
   }
-  if (opened !== rumor) {
-    throw new Error('Your signer encrypted the message in a way this thread cannot open, so it was not sent.');
-  }
-  return wrapForThread(JSON.stringify(seal), threadSecretHex, now);
 }
 
 /** The latest the message in a wrap made at `wrapCreatedAt` can have been sent, as of `nowSec`. */
@@ -434,18 +527,19 @@ export function wrapKeyHandoffInBucket(
   bucket: string,
   nowSec: number,
 ): SignedWrap {
-  const expiry = expiryTimestamp(getWindowId(nowSec));
+  const payload = JSON.stringify({ tid: threadId, sec: threadSecretHex, g: granterPubkey });
+  return wrapInBucket(payload, memberPubkey, bucket, nowSec);
+}
 
+/** The outer layer of a hand-off: a one-time key, encrypted to the member. */
+function wrapInBucket(inner: string, memberPubkey: string, bucket: string, nowSec: number): SignedWrap {
   const oneTimeSk = generateSecretKey();
   const conversationKey = nip44.v2.utils.getConversationKey(oneTimeSk, memberPubkey);
-  const payload = JSON.stringify({ tid: threadId, sec: threadSecretHex, g: granterPubkey });
-  const encrypted = nip44.v2.encrypt(payload, conversationKey);
-
   const event = finalizeEvent(
     {
       kind: GIFT_WRAP_KIND,
-      content: encrypted,
-      tags: [['t', bucket], ['expiration', String(expiry)]],
+      content: nip44.v2.encrypt(inner, conversationKey),
+      tags: [['t', bucket], ['expiration', String(expiryTimestamp(getWindowId(nowSec)))]],
       created_at: jitteredTimestamp(nowSec),
     },
     oneTimeSk,

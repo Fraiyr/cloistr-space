@@ -32,6 +32,7 @@ import {
 import { nestMessages, type MessageNode } from '@/services/threads/sealedNesting';
 import type { SealedReplyTarget } from '@/services/threads/giftWrap';
 import { THREAD_KIND } from '@/services/threads/threadEvents';
+import { THREAD_ROOT_KIND } from '@cloistr/threads';
 import type { GateRequest, GateYesSigner } from '@/services/threads/gateRequest';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useThreadReactions } from '@/services/threads/useThreadReactions';
@@ -242,7 +243,7 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
     setBusy(true);
     setErr(null);
     try {
-      await sendMessage(text.trim(), signer, secret, replyTo && replyTarget(replyTo));
+      await sendMessage(text.trim(), signer, secret, replyTo ? replyTarget(replyTo) : openingTarget(thread));
       setText('');
       setReplyTo(null);
     } catch (e) {
@@ -251,7 +252,7 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
     } finally {
       setBusy(false);
     }
-  }, [keyStore, threadPk, pubkey, signer, text, replyTo, sendMessage]);
+  }, [keyStore, threadPk, pubkey, signer, text, replyTo, thread, sendMessage]);
 
   return (
     <div className="space-y-4">
@@ -259,6 +260,11 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
         <span className="shrink-0 rounded bg-cloistr-light/10 px-1.5 py-0.5 text-xs text-cloistr-light/70">🔒 Private</span>
       </DetailHeader>
 
+      <p className="text-xs text-cloistr-light/50">
+        {nodes.length === 0
+          ? 'Nothing from the last two days is on the relays. Private messages are kept for about two days for now.'
+          : 'Private messages are kept for about two days for now.'}
+      </p>
       {nodes.length > 1 && <SortControl mode={tree.mode} setMode={tree.setMode} />}
       <ol className="space-y-2">
         {tree.order(nodes).map((node) => (
@@ -292,6 +298,13 @@ function replyTarget(m: MessageNode): SealedReplyTarget | null {
   return m.rootId
     ? { ...parent, rootId: m.rootId, rootPubkey: m.rootPubkey, rootKind: m.rootKind }
     : { ...parent, rootId: m.rumorId, rootPubkey: m.pubkey, rootKind: parent.parentKind };
+}
+
+/** A message to the thread as a whole answers its opening message, still named after that has expired. */
+function openingTarget(thread: StandaloneThread): SealedReplyTarget | null {
+  if (!thread.root) return null;
+  const { id, pubkey } = thread.root;
+  return { parentId: id, parentPubkey: pubkey, parentKind: THREAD_ROOT_KIND, rootId: id, rootPubkey: pubkey, rootKind: THREAD_ROOT_KIND };
 }
 
 function ReplyingTo({ pubkey, onClear }: { pubkey: string; onClear: () => void }) {

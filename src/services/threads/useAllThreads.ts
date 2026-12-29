@@ -27,6 +27,8 @@ import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useGroups } from '@/services/groups';
 import { THREAD_KIND } from './threadEvents';
 import { useThreadKeyStore } from './useThreadKeyStore';
+import { useThreadRows } from './useThreadsList';
+import { isSpaceThreadId } from './threadsList';
 import { useAuthStore } from '@/stores/authStore';
 import { config } from '@/config/environment';
 import {
@@ -35,6 +37,7 @@ import {
   acceptWrappedReaction,
   groupStandalone,
   threadIdsFromHandoffs,
+  withQuietThreads,
   type StandaloneMessage,
   type StandaloneThread,
 } from './standaloneThreads';
@@ -51,7 +54,7 @@ export interface UseAllThreadsReturn {
    */
   privateThreads: StandaloneThread[];
   /** Groups the user is in, for the project filter and the new-thread picker. */
-  groups: { id: string; name: string }[];
+  groups: { id: string; name: string; isAdmin: boolean }[];
   /** Admin pubkeys across all the user's groups, deduplicated. */
   allAdminPubkeys: string[];
   /**
@@ -108,8 +111,13 @@ export function useAllThreads(): UseAllThreadsReturn {
   const meKey = me ?? '';
 
   const groups = useMemo(
-    () => memberships.map((m) => ({ id: m.group.identifier, name: m.group.name })),
-    [memberships],
+    () =>
+      memberships.map((m) => ({
+        id: m.group.identifier,
+        name: m.group.name,
+        isAdmin: me !== null && m.adminPubkeys.includes(me),
+      })),
+    [memberships, me],
   );
   const allAdminPubkeys = useMemo(
     () => Array.from(new Set(memberships.flatMap((m) => m.adminPubkeys))),
@@ -161,7 +169,17 @@ export function useAllThreads(): UseAllThreadsReturn {
     () => new Map([...savedNames, ...threadIdsFromHandoffs(sealedReader.handoffs)]),
     [savedNames, sealedReader.handoffs],
   );
-  const threadIdsKey = sortedKey(threadIds.values());
+  // Only legacy messages are asked for by id, in the clear. Threads made in
+  // Space have none, so their ids are never sent.
+  const threadIdsKey = sortedKey([...threadIds.values()].filter((id) => !isSpaceThreadId(id)));
+
+  const { rows } = useThreadRows();
+  const titles = useMemo(() => {
+    const out = new Map([...threadIds].filter(([, id]) => !isSpaceThreadId(id)));
+    for (const m of sealedReader.messages) if (m.title && m.verified) out.set(m.threadId, m.title);
+    for (const r of rows) if (r.name && !isSpaceThreadId(r.name)) out.set(r.tpk, r.name);
+    return out;
+  }, [threadIds, sealedReader.messages, rows]);
 
   // What to ask about: the user's groups, the user's own threads anywhere, and
   // the sealed threads they hold a key for. Thread roots are HISTORICAL --
@@ -282,18 +300,19 @@ export function useAllThreads(): UseAllThreadsReturn {
   const privateThreads = useMemo(() => {
     const legacy = sealedState.me === meKey ? sealedState.messages : [];
     const wrapped = sealedReader.messages
-      .map((m) => acceptWrapped(m, { keyStore, threadIds }))
+      .map((m) => acceptWrapped(m, { keyStore, threadIds: titles }))
       .filter((m): m is StandaloneMessage => m !== null);
     const named = [...legacy, ...wrapped].map((m) => {
-      const name = threadIds.get(m.threadKey.slice('sealed:'.length));
+      const name = titles.get(m.threadKey.slice('sealed:'.length));
       return name ? { ...m, title: name } : m;
     });
     const reactions = sealedReader.messages.flatMap((m) => acceptWrappedReaction(m, { keyStore }) ?? []);
-    return groupStandalone(named).map((t) => ({
+    const live = groupStandalone(named).map((t) => ({
       ...t,
       reactions: reactions.filter((r) => r.threadKey === t.threadKey),
     }));
-  }, [sealedState, meKey, sealedReader.messages, keyStore, threadIds]);
+    return withQuietThreads(live, rows);
+  }, [sealedState, meKey, sealedReader.messages, keyStore, titles, rows]);
 
   // Nothing to ask about until groups resolve and someone is signed in, and
   // "no threads" then would be the same lie as every other empty-versus-

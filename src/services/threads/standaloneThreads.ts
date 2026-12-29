@@ -26,6 +26,7 @@ import { parseFleetEnvelope } from './fleetEnvelope';
 import { parseGateYes, type GateRequest } from './gateRequest';
 import type { UnwrappedHandoff, UnwrappedMessage } from './giftWrap';
 import type { Reaction } from './replyRanking';
+import type { ThreadRow } from './threadsList';
 import { getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
 
@@ -95,6 +96,8 @@ export interface StandaloneThread {
   lastActivityApprox: boolean;
   /** Sealed reactions to its messages; they order replies and are never shown. */
   reactions?: Reaction[];
+  /** The opening message and who sealed it, when known. Outlives the message itself. */
+  root?: { id: string; pubkey: string };
 }
 
 interface RawEvent {
@@ -133,6 +136,35 @@ export function acceptStandalone(event: RawEvent, ctx: { keyStore: ThreadKeyStor
     grantRequest,
     gateYes,
   };
+}
+
+/**
+ * Threads the user holds but which have no message on the relays right now.
+ * Private messages expire after about two days; the thread must not.
+ */
+export function withQuietThreads(threads: StandaloneThread[], rows: ThreadRow[]): StandaloneThread[] {
+  const shown = new Map(threads.map((t) => [t.threadKey, t]));
+  for (const r of rows) {
+    const threadKey = `sealed:${r.tpk}`;
+    const root = r.owner && r.root ? { id: r.root, pubkey: r.owner } : undefined;
+    const live = shown.get(threadKey);
+    shown.set(
+      threadKey,
+      live
+        ? { ...live, root }
+        : {
+            threadKey,
+            title: r.name || 'Sealed thread',
+            sealed: true,
+            projectId: null,
+            messages: [],
+            lastActivity: r.added,
+            lastActivityApprox: false,
+            root,
+          },
+    );
+  }
+  return [...shown.values()].sort((a, b) => b.lastActivity - a.lastActivity);
 }
 
 /** One conversation per thread: messages oldest first, conversations newest first. */
