@@ -102,9 +102,28 @@ describe('useQuotedNote', () => {
     expect(result.current.note).toBeNull();
   });
 
+  it.each([1059, 13, 4, 1111, 0])('never previews an event of kind %i: its content may be ciphertext', async (kind) => {
+    const { result } = renderHook(() => useQuotedNote(NOTE_ID));
+    await waitFor(() => expect(subscribe).toHaveBeenCalled());
+    act(() => {
+      handlersOf().onEvent(finalizeEvent({ kind, created_at: 1, tags: [], content: 'AmCiphertext==' }, sk));
+      handlersOf().onEose?.();
+    });
+    expect(result.current).toMatchObject({ note: null, isLoading: false, notFound: false, unavailable: true });
+  });
+
+  it('asks once, however often the card around it redraws', async () => {
+    const { rerender } = renderHook(() => useQuotedNote(NOTE_ID));
+    await waitFor(() => expect(subscribe).toHaveBeenCalled());
+    act(() => handlersOf().onEvent(signedEvent()));
+    rerender();
+    rerender();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
   it('includes the author in the filter when known, for outbox routing', async () => {
     const author = 'a'.repeat(64);
-    renderHook(() => useQuotedNote(NOTE_ID, [], author));
+    renderHook(() => useQuotedNote(NOTE_ID, author));
     await waitFor(() => expect(subscribe).toHaveBeenCalled());
 
     expect(subscribe.mock.calls[0][0]).toEqual([{ ids: [NOTE_ID], authors: [author] }]);

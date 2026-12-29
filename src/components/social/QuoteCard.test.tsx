@@ -38,6 +38,16 @@ describe('QuoteCard', () => {
     expect(screen.getByText('This post could not be found')).toBeTruthy();
   });
 
+  it('says so when the quoted event is not a public post', () => {
+    useQuotedNote.mockReturnValue({ note: null, isLoading: false, notFound: false, unavailable: true });
+    render(
+      <MemoryRouter>
+        <QuoteCard noteId={'e'.repeat(64)} />
+      </MemoryRouter>
+    );
+    expect(screen.getByText(/not a public post/)).toBeTruthy();
+  });
+
   it('does not show "not found" while still loading, even though note is also null there', () => {
     useQuotedNote.mockReturnValue({ note: null, isLoading: true, notFound: false });
     renderCard();

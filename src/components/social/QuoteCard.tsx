@@ -22,13 +22,21 @@ interface Props {
 const PREVIEW_CHARS = 140;
 
 export function QuoteCard({ noteId, relayHints = [], author }: Props) {
-  const { note, isLoading, notFound } = useQuotedNote(noteId, relayHints, author);
+  const { note, isLoading, notFound, unavailable } = useQuotedNote(noteId, author);
   const profiles = useAuthorProfiles(note ? [note.pubkey] : []);
 
   if (isLoading) {
     return (
       <div className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-sm text-cloistr-light/50">
         Loading post…
+      </div>
+    );
+  }
+
+  if (unavailable) {
+    return (
+      <div className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-sm text-cloistr-light/60">
+        This is not a public post, so it can&apos;t be shown here
       </div>
     );
   }
