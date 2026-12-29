@@ -17,7 +17,7 @@ import { useAuthStore } from '@/stores/authStore';
 import type { SignerInterface } from '@cloistr/auth';
 import { useThreadKeyStore } from './useThreadKeyStore';
 import { publishKeyHandoffViaSigner } from './threadPublish';
-import { openHandoffGrants } from './handoffGrants';
+import { onGrantRecorded, openHandoffGrants } from './handoffGrants';
 import { resendDueHandoffs } from './resendHandoffs';
 import { getWindowId } from './bucketCrypto';
 import { useThreadRows } from './useThreadsList';
@@ -39,6 +39,8 @@ interface UseThreadKeyGrantReturn {
 function canWorkOutMailbox(signer: SignerInterface | null | undefined): signer is SignerInterface {
   return typeof (signer as { sendRequest?: unknown } | null | undefined)?.sendRequest === 'function';
 }
+
+const RETRY_EVERY_MS = 5 * 60_000;
 
 /** Only a thread made in Space has an owner on record; its hand-offs are sealed. */
 function detailsOf(rows: ThreadRow[], threadPubkey: string): HandoffDetails | undefined {
@@ -116,7 +118,6 @@ export function useHandoffResender(): void {
     let cancelled = false;
     let running = false;
     let again = false;
-    const grantsP = openHandoffGrants(pubkey, crypt, () => useAuthStore.getState().pubkey === pubkey);
 
     const run = async () => {
       if (running) {
@@ -127,7 +128,9 @@ export function useHandoffResender(): void {
       try {
         do {
           again = false;
-          const grants = await grantsP;
+          // Read again each time: a copy kept from the start would miss grants
+          // made since, and its next save would erase them.
+          const grants = await openHandoffGrants(pubkey, crypt, () => useAuthStore.getState().pubkey === pubkey);
           if (cancelled || useAuthStore.getState().pubkey !== pubkey) return;
           await resendDueHandoffs(grants, keyStore, signer, {}, (tpk) => detailsOf(rowsRef.current, tpk));
         } while (again && !cancelled);
@@ -138,9 +141,14 @@ export function useHandoffResender(): void {
 
     void run();
     const off = keyStore.onKeyAdded(() => void run());
+    const offGrants = onGrantRecorded(() => void run());
+    // An invitation that could not be sent stays due until it goes out.
+    const retry = setInterval(() => void run(), RETRY_EVERY_MS);
     return () => {
       cancelled = true;
       off();
+      offGrants();
+      clearInterval(retry);
     };
   }, [pubkey, signer, keyStore, rowsRef]);
 }

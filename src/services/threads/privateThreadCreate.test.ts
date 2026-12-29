@@ -127,6 +127,39 @@ describe('createPrivateThread', () => {
     expect(notInvited).toEqual(carolsBox === bobsBox ? [] : [carol.pk]);
   });
 
+  it('continues the same thread when publishing failed and the person tries again', async () => {
+    let down = true;
+    const { stored, opts } = relays(() => down);
+    const saved: ThreadRow[] = [];
+    const draft = { current: null };
+    const go = (title: string) =>
+      createPrivateThread(asSigner(alice), { title, body: 'x', members: [bob.pk] }, async (r) => void saved.push(r), opts, draft);
+
+    await expect(go('Plans')).rejects.toThrow();
+    down = false;
+    const { row } = await go('Plans');
+    expect(new Set(saved.map((r) => r.tpk)).size).toBe(1);
+    expect(row).toMatchObject({ tpk: saved[0].tpk, root: saved[0].root });
+    expect(await invitationFor(bob, stored, [alice.pk])).toMatchObject({ root: saved[0].root });
+
+    // Done: the next one is a new thread, even with the same title.
+    expect((await go('Plans')).row.tpk).not.toBe(row.tpk);
+  });
+
+  it('takes a thread that never got started off the list when another is started instead', async () => {
+    let down = true;
+    const { opts } = relays(() => down);
+    const saved: ThreadRow[] = [];
+    const draft = { current: null };
+    const go = (title: string) =>
+      createPrivateThread(asSigner(alice), { title, body: 'x', members: [bob.pk] }, async (r) => void saved.push(r), opts, draft);
+    await expect(go('Tpyo')).rejects.toThrow();
+    down = false;
+    await go('Typo');
+    expect(saved.filter((r) => r.name === 'Tpyo').at(-1)!.left).not.toBeNull();
+    expect(saved.at(-1)).toMatchObject({ name: 'Typo', left: null });
+  });
+
   it('needs a title and somebody else', async () => {
     const go = (title: string, members: string[]) =>
       createPrivateThread(asSigner(alice), { title, body: '', members }, async () => {}, relays().opts);
@@ -232,7 +265,7 @@ describe('archiving a private thread', () => {
       withQuietThreads(
         groupStandalone(messages.flatMap((m) => acceptWrapped(m, { keyStore: keys, threadIds: new Map() }) ?? [])),
         rows,
-        sealedLabels(messages, rows),
+        sealedLabels(messages, rows, NOW + 100),
       )[0];
     return { stored, opts, row, read, view };
   }

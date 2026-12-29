@@ -7,12 +7,17 @@
 import { useCallback } from 'react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthStore } from '@/stores/authStore';
-import { archivePrivateThread, createPrivateThread, type CreatedThread } from './privateThreadService';
+import { archivePrivateThread, createPrivateThread, type CreatedThread, type ThreadDraft } from './privateThreadService';
+import { saveThreadKey } from './threadKeyPersistence';
+import type { ThreadRow } from './threadsList';
 import { openHandoffGrants } from './handoffGrants';
 import { getWindowId } from './bucketCrypto';
 import { useThreadKeyGrant } from './useThreadKeyGrant';
 import { useThreadKeyStore } from './useThreadKeyStore';
 import { useSaveThreadRow, useThreadRows } from './useThreadsList';
+
+/** Kept outside the form, which people close and open again when a send fails. */
+const draft: { current: ThreadDraft | null } = { current: null };
 
 export function useCreatePrivateThread(): {
   create: (input: { title: string; body: string; members: string[] }) => Promise<CreatedThread>;
@@ -28,14 +33,20 @@ export function useCreatePrivateThread(): {
   const create = useCallback(
     async (input: { title: string; body: string; members: string[] }) => {
       if (!signer || !pubkey) throw new Error('Sign in to start a thread.');
-      const made = await createPrivateThread(signer, input, saveRow);
+      const encrypt = signer.nip44Encrypt?.bind(signer);
+      const decrypt = signer.nip44Decrypt?.bind(signer);
+      const save = async (row: ThreadRow) => {
+        if (row.owner !== pubkey) throw new Error('You switched accounts, so the thread was not started.');
+        // On this device first, encrypted: from here on the key cannot be lost
+        // with the tab, whatever the relays do.
+        if (encrypt) await saveThreadKey(row.tpk, row.sec, pubkey, encrypt, localStorage, row.tid);
+        await saveRow(row);
+      };
+      const made = await createPrivateThread(signer, input, save, {}, draft);
       const { row, notInvited } = made;
       if (useAuthStore.getState().pubkey !== pubkey) return made;
       keyStore.setName(row.tpk, row.tid!);
       keyStore.importHex(row.tpk, row.sec);
-
-      const encrypt = signer.nip44Encrypt?.bind(signer);
-      const decrypt = signer.nip44Decrypt?.bind(signer);
       if (encrypt && decrypt) {
         const grants = await openHandoffGrants(pubkey, { encrypt, decrypt }, () => useAuthStore.getState().pubkey === pubkey);
         const today = getWindowId();

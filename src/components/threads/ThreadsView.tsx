@@ -23,6 +23,7 @@ import {
 } from '@/services/threads';
 import { KeyOffers, shortNpub } from './sealedParts';
 import { MemberPicker } from './MemberPicker';
+import { useThreadRows } from '@/services/threads/useThreadsList';
 import { useCreatePrivateThread } from '@/services/threads/useCreatePrivateThread';
 import { PublicThreadDetail, PrivateThreadDetail, SentAt } from './ThreadDetail';
 
@@ -45,6 +46,7 @@ function privateMatches(thread: StandaloneThread, query: string): boolean {
 export function ThreadsView({ groupId }: { groupId?: string } = {}) {
   const { publicThreads, privateThreads, groups, sealedReader, isLoading, publicReplies, error } = useAllThreads();
   const { pubkey } = useAuthStore();
+  const { status: listStatus } = useThreadRows();
 
   // The project is a filter, not a precondition (operator ruling 2026-10-13).
   const [filter, setFilter] = useState<string>('all');
@@ -149,6 +151,13 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
         <div role="alert" className="rounded-lg border border-cloistr-error/30 bg-cloistr-error/5 p-3 text-sm text-cloistr-light/80">
           Space could not look for private threads shared with you: your signer session cannot locate thread
           keys. Private threads you have opened here before still show; new ones will not until this is fixed.
+        </div>
+      )}
+
+      {listStatus === 'failed' && (
+        <div role="alert" className="rounded-lg border border-cloistr-error/30 bg-cloistr-error/5 p-3 text-sm text-cloistr-light/80">
+          Space could not read your list of private threads, because not all of your relays answered. Threads you started on
+          another device may be missing. It tries again by itself.
         </div>
       )}
 

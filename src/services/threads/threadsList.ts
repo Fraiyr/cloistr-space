@@ -13,7 +13,7 @@
  */
 
 import { createLoadThenWrite, type LoadThenWrite } from '@cloistr/threads';
-import { getPublicKey } from 'nostr-tools';
+import { getPublicKey, type Event, type UnsignedEvent } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
 import type { RelayClient } from '../headless';
 import type { SealingSigner } from './giftWrap';
@@ -85,6 +85,9 @@ function isRow(x: unknown): x is ThreadRow {
   }
 }
 
+/** Clocks differ a little; a date beyond this is a mistake or an attack. */
+export const MAX_CLOCK_SKEW_S = 600;
+
 export function newerStatus(a?: ThreadStatusMark, b?: ThreadStatusMark): ThreadStatusMark | undefined {
   return a && b ? (b.at > a.at ? b : a) : a ?? b;
 }
@@ -118,21 +121,53 @@ export function mergeLists(loaded: ThreadsList, change: ThreadsList): ThreadsLis
 export const EMPTY_LIST: ThreadsList = { v: 1, threads: [] };
 
 /**
+ * Every version of the list any of the user's relays holds. A relay that did
+ * not answer may hold a newer one with a key in it, so then the list counts as
+ * NOT read (threads.md 4.5), and the message names the relay to act on.
+ */
+async function readWholeList(relay: RelayClient, filter: Record<string, unknown>): Promise<Event[]> {
+  if (relay.readEvery) {
+    const { events, unanswered } = await relay.readEvery(filter);
+    if (unanswered.length > 0) {
+      const names = unanswered.map((u) => u.replace(/^wss?:\/\//, '').replace(/\/$/, '')).join(', ');
+      throw new Error(
+        `Your list of private threads could not be read in full: ${names} did not answer. Try again, or remove that relay in your profile if it is gone.`,
+      );
+    }
+    return events;
+  }
+  if (!relay.read) throw new Error('This connection cannot tell an empty list from an unread one.');
+  const { events, answeredBy } = await relay.read(filter);
+  if (answeredBy === 0) throw new Error('No relay answered, so your list of private threads could not be read.');
+  return events;
+}
+
+/**
  * The list behind its load-before-write guard. `load` rejects, and `write`
  * then refuses, when no relay answered or the list could not be read.
  */
 export function openThreadsList(signer: ListSigner, relay: RelayClient): LoadThenWrite<ThreadsList> {
+  // Relays keep the newer of two versions by whole seconds, and settle a tie by
+  // id. A save in the same second as the last could lose, so each is dated
+  // after the version it replaces.
+  let newestSeen = 0;
   return createLoadThenWrite<ThreadsList>({
     kind: THREADS_LIST_KIND,
     d: THREADS_LIST_D,
-    signer,
+    signer: {
+      getPublicKey: () => signer.getPublicKey(),
+      signEvent: (event) =>
+        signer.signEvent({ ...event, created_at: Math.max(event.created_at, newestSeen + 1) } as UnsignedEvent),
+    },
     relay: {
-      publish: (event) => relay.publish(event),
-      // An empty answer and no answer look the same to fetch.
+      publish: async (event) => {
+        const accepted = await relay.publish(event);
+        if (accepted > 0) newestSeen = Math.max(newestSeen, event.created_at);
+        return accepted;
+      },
       fetch: async (filter) => {
-        if (!relay.read) throw new Error('This connection cannot tell an empty list from an unread one.');
-        const { events, answeredBy } = await relay.read(filter);
-        if (answeredBy === 0) throw new Error('No relay answered, so your list of private threads could not be read.');
+        const events = await readWholeList(relay, filter);
+        for (const e of events) newestSeen = Math.max(newestSeen, e.created_at);
         return events;
       },
     },

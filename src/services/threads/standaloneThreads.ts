@@ -26,7 +26,7 @@ import { parseFleetEnvelope } from './fleetEnvelope';
 import { parseGateYes, type GateRequest } from './gateRequest';
 import type { UnwrappedHandoff, UnwrappedMessage } from './giftWrap';
 import type { Reaction } from './replyRanking';
-import { newerStatus, type ThreadRow, type ThreadStatusMark } from './threadsList';
+import { MAX_CLOCK_SKEW_S, newerStatus, type ThreadRow, type ThreadStatusMark } from './threadsList';
 import { getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
 
@@ -148,11 +148,16 @@ function archivedView(thread: StandaloneThread, status: ThreadStatusMark | undef
 }
 
 /** Each thread's newest live label, from the person its row says started it and about its own opening message. */
-export function sealedLabels(messages: UnwrappedMessage[], rows: ThreadRow[]): Map<string, ThreadStatusMark> {
+export function sealedLabels(
+  messages: UnwrappedMessage[],
+  rows: ThreadRow[],
+  now = Math.floor(Date.now() / 1000),
+): Map<string, ThreadStatusMark> {
   const byThread = new Map(rows.map((r) => [r.tpk, r]));
   const out = new Map<string, ThreadStatusMark>();
   for (const m of messages) {
     const row = byThread.get(m.threadId);
+    if (m.createdAt > now + MAX_CLOCK_SKEW_S) continue;
     if (!m.label || !m.verified || !row?.owner || m.authorHex !== row.owner || m.parentId !== row.root) continue;
     out.set(m.threadId, newerStatus(out.get(m.threadId), { s: m.label, at: m.createdAt })!);
   }

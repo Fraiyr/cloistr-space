@@ -12,7 +12,7 @@ import { STATUS_LABEL_KIND, THREAD_ROOT_KIND, buildStatusLabelTags } from '@cloi
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { bytesToHex } from 'nostr-tools/utils';
 import type { SignerInterface } from '../headless';
-import { wrapSealedRumor } from './giftWrap';
+import { wrapSealedRumor, type SignedWrap } from './giftWrap';
 import { publishKeyHandoffViaSigner, type ThreadPublishOptions } from './threadPublish';
 import { publishWrap } from './wrapRelay';
 import { newThreadId, type ThreadRow } from './threadsList';
@@ -25,12 +25,24 @@ export interface CreatedThread {
   notInvited: string[];
 }
 
+/**
+ * A thread whose start was interrupted, so trying again continues it instead
+ * of leaving an empty one behind and starting a second.
+ */
+export interface ThreadDraft {
+  /** Who and what it is for; another title or text is another thread. */
+  key: string;
+  row: ThreadRow;
+  root: SignedWrap;
+}
+
 export async function createPrivateThread(
   signer: SignerInterface,
   input: { title: string; body: string; members: string[] },
   /** Saves the row in the user's list; rejects when it could not be saved. */
   saveRow: (row: ThreadRow) => Promise<void>,
   opts: ThreadPublishOptions = {},
+  draft: { current: ThreadDraft | null } = { current: null },
 ): Promise<CreatedThread> {
   const title = input.title.trim();
   if (!title) throw new Error('A thread needs a title.');
@@ -39,46 +51,56 @@ export async function createPrivateThread(
   if (members.length === 0) throw new Error('Choose at least one person for this thread.');
 
   const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
-  const sk = generateSecretKey();
-  const sec = bytesToHex(sk);
   const sealed = { ...opts, nowSec: now };
+  const key = JSON.stringify([owner, title, input.body.trim()]);
 
-  const root = await wrapSealedRumor(
-    { kind: THREAD_ROOT_KIND, content: input.body.trim(), tags: [['title', title]] },
-    signer,
-    sec,
-    now,
-  );
-  const row: ThreadRow = {
-    tpk: getPublicKey(sk),
-    sec,
-    hist: [],
-    name: title,
-    vis: 'private',
-    tid: newThreadId(),
-    owner,
-    root: root.rumorId,
-    members,
-    added: now,
-    left: null,
-  };
+  if (draft.current?.key !== key) {
+    const abandoned = draft.current?.row;
+    const sk = generateSecretKey();
+    const sec = bytesToHex(sk);
+    const root = await wrapSealedRumor(
+      { kind: THREAD_ROOT_KIND, content: input.body.trim(), tags: [['title', title]] },
+      signer,
+      sec,
+      now,
+    );
+    const row: ThreadRow = {
+      tpk: getPublicKey(sk),
+      sec,
+      hist: [],
+      name: title,
+      vis: 'private',
+      tid: newThreadId(),
+      owner,
+      root: root.rumorId,
+      members,
+      added: now,
+      left: null,
+    };
+    draft.current = { key, row, root };
+    // Nobody was ever invited to it, so take it off the list.
+    if (abandoned?.owner === owner) await saveRow({ ...abandoned, left: now }).catch(() => {});
+  }
+  const { root } = draft.current!;
+  const row = { ...draft.current!.row, members };
   await saveRow(row);
   await publishWrap(root.event, root.oneTimeSk, sealed);
 
   const added = await wrapSealedRumor(
     { kind: ADD_MEMBER_KIND, content: '', tags: members.map((m) => ['p', m]) },
     signer,
-    sec,
+    row.sec,
     now,
   );
   await publishWrap(added.event, added.oneTimeSk, sealed);
+  draft.current = null;
 
   const notInvited: string[] = [];
   for (const m of members) {
     try {
-      await publishKeyHandoffViaSigner(row.tid!, sec, signer, m, {
+      await publishKeyHandoffViaSigner(row.tid!, row.sec, signer, m, {
         ...sealed,
-        details: { name: title, owner, root: root.rumorId },
+        details: { name: title, owner, root: row.root },
       });
     } catch {
       notInvited.push(m);
