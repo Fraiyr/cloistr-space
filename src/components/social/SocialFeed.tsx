@@ -474,7 +474,7 @@ export function SocialFeed() {
   );
 }
 
-function NoteCard({
+export function NoteCard({
   note,
   profile,
   reposterProfile,
@@ -537,7 +537,7 @@ function NoteCard({
   const boostTimeStr = note.repostBy ? formatTime(note.repostBy.boostedAt) : '';
 
   // Extract the first non-media link URL for the link card.
-  const linkUrl = useMemo(() => firstLinkUrl(note.content), [note.content]);
+  const linkUrl = useMemo(() => firstLinkUrl(note.content, note.media), [note.content, note.media]);
   const linkDomain = useMemo(() => {
     if (!linkUrl) return '';
     try { return new URL(linkUrl).hostname; } catch { return linkUrl; }
@@ -665,24 +665,9 @@ function NoteCard({
           className="absolute inset-0 z-0"
         />
         <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto">
-          <NoteContent content={note.content} />
+          <NoteContent content={note.content} media={note.media} />
         </div>
       </div>
-
-      {/* Media */}
-      {note.media.length > 0 && (
-        <div className="mb-4 grid gap-2">
-          {note.media.slice(0, 4).map((media, i) => (
-            <div key={i} className="overflow-hidden rounded-lg">
-              {media.mimeType?.startsWith('video/') ? (
-                <video src={media.url} controls className="max-h-96 w-full object-contain" />
-              ) : (
-                <img src={media.url} alt="" className="max-h-96 w-full object-contain" />
-              )}
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Link preview card (no third-party fetch).
           Shown only when there is a non-media URL in the content. Domain and
