@@ -5,6 +5,8 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useAuthStore, SESSION_TIMEOUT_MS, SESSION_WARNING_MS } from '@/stores/authStore';
+import { endSignerSession } from '@cloistr/ui';
+import { config } from '@/config/environment';
 import { useAuth } from './AuthProvider';
 
 interface SessionTimeoutWarningProps {
@@ -18,6 +20,12 @@ interface SessionTimeoutWarningProps {
  */
 export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarningProps) {
   const { logout } = useAuth();
+  // As the account menu does: the signer's own session has to end too, or the
+  // next page load signs the person straight back in.
+  const signOut = useCallback(() => {
+    void endSignerSession(config.signerUrl);
+    void logout();
+  }, [logout]);
   const { isAuthenticated, sessionExpiresAt, extendSession } = useAuthStore();
   const [showWarning, setShowWarning] = useState(false);
   const [timeRemaining, setTimeRemaining] = useState<number>(0);
@@ -41,7 +49,7 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
       if (remaining <= 0) {
         // Session expired
         setShowWarning(false);
-        logout();
+        signOut();
         onSessionExpired?.();
       } else if (remaining <= SESSION_WARNING_MS) {
         // Show warning
@@ -63,7 +71,7 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
       clearTimeout(immediateCheck);
       clearInterval(interval);
     };
-  }, [isAuthenticated, sessionExpiresAt, logout, onSessionExpired]);
+  }, [isAuthenticated, sessionExpiresAt, signOut, onSessionExpired]);
 
   // Reset warning state when auth state changes
   useEffect(() => {
@@ -84,8 +92,8 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
 
   const handleLogout = useCallback(() => {
     setShowWarning(false);
-    logout();
-  }, [logout]);
+    signOut();
+  }, [signOut]);
 
   if (!showWarning) {
     return null;

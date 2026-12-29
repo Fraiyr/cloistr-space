@@ -1,9 +1,9 @@
 /**
- * @fileoverview Signing out while Space is still reconnecting is final.
+ * @fileoverview Space never undoes a sign-out.
  *
- * After a reload Space reconnects to the signer in the background. A sign-out
- * during that used to be undone when the reconnect finished: nothing asked
- * whether anyone had signed out meanwhile.
+ * Not one made while it is still asking the extension after a reload, and not
+ * one made in another Cloistr app while Space was closed: a login that older
+ * versions saved here used to bring the person back, in every app.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -11,8 +11,7 @@ import { useAuthStore } from '@/stores/authStore';
 
 const ME = 'a1'.repeat(32);
 const NEXT = 'b2'.repeat(32);
-const KEY = 'cloistr-space-session';
-const mine = JSON.stringify({ method: 'nip46', bunkerUrl: 'bunker://x', clientSecretKey: '11' });
+const OLD_KEY = 'cloistr-space-session';
 
 const ui = vi.hoisted(() => ({ marker: false, shared: null as { method: string; pubkey: string } | null, saved: [] as unknown[] }));
 type Pending = { resolve: (s: unknown) => void; reject: (e: unknown) => void };
@@ -21,10 +20,8 @@ const disconnect = vi.fn(async () => {});
 const signer = { getPublicKey: async () => ME, disconnect };
 
 vi.mock('@cloistr/auth', () => ({
-  connectNip07: vi.fn(),
-  connectNip46: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
-  isNip07Supported: () => false,
-  isValidBunkerUrl: () => true,
+  connectNip07: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  isNip07Supported: () => true,
   useNostrAuth: () => sharedAuth,
 }));
 const sharedAuth = {
@@ -58,8 +55,8 @@ const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
 async function reload() {
-  localStorage.setItem(KEY, mine);
-  useAuthStore.getState().login(ME, 'nip46');
+  // What a reload keeps: who it was, not that they are signed in.
+  useAuthStore.setState({ pubkey: ME, method: 'nip07' });
   render(<AuthProvider><Controls /></AuthProvider>);
   await settle();
   expect(pending).toHaveLength(1);
@@ -73,7 +70,7 @@ function expectSignedOut() {
 beforeEach(() => {
   localStorage.clear();
   pending.length = 0;
-  Object.assign(ui, { marker: false, shared: { method: 'nip46', pubkey: ME }, saved: [] });
+  Object.assign(ui, { marker: false, shared: { method: 'nip07', pubkey: ME }, saved: [] });
   disconnect.mockClear();
   useAuthStore.setState(useAuthStore.getInitialState());
 });
@@ -89,7 +86,6 @@ describe('signing out during a reconnect', () => {
     await act(async () => pending[0].resolve(signer));
     await settle();
     expectSignedOut();
-    expect(localStorage.getItem(KEY)).toBeNull();
   });
 
   it('stays signed out when a retry finishes', async () => {
@@ -113,7 +109,7 @@ describe('signing out during a reconnect', () => {
     click('Retry');
     await settle();
     click('Sign out');
-    await act(async () => pending[1].reject(Object.assign(new Error('bad'), { code: 'INVALID_BUNKER_URL' })));
+    await act(async () => pending[1].reject(Object.assign(new Error('bad'), { code: 'TIMEOUT' })));
     await settle();
     expect(screen.queryByText('signer unreachable')).toBeNull();
   });
@@ -132,13 +128,12 @@ describe('signing out during a reconnect', () => {
   it("does not replace or erase someone else's new session", async () => {
     await reload();
     click('Sign out');
-    const theirs = JSON.stringify({ method: 'nip46', bunkerUrl: 'bunker://y', clientSecretKey: '22' });
-    localStorage.setItem(KEY, theirs);
+    ui.shared = { method: 'nip46', pubkey: NEXT };
     act(() => useAuthStore.getState().login(NEXT, 'nip46'));
-    await act(async () => pending[0].reject(Object.assign(new Error('bad'), { code: 'INVALID_BUNKER_URL' })));
+    await act(async () => pending[0].resolve(signer));
     await settle();
-    expect(localStorage.getItem(KEY)).toBe(theirs);
-    expect(useAuthStore.getState().pubkey).toBe(NEXT);
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, pubkey: NEXT });
+    expect(ui.saved).toEqual([]);
   });
 });
 
@@ -151,5 +146,29 @@ describe('a reconnect nobody interrupted', () => {
     await settle();
     expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, pubkey: ME });
     expect(disconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe('signed out in another Cloistr app while Space was closed', () => {
+  it.each([
+    ['extension', { method: 'nip07' }],
+    ['bunker', { method: 'nip46', bunkerUrl: 'bunker://x', clientSecretKey: '11' }],
+  ])('opening Space does not bring back an old saved %s login, and forgets it', async (_kind, login) => {
+    ui.shared = null;
+    localStorage.setItem(OLD_KEY, JSON.stringify(login));
+    useAuthStore.setState({ pubkey: ME, method: 'nip07' });
+    render(<AuthProvider><Controls /></AuthProvider>);
+    await settle();
+    expect(pending).toHaveLength(0);
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, isLoading: false });
+    expect(ui.saved).toEqual([]);
+    expect(localStorage.getItem(OLD_KEY)).toBeNull();
+  });
+
+  it('no login is saved where a sign-out elsewhere cannot reach it', async () => {
+    await reload();
+    await act(async () => pending[0].resolve(signer));
+    await settle();
+    expect(localStorage.getItem(OLD_KEY)).toBeNull();
   });
 });
