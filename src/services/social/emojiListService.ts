@@ -47,12 +47,13 @@ import {
   isManagedEmojiTag,
   type SetCoordinate,
 } from './emojiSets';
+import { stripImageMetadata } from './stripImageMetadata';
 
 /** Icon uploads use a much smaller ceiling than the server's general upload cap. */
 export const MAX_ICON_BYTES = 512 * 1024;
 export const ICON_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
-export type UploadRefusal = 'too-large' | 'wrong-type';
+export type UploadRefusal = 'too-large' | 'wrong-type' | 'unreadable';
 
 /** Only letters, numbers and underscores -- matches the `:shortcode:` convention. */
 const SHORTCODE_RE = /^[a-zA-Z0-9_]+$/;
@@ -98,6 +99,7 @@ export const REFUSAL_MESSAGE: Record<EditRefusal, string> = {
   'wrong-kind': 'That link isn\u2019t an emoji set (kind 30030).',
   'too-large': 'That image is larger than 512 KB. Pick a smaller one.',
   'wrong-type': 'That file isn\u2019t an image Space can use. Try PNG, JPEG, GIF, or WEBP.',
+  unreadable: 'Space could not read that picture, so it was not uploaded. Try another file.',
 };
 
 /** Client-side checks before any network call. Pure; exported for tests. */
@@ -306,7 +308,15 @@ export async function addUploadedEmoji(
 ): Promise<EditResult> {
   const checked = checkIconFile(file);
   if (!checked.ok) return checked;
-  const descriptor = await getBlossom().upload(signer, file);
+  let clean: File;
+  try {
+    // A photo can carry the place it was taken, and an icon is public.
+    const { bytes, type } = stripImageMetadata(new Uint8Array(await file.arrayBuffer()));
+    clean = new File([bytes as BlobPart], 'icon', { type });
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+  const descriptor = await getBlossom().upload(signer, clean);
   return addCustomEmoji(signer, relay, shortcode, descriptor.url);
 }
 

@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useHeadlessAdapters } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
-import { parseDirectEmoji, parseEmojiSetInput, type EmojiEntry } from './emojiSets';
+import { parseDirectEmoji, parseEmojiSetInput, type EmojiEntry, type SetInputResult } from './emojiSets';
 import {
   readEmojiList,
   addUnicodeEmoji,
@@ -137,7 +137,15 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
   const addSet = useCallback(
     async (raw: string) => {
       if (!signer || !relay) { setError('Not connected.'); return; }
-      const parsed = parseEmojiSetInput(raw);
+      let parsed: SetInputResult;
+      try {
+        parsed = parseEmojiSetInput(raw);
+      } catch {
+        // Only a pasted secret key throws.
+        setNotice(null);
+        setError('That was a secret key. Never paste it anywhere but your signer.');
+        return;
+      }
       if (!parsed.ok) {
         setError(REFUSAL_MESSAGE[parsed.reason]);
         return;

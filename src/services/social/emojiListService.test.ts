@@ -382,7 +382,19 @@ describe('checkIconFile', () => {
   });
 });
 
+/** A PNG with the word SECRETPLACE in its metadata. */
+const PHOTO = 'iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAFHRFWHRMb2NhdGlvbgBTRUNSRVRQTEFDRZiN3rYAAAAhaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAABTRUNSRVRQTEFDRcxMk+wAAAA0SURBVHicY2RgYBAhhFgY5BgYGBjxI7giJjwIWREzLoSmiAUrwlTEiomwKmJDQ7gUsSMjANSTAsge0ptrAAAAAElFTkSuQmCC';
+
 describe('addUploadedEmoji', () => {
+  it('sends nothing when the file cannot be read, since it cannot be cleaned', async () => {
+    const { getBlossom } = await import('../cloistr/blossom');
+    const upload = vi.fn();
+    vi.mocked(getBlossom).mockReturnValue({ upload } as unknown as ReturnType<typeof getBlossom>);
+    const broken = new File([new Uint8Array(10)], 'a.png', { type: 'image/png' });
+    expect(await addUploadedEmoji(createMockSigner(), createMockRelay([]), 'party', broken)).toEqual({ ok: false, reason: 'unreadable' });
+    expect(upload).not.toHaveBeenCalled();
+  });
+
   it('never calls the network for a refused file (R2)', async () => {
     const { getBlossom } = await import('../cloistr/blossom');
     const upload = vi.fn();
@@ -411,10 +423,15 @@ describe('addUploadedEmoji', () => {
 
     const signer = createMockSigner();
     const relay = createMockRelay([]);
-    const file = new File([new Uint8Array(10)], 'a.png', { type: 'image/png' });
+    const photo = Uint8Array.from(atob(PHOTO), (c) => c.charCodeAt(0));
+    const file = new File([photo], 'IMG at home.png', { type: 'image/png' });
 
     const result = await addUploadedEmoji(signer, relay, 'selfie', file);
-    expect(upload).toHaveBeenCalledWith(signer, file);
+    const [, sent] = upload.mock.calls[0] as unknown as [unknown, File];
+    expect(sent.type).toBe('image/png');
+    expect(sent.name).toBe('icon');
+    expect(await file.text()).toContain('SECRETPLACE');
+    expect(await sent.text()).not.toContain('SECRETPLACE');
     expect(result).toEqual({
       ok: true,
       tags: [['emoji', 'selfie', 'https://files.cloistr.xyz/' + 'a'.repeat(64)]],

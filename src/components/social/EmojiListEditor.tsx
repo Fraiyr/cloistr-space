@@ -99,8 +99,11 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
 
   const submitSet = async (e: FormEvent) => {
     e.preventDefault();
-    await addSet(setInput);
+    // Cleared first: whatever happens next, a secret key pasted here by mistake
+    // does not stay on screen.
+    const pasted = setInput;
     setSetInput('');
+    await addSet(pasted);
   };
 
   return (

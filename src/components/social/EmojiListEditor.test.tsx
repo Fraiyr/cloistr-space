@@ -8,7 +8,8 @@
 
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { Event, UnsignedEvent } from 'nostr-tools';
+import { generateSecretKey, type Event, type UnsignedEvent } from 'nostr-tools';
+import { nsecEncode } from 'nostr-tools/nip19';
 
 const PUBKEY = 'a'.repeat(64);
 
@@ -111,7 +112,8 @@ describe('uploading an own picture (R1, R2)', () => {
     fireEvent.change(screen.getByLabelText(/shortcode/i, { selector: '#emoji-upload-shortcode' }), {
       target: { value: 'selfie' },
     });
-    const good = new File([new Uint8Array(10)], 'a.png', { type: 'image/png' });
+    const onePixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
+    const good = new File([Uint8Array.from(atob(onePixel), (c) => c.charCodeAt(0))], 'a.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText(/upload a picture/i), { target: { files: [good] } });
     fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
 
@@ -131,6 +133,20 @@ describe('adding someone else\u2019s set (R4, R5)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add set' }));
 
     expect(await screen.findByText(/doesn.t look like an emoji set link/i)).toBeInTheDocument();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'nostr:', '  NOSTR:'])('takes a pasted secret key off the screen at once and warns (%j)', async (prefix) => {
+    const nsec = nsecEncode(generateSecretKey());
+    const { container } = render(<EmojiListEditor isOpen onClose={() => {}} />);
+    await screen.findByText(/no emoji of your own/i);
+    const field = screen.getByLabelText(/add someone else/i);
+    fireEvent.change(field, { target: { value: prefix + nsec } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add set' }));
+
+    expect(await screen.findByText(/that was a secret key/i)).toBeInTheDocument();
+    expect(field).toHaveValue('');
+    expect(container.innerHTML).not.toContain(nsec);
     expect(publish).not.toHaveBeenCalled();
   });
 
