@@ -48,6 +48,14 @@ export interface StandaloneMessage {
   rumorId?: string;
   /** Wrap mode, v2 only: the rumor id of the message this one answers. */
   parentId?: string;
+  /** Wrap mode, v2 only: what a reply to this message must carry. See UnwrappedMessage. */
+  rootId?: string;
+  rootPubkey?: string;
+  rootKind?: number;
+  rumorKind?: number;
+  kitId?: string;
+  /** The sender signed this message; without it `pubkey` is only a claim. */
+  verified?: boolean;
   /** A kit gate request the envelope carries, only when its id covers its text. */
   grantRequest?: GateRequest | null;
   /**
@@ -157,9 +165,9 @@ export function groupStandalone(messages: StandaloneMessage[]): StandaloneThread
  * The key is checked again here because the reader's list outlives a key: one
  * signed out, or replaced by another key's, must take its messages with it.
  *
- * The author is what the sender wrote inside the encryption, not a signature:
- * the wrap is signed by a one-time key. Anyone holding the thread key can name
- * any author, which is the same trust the Sealed box already extends.
+ * The wrap is signed by a one-time key, so the author comes from inside it: a
+ * v2 message's seal proves it (`verified`), a v1 message only claims it, and
+ * anyone holding the thread key can claim to be any author.
  */
 export function acceptWrapped(
   msg: UnwrappedMessage,
@@ -180,6 +188,12 @@ export function acceptWrapped(
     projectId: null,
     rumorId: msg.rumorId,
     parentId: msg.parentId,
+    rootId: msg.rootId,
+    rootPubkey: msg.rootPubkey,
+    rootKind: msg.rootKind,
+    rumorKind: msg.rumorKind,
+    kitId: msg.kitId,
+    verified: msg.verified,
     grantRequest,
     gateYes,
   };

@@ -457,6 +457,7 @@ describe('ThreadsView private thread', () => {
   });
 
   it("replies sealed to that thread's own key", async () => {
+    authState.signer = fakeSigner;
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
     sendMessage.mockResolvedValue(undefined);
     render(<ThreadsView />);
@@ -464,10 +465,54 @@ describe('ThreadsView private thread', () => {
 
     fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'ack' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('ack', ME, 'd'.repeat(64)));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('ack', authState.signer, 'd'.repeat(64), null));
+  });
+
+  it('answers the exact private comment whose Reply was clicked, at depth 2', async () => {
+    authState.signer = fakeSigner;
+    const id = (c: string) => c.repeat(64);
+    const base = priv({ title: 'Fleet', at: 200 });
+    const msg = (n: number, over: Partial<StandaloneMessage>) => ({
+      ...base.messages[0], id: `w-${n}`, text: `level ${n}`, createdAt: 200 + n, rumorKind: 14, verified: true, ...over,
+    });
+    privateFixtures = [{ ...base, messages: [
+      msg(0, { rumorId: id('0'), pubkey: OTHER }),
+      msg(1, { rumorId: id('1'), parentId: id('0'), rootId: id('0'), rootPubkey: OTHER, rootKind: 14 }),
+      msg(2, { rumorId: id('2'), parentId: id('1'), rootId: id('0'), rootPubkey: OTHER, rootKind: 14, pubkey: OTHER }),
+    ] }];
+    sendMessage.mockResolvedValue(undefined);
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Fleet'));
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply' })[2]);
+    expect(screen.getByText(/Replying to/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'deeper' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    await waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith('deeper', fakeSigner, 'd'.repeat(64), {
+        parentId: id('2'), parentPubkey: OTHER, parentKind: 14, rootId: id('0'), rootPubkey: OTHER, rootKind: 14,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText(/Replying to/)).toBeNull());
+  });
+
+  it('shows a proven sender without the unverified mark, and offers no Reply on an older message', () => {
+    const base = priv({ title: 'Fleet', at: 200 });
+    privateFixtures = [{ ...base, messages: [
+      { ...base.messages[0], id: 'v2', text: 'proven', rumorId: 'e'.repeat(64), verified: true },
+      { ...base.messages[0], id: 'v1', text: 'claimed', rumorId: undefined, verified: false },
+    ] }];
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Fleet'));
+
+    expect(screen.getAllByText('unverified')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Reply' })).toHaveLength(1);
+    expect(screen.getByText(/Older message/)).toBeInTheDocument();
   });
 
   it('shows the relay’s reason when a send fails, and keeps the text', async () => {
+    authState.signer = fakeSigner;
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
     sendMessage.mockRejectedValue(new Error('rate-limited: slow down'));
     render(<ThreadsView />);
