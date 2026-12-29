@@ -19,6 +19,7 @@ import { QuoteComposer } from './QuoteComposer';
 import { ShareMenu, ownRelayHints } from './ShareMenu';
 import { ZapButton } from './ZapButton';
 import type { NoteEngagementSeen } from '@/services/social/useListEngagement';
+import { OWN_REACTION_WAIT_MS, useEngagementRelays } from '@/services/social/useEngagementRelays';
 import type { AuthorProfile } from '@/services/profile/useAuthorProfiles';
 import { REACTION_KIND, REPOST_KIND, type Note } from '@/types/social';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -50,8 +51,10 @@ function OwnReactionPicker(props: Pick<ComponentProps<typeof ReactionPicker>, 'o
  * survives into the undo handler without a stale-closure hazard.
  */
 function useNoteOwnEngagement(noteId: string, seen: NoteEngagementSeen | undefined) {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, isConnected, service } = useNdk();
   const { pubkey } = useAuthStore();
+  const relays = useEngagementRelays();
+  const [settledHere, setSettledHere] = useState(false);
 
   // Null until this screen learns or does something; then it overrides `seen`,
   // which still lists an event that has just been undone.
@@ -79,13 +82,20 @@ function useNoteOwnEngagement(noteId: string, seen: NoteEngagementSeen | undefin
             ownRepostIdRef.current = event.id;
           }
         },
-      }
+        onEose: () => setSettledHere(true),
+      },
+      { closeOnEose: false, relaySet: service?.getRelaySetFor(relays) }
     );
+    const late = setTimeout(() => setSettledHere(true), OWN_REACTION_WAIT_MS);
 
-    return () => sub.stop();
-  }, [listed, subscribe, isConnected, pubkey, noteId]);
+    return () => {
+      clearTimeout(late);
+      sub.stop();
+    };
+  }, [listed, subscribe, isConnected, pubkey, noteId, relays, service]);
 
   return {
+    settled: seen ? seen.settled : settledHere,
     reacted: reactedHere ?? Boolean(seen?.ownReactionId),
     setReacted,
     reposted: repostedHere ?? Boolean(seen?.ownRepostId),
@@ -116,15 +126,19 @@ function useNoteOwnEngagement(noteId: string, seen: NoteEngagementSeen | undefin
  * In a list of posts, `seen` carries what one shared query found, and a link
  * to the replies is shown.
  */
-export function NoteActions({
-  note,
-  authorProfile,
-  seen,
-}: {
+export function NoteActions(props: NoteActionsProps) {
+  // What was tapped here belongs to the account that tapped it.
+  const { pubkey } = useAuthStore();
+  return <ActionRow key={pubkey ?? 'signed-out'} {...props} />;
+}
+
+interface NoteActionsProps {
   note: Note;
   authorProfile?: AuthorProfile;
   seen?: NoteEngagementSeen;
-}) {
+}
+
+function ActionRow({ note, authorProfile, seen }: NoteActionsProps) {
   const { react, repost, undo, canAct } = useNoteActions();
   const { relayStatuses } = useNdk();
   const quoteHints = useMemo(() => ownRelayHints(relayStatuses), [relayStatuses]);
@@ -135,6 +149,7 @@ export function NoteActions({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const {
+    settled,
     reacted,
     setReacted,
     reposted,
@@ -183,6 +198,12 @@ export function NoteActions({
         return;
       }
 
+      // A second reaction to the same post would be published for good.
+      if (!settled && !reacted) {
+        setActionError('Still checking whether you already reacted. Try again in a moment.');
+        return;
+      }
+
       setActionError(null);
       setReacted(true);
 
@@ -199,7 +220,7 @@ export function NoteActions({
         );
       }
     },
-    [canAct, react, undo, reacted, getOwnReactionId, setReacted, setOwnReactionId, note.id, note.pubkey]
+    [canAct, react, undo, settled, reacted, getOwnReactionId, setReacted, setOwnReactionId, note.id, note.pubkey]
   );
 
   const handleRepost = useCallback(async () => {
@@ -232,6 +253,11 @@ export function NoteActions({
       return;
     }
 
+    if (!settled) {
+      setActionError('Still checking whether you already reposted this. Try again in a moment.');
+      return;
+    }
+
     setActionError(null);
     setReposted(true);
 
@@ -244,7 +270,7 @@ export function NoteActions({
         err instanceof Error ? `Repost not sent. ${err.message}` : 'Repost not sent.'
       );
     }
-  }, [canAct, repost, undo, reposted, getOwnRepostId, setReposted, setOwnRepostId, note.id, note.pubkey]);
+  }, [canAct, repost, undo, settled, reposted, getOwnRepostId, setReposted, setOwnRepostId, note.id, note.pubkey]);
 
   // Plain click sends the default heart. Hold, right-click or ArrowDown
   // open the emoji picker.
@@ -331,7 +357,7 @@ export function NoteActions({
           eventPubkey={note.pubkey}
           address={authorProfile}
           canAct={canAct}
-          zapAmountSats={note.engagement.zapAmount}
+          zapAmountSats={counts.zapAmount}
           relays={quoteHints}
         />
 

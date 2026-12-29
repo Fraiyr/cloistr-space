@@ -12,16 +12,18 @@ const ME = pk(1);
 const THEM = pk(2);
 const NOTE = pk(99);
 type H = { onEvent: (e: unknown) => void; onEose?: () => void };
-const subs: { filters: Record<string, unknown>[]; h: H }[] = [];
+const subs: { filters: Record<string, unknown>[]; h: H; relaySet?: unknown }[] = [];
+const relayStatuses = new Map([['a', { url: 'wss://a', status: 'connected' }], ['b', { url: 'wss://b', status: 'connected' }]]);
+const service = { getRelaySetFor: (urls: string[]) => urls };
 const react = vi.fn();
 const undo = vi.fn();
 const subscribe = vi.fn();
 
 vi.mock('@/services/nostr', async (original) => ({
   ...(await original<object>()),
-  useNdk: () => ({ subscribe, isConnected: true, relayStatuses: new Map() }),
-  subscribeStream: (_s: unknown, filters: never, h: H) => {
-    subs.push({ filters, h });
+  useNdk: () => ({ subscribe, isConnected: true, relayStatuses, service }),
+  subscribeStream: (_s: unknown, filters: never, h: H, opts?: { relaySet?: unknown }) => {
+    subs.push({ filters, h, relaySet: opts?.relaySet });
     return { stop: vi.fn() };
   },
 }));
@@ -47,7 +49,7 @@ vi.mock('@/services/profile/useFollow', () => ({
   useFollow: () => ({ isFollowing: false, isBusy: false, blockedReason: null, error: null, toggle: vi.fn(), dismissError: vi.fn() }),
   FOLLOW_BLOCKED_MESSAGE: {},
 }));
-vi.mock('@/components/social/ZapButton', () => ({ ZapButton: () => null }));
+vi.mock('@/components/social/ZapButton', () => ({ ZapButton: ({ zapAmountSats }: { zapAmountSats: number }) => <span>zaps: {zapAmountSats}</span> }));
 
 const { UserProfileView } = await import('./UserProfileView');
 const { FOLLOWERS_LIMIT } = await import('@/services/profile/useFollowLists');
@@ -72,8 +74,10 @@ beforeEach(() => {
 });
 
 describe('a person’s profile', () => {
-  it('shows the banner and website', () => {
+  it('shows the website, and contacts the banner’s server only when asked', () => {
     const { container } = open();
+    expect(container.innerHTML).not.toContain('https://img.test/b.png');
+    fireEvent.click(screen.getByRole('button', { name: 'Show banner from img.test' }));
     expect(container.querySelector('img[src="https://img.test/b.png"]')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'robin.test/' })).toHaveAttribute('href', 'https://robin.test/');
   });
@@ -92,11 +96,34 @@ describe('a person’s profile', () => {
     expect(screen.getByRole('link', { name: 'Reply to this post (1 reply)' })).toBeInTheDocument();
   });
 
-  it('reacts to a post, and undoes a reaction made earlier elsewhere', async () => {
+  it('asks every connected relay, not only ours, and counts zaps', () => {
     open();
-    act(() => subFor((f) => '#e' in f).onEvent(ev({ id: 'earlier', kind: 7, pubkey: ME, tags: [['e', NOTE]] })));
+    const s = subs.find((x) => x.filters.some((f) => '#e' in f))!;
+    expect(s.relaySet).toEqual(['wss://a', 'wss://b']);
+    expect(s.filters[0].kinds).toContain(9735);
+    act(() => s.h.onEvent(ev({ kind: 9735, tags: [['e', NOTE], ['bolt11', 'lnbc210n1xyz']] })));
+    expect(screen.getByText('zaps: 21')).toBeInTheDocument();
+  });
+
+  it('publishes nothing until it knows whether you already reacted', async () => {
+    open();
+    fireEvent.click(screen.getByRole('button', { name: /React to this post/ }));
+    expect(react).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toMatch(/Still checking/);
+    act(() => subFor((f) => '#e' in f).onEose?.());
+    fireEvent.click(screen.getByRole('button', { name: /React to this post/ }));
+    await waitFor(() => expect(react).toHaveBeenCalledTimes(1));
+  });
+
+  it('finds a reaction made earlier and undoes it, rather than adding a second', async () => {
+    open();
+    act(() => {
+      subFor((f) => '#e' in f).onEvent(ev({ id: 'earlier', kind: 7, pubkey: ME, tags: [['e', NOTE]] }));
+      subFor((f) => '#e' in f).onEose?.();
+    });
     fireEvent.click(screen.getByRole('button', { name: /React to this post/ }));
     await waitFor(() => expect(undo).toHaveBeenCalledWith('earlier'));
+    expect(react).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /React to this post/ }));
     await waitFor(() => expect(react).toHaveBeenCalledWith(NOTE, THEM, undefined, undefined));
   });

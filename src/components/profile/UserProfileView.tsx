@@ -7,7 +7,7 @@
  * only accepted where the route tells us what it means.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useParams, useNavigate, Navigate } from 'react-router-dom';
 import {
@@ -25,7 +25,7 @@ import { useAuthorNotes } from '@/services/profile/useAuthorNotes';
 import { useFollow, FOLLOW_BLOCKED_MESSAGE } from '@/services/profile/useFollow';
 import { NoteContent } from '@/components/social/NoteContent';
 import { NoteActions } from '@/components/social/NoteActions';
-import { useListEngagement, NOTHING_SEEN } from '@/services/social/useListEngagement';
+import { useListEngagement } from '@/services/social/useListEngagement';
 import { FollowCounts } from './FollowCounts';
 
 /**
@@ -128,18 +128,7 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
 
   return (
     <div className="mx-auto max-w-2xl space-y-6 p-4">
-      {safeImageUrl(profile?.banner) && (
-        <img
-          key={profile!.banner}
-          src={safeImageUrl(profile?.banner)!}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="h-32 w-full rounded-lg object-cover sm:h-44"
-          onError={(e) => {
-            e.currentTarget.style.display = 'none';
-          }}
-        />
-      )}
+      {safeImageUrl(profile?.banner) && <Banner key={profile!.banner} src={safeImageUrl(profile?.banner)!} />}
       <header className="flex flex-wrap items-start gap-4">
         {safeImageUrl(profile?.picture) ? (
           <img
@@ -249,7 +238,7 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
                   </p>
                 </div>
                 <div className="relative z-10">
-                  <NoteActions note={note} authorProfile={profile} seen={engagement.get(note.id) ?? NOTHING_SEEN} />
+                  <NoteActions note={note} authorProfile={profile} seen={engagement(note.id)} />
                 </div>
               </article>
             </li>
@@ -264,6 +253,31 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
         Back
       </button>
     </div>
+  );
+}
+
+/** Loaded only when asked for: the server it is on would otherwise learn who opened this profile. */
+function Banner({ src }: { src: string }) {
+  const [state, setState] = useState<'offered' | 'shown' | 'failed'>('offered');
+  if (state === 'shown') {
+    return (
+      <img
+        src={src}
+        alt=""
+        referrerPolicy="no-referrer"
+        className="h-32 w-full rounded-lg object-cover sm:h-44"
+        onError={() => setState('failed')}
+      />
+    );
+  }
+  return (
+    <button
+      onClick={() => setState('shown')}
+      disabled={state === 'failed'}
+      className="min-h-[44px] w-full rounded-lg bg-cloistr-primary/10 px-3 text-xs text-cloistr-light/60 enabled:hover:text-cloistr-light"
+    >
+      {state === 'failed' ? 'Banner could not be loaded' : `Show banner from ${new URL(src).hostname}`}
+    </button>
   );
 }
 
