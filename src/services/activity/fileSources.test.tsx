@@ -114,6 +114,13 @@ describe('files Space announced', () => {
     expect((await shown()).current.items.map((f) => f.name)).toEqual(['just-now.png', 'kept.png']);
   });
 
+  it('count as Stash files when Stash keeps the same content, so they are not deleted from here', async () => {
+    announced = [announce(stash.plain.sha256, 'report.pdf', 100), announce(sha('a1'), 'cat.png', 50)];
+    inStash = [stash.plain];
+    inStore = [stash.plain.sha256, sha('a1')];
+    expect((await shown()).current.items.map((f) => [f.name, f.inStash ?? false])).toEqual([['report.pdf', true], ['cat.png', false]]);
+  });
+
   it('never show their hash as a name', async () => {
     announced = [announce(sha('a1'), null, 100)];
     inStore = [sha('a1')];
