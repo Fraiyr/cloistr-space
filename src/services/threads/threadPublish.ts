@@ -7,13 +7,21 @@
  * `open` to supply its own connections.
  *
  * Gift wraps are signed with one-time keys inside giftWrap.ts, never the
- * user's signer. The signer is needed only by publishKeyHandoffViaSigner, for
- * the hand-off's mailbox tag, and by the gate yes: the event INSIDE its wrap
+ * user's signer. The signer is needed by publishKeyHandoffViaSigner, for the
+ * hand-off's mailbox tag, by publishSealedMessage, whose inner seal proves the
+ * author, and by the gate yes: the event INSIDE its wrap
  * must be signed by the user's own key, because that signature is the approval.
  */
 
 import type { SignerInterface } from '@cloistr/auth';
-import { wrapThreadMessageWithKey, wrapKeyHandoffWithKey, wrapKeyHandoffInBucket } from './giftWrap';
+import {
+  wrapThreadMessageWithKey,
+  wrapSealedMessageWithKey,
+  wrapKeyHandoffWithKey,
+  wrapKeyHandoffInBucket,
+  type SealedReplyTarget,
+  type SealingSigner,
+} from './giftWrap';
 import { signGateYes, wrapGateYes, type GateYesSigner } from './gateRequest';
 import { publishWrap, type WrapPublishOptions } from './wrapRelay';
 import { getWindowId } from './bucketCrypto';
@@ -30,6 +38,21 @@ export async function publishMessage(
   opts: ThreadPublishOptions = {},
 ): Promise<void> {
   const { event, oneTimeSk } = wrapThreadMessageWithKey(plaintext, authorPubkey, threadSecretHex, opts.nowSec);
+  await publishWrap(event, oneTimeSk, opts);
+}
+
+/**
+ * Send a message sealed by the author's own signer (v2), which members can
+ * verify. `target` makes it a reply; null starts a new top-level message.
+ */
+export async function publishSealedMessage(
+  plaintext: string,
+  signer: SealingSigner,
+  threadSecretHex: string,
+  target: SealedReplyTarget | null = null,
+  opts: ThreadPublishOptions = {},
+): Promise<void> {
+  const { event, oneTimeSk } = await wrapSealedMessageWithKey(plaintext, signer, threadSecretHex, target, opts.nowSec);
   await publishWrap(event, oneTimeSk, opts);
 }
 
