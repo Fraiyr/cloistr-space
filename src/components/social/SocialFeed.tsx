@@ -22,7 +22,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { QuoteComposer } from './QuoteComposer';
 import { OwnNoteMenu } from './OwnNoteMenu';
 import { RelayAuthOffNotice } from './RelayAuthOffNotice';
-import { NoteContent } from './NoteContent';
+import { NoteContent, OVER_CARD_LINK } from './NoteContent';
 import { useAuthorProfiles } from '@/services/profile';
 import { ACTION_BLOCKED_MESSAGE } from '@/services/social/useNoteActions';
 import { firstLinkUrl, displayUrl } from '@/services/social/noteContent';
@@ -664,7 +664,7 @@ export function NoteCard({
           aria-label="Open this post"
           className="absolute inset-0 z-0"
         />
-        <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto">
+        <div className={OVER_CARD_LINK}>
           <NoteContent content={note.content} media={note.media} />
         </div>
       </div>
