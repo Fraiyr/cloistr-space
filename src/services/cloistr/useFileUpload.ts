@@ -8,6 +8,7 @@ import { useState, useCallback } from 'react';
 import { useNdk, useHeadlessAdapters } from '@/services/nostr';
 import { getBlossom, type BlobDescriptor, type UploadProgressCallback } from './blossom';
 import { publishFileMetadata } from './upload';
+import { checkPhoto } from './photoLocation';
 
 export interface UploadState {
   isUploading: boolean;
@@ -28,6 +29,8 @@ export interface UploadOptions {
   filename?: string;
   /** Whether to publish kind:1063 event */
   publishMetadata?: boolean;
+  /** Upload a photo as it is even when it says where it was taken. Only on the person's own choice. */
+  keepOriginal?: boolean;
 }
 
 /**
@@ -44,8 +47,8 @@ export function useFileUpload(): UseFileUploadReturn {
   });
 
   const upload = useCallback(
-    async (file: File, options?: UploadOptions): Promise<BlobDescriptor | null> => {
-      const { groupId, filename, publishMetadata = true } = options ?? {};
+    async (chosen: File, options?: UploadOptions): Promise<BlobDescriptor | null> => {
+      const { groupId, filename, publishMetadata = true, keepOriginal = false } = options ?? {};
 
       setState({
         isUploading: true,
@@ -63,6 +66,9 @@ export function useFileUpload(): UseFileUploadReturn {
         };
 
         if (!signer) throw new Error('Sign in to upload files.');
+        // Here, not only in the forms, so that no way of uploading forgets it.
+        const check = keepOriginal ? null : await checkPhoto(chosen);
+        const file = check?.kind === 'location' ? check.clean : chosen;
         const descriptor = await blossom.upload(signer, file, { onProgress });
 
         // Publish kind:1063 metadata. Failure here does not fail the upload:

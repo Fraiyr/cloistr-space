@@ -6,6 +6,8 @@
 import { useState, useRef, useCallback, useEffect, type DragEvent, type ChangeEvent } from 'react';
 import { useFileUpload } from '@/services/cloistr';
 import { useToast } from '@/components/common/Toast';
+import { PhotoLocationNotice } from '@/components/common/PhotoLocationNotice';
+import { usePhotoCheck } from '@/services/cloistr/usePhotoCheck';
 
 interface FileUploadModalProps {
   isOpen: boolean;
@@ -25,6 +27,10 @@ export function FileUploadModal({
   const toast = useToast();
   const [isDragging, setIsDragging] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const check = usePhotoCheck(selectedFile);
+  const [keepOriginalOf, setKeepOriginalOf] = useState<File | null>(null);
+  // The choice is for one file: the next one starts from the safe default.
+  const keepOriginal = selectedFile !== null && keepOriginalOf === selectedFile;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
@@ -113,17 +119,19 @@ export function FileUploadModal({
       const descriptor = await upload(selectedFile, {
         groupId,
         publishMetadata: true,
+        keepOriginal,
       });
 
       if (descriptor) {
-        toast.success('File uploaded', `"${selectedFile.name}" uploaded successfully`);
+        const removed = check?.kind === 'location' && !keepOriginal;
+        toast.success('File uploaded', `"${selectedFile.name}" uploaded${removed ? ' without its location' : ' successfully'}`);
         onUploadComplete?.(descriptor.url, selectedFile.name);
         handleClose();
       }
     } catch (err) {
       toast.error('Upload failed', err instanceof Error ? err.message : 'Failed to upload file');
     }
-  }, [selectedFile, upload, groupId, onUploadComplete, handleClose, toast]);
+  }, [selectedFile, check, keepOriginal, upload, groupId, onUploadComplete, handleClose, toast]);
 
   const triggerFileSelect = useCallback(() => {
     fileInputRef.current?.click();
@@ -243,6 +251,13 @@ export function FileUploadModal({
           )}
         </div>
 
+        <PhotoLocationNotice
+          check={check}
+          keepOriginal={keepOriginal}
+          onKeepOriginal={(keep) => setKeepOriginalOf(keep ? selectedFile : null)}
+          disabled={isUploading}
+        />
+
         {/* Progress bar */}
         {isUploading && (
           <div className="mb-4">
@@ -277,10 +292,10 @@ export function FileUploadModal({
           </button>
           <button
             onClick={handleUpload}
-            disabled={!selectedFile || isUploading}
+            disabled={!check || isUploading}
             className="rounded-md bg-cloistr-primary px-4 py-2 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90 disabled:opacity-50"
           >
-            {isUploading ? 'Uploading...' : 'Upload'}
+            {isUploading ? 'Uploading...' : check?.kind === 'unknown' ? 'Upload anyway' : 'Upload'}
           </button>
         </div>
       </div>
