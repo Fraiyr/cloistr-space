@@ -9,6 +9,7 @@ import { connectedRelayUrls, needsExplicitRelays, widenRelays } from './globalRe
 import { useAuthStore } from '@/stores/authStore';
 import { useContactsStore } from '@/stores/contactsStore';
 import { saveSnapshot, loadSnapshot, shouldPersist, upsertNote } from './feedSnapshot';
+import { useFeedModePref } from './useFeedModePref';
 import { saveNotes, loadNotes } from '@/services/cache';
 import { tryParseEmbeddedNote } from './noteProjection';
 import { describedMedia } from './noteContent';
@@ -177,7 +178,12 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
   const { pubkey } = useAuthStore();
   const { contacts } = useContactsStore();
 
-  const [mode, setMode] = useState<FeedMode>(options.mode ?? 'following');
+  // The person's remembered tab, synced across devices via feedPrefs.ts --
+  // unless this caller pins a fixed mode (HashtagView always wants 'global'
+  // and never offers a switcher), in which case that pin wins outright.
+  const { mode: prefMode, choose: setPrefMode } = useFeedModePref();
+  const mode = options.mode ?? prefMode;
+  const setMode = setPrefMode;
   const [notes, setNotes] = useState<Note[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
