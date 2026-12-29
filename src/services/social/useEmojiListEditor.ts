@@ -15,11 +15,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useHeadlessAdapters } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
-import { parseDirectEmoji, type EmojiEntry } from './emojiSets';
+import { parseDirectEmoji, parseEmojiSetInput, type EmojiEntry } from './emojiSets';
 import {
   readEmojiList,
   addUnicodeEmoji,
   addCustomEmoji,
+  addUploadedEmoji,
+  addEmojiSet,
   removeEmojiEntry,
   moveEmojiEntry,
   REFUSAL_MESSAGE,
@@ -37,6 +39,8 @@ interface UseEmojiListEditorReturn {
   reload: () => void;
   addUnicode: (native: string, shortcode: string) => Promise<void>;
   addCustom: (shortcode: string, url: string) => Promise<void>;
+  addUploaded: (shortcode: string, file: File) => Promise<void>;
+  addSet: (raw: string) => Promise<void>;
   remove: (shortcode: string) => Promise<void>;
   moveUp: (shortcode: string) => Promise<void>;
   moveDown: (shortcode: string) => Promise<void>;
@@ -122,6 +126,27 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
     [signer, relay, run],
   );
 
+  const addUploaded = useCallback(
+    async (shortcode: string, file: File) => {
+      if (!signer || !relay) { setError('Not connected.'); return; }
+      await run(() => addUploadedEmoji(signer, relay, shortcode, file));
+    },
+    [signer, relay, run],
+  );
+
+  const addSet = useCallback(
+    async (raw: string) => {
+      if (!signer || !relay) { setError('Not connected.'); return; }
+      const parsed = parseEmojiSetInput(raw);
+      if (!parsed.ok) {
+        setError(REFUSAL_MESSAGE[parsed.reason]);
+        return;
+      }
+      await run(() => addEmojiSet(signer, relay, parsed.coord));
+    },
+    [signer, relay, run],
+  );
+
   const remove = useCallback(
     async (shortcode: string) => {
       if (!signer || !relay) { setError('Not connected.'); return; }
@@ -156,6 +181,8 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
     reload: load,
     addUnicode,
     addCustom,
+    addUploaded,
+    addSet,
     remove,
     moveUp,
     moveDown,

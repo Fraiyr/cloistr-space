@@ -4,6 +4,8 @@
  * "Customize" entry point must actually be reachable when offered.
  */
 
+vi.mock('@/config/environment', () => ({ config: { blossomApiUrl: 'https://files.cloistr.xyz' } }));
+
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { ReactionPicker } from './ReactionPicker';
@@ -12,6 +14,7 @@ import type { MirrorMap } from '@/services/cloistr/useMirrorSign';
 
 const THIRD_PARTY_URL = 'https://evil-stranger.test/x.png';
 const OUR_MIRROR_URL = 'https://files.cloistr.xyz/media/mirror?u=abc&s=def';
+const OWN_HOST_URL = 'https://files.cloistr.xyz/abc123';
 
 const customEntry: EmojiEntry = { shortcode: 'party', url: THIRD_PARTY_URL };
 const nativeEntry: EmojiEntry = { shortcode: 'fire', native: '🔥' };
@@ -76,6 +79,23 @@ describe('ReactionPicker never fetches a third-party image', () => {
     expect(img).not.toBeNull();
     expect(img?.src).toContain('files.cloistr.xyz');
     expect(img?.src).not.toContain('evil-stranger.test');
+  });
+
+  it('renders an own-host entry as a picture directly, with no mirror entry at all', () => {
+    const ownEntry: EmojiEntry = { shortcode: 'mine', url: OWN_HOST_URL };
+    const { container } = render(
+      <ReactionPicker
+        emoji={[ownEntry]}
+        isLoading={false}
+        mirrorMap={new Map()}
+        isMirroring={false}
+        onPick={noop}
+        onClose={noop}
+      />,
+    );
+    const img = container.querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img?.src).toBe(OWN_HOST_URL);
   });
 
   it('renders a unicode entry as its glyph, not as an image', () => {

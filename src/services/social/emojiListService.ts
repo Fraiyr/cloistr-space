@@ -40,7 +40,19 @@
  */
 
 import { signAndPublish, type RelayClient, type SignerInterface } from '../headless';
-import { EMOJI_LIST_KIND, EMOJI_NATIVE_TAG, isManagedEmojiTag } from './emojiSets';
+import { getBlossom } from '../cloistr/blossom';
+import {
+  EMOJI_LIST_KIND,
+  EMOJI_NATIVE_TAG,
+  isManagedEmojiTag,
+  type SetCoordinate,
+} from './emojiSets';
+
+/** Icon uploads use a much smaller ceiling than the server's general upload cap. */
+export const MAX_ICON_BYTES = 512 * 1024;
+export const ICON_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+export type UploadRefusal = 'too-large' | 'wrong-type';
 
 /** Only letters, numbers and underscores -- matches the `:shortcode:` convention. */
 const SHORTCODE_RE = /^[a-zA-Z0-9_]+$/;
@@ -64,7 +76,11 @@ export type EditRefusal =
   | 'invalid-native'
   | 'duplicate-shortcode'
   | 'not-found'
-  | 'no-change';
+  | 'no-change'
+  | 'duplicate-set'
+  | 'invalid-set'
+  | 'wrong-kind'
+  | UploadRefusal;
 
 export type EditResult = { ok: true; tags: string[][] } | { ok: false; reason: EditRefusal };
 
@@ -76,7 +92,20 @@ export const REFUSAL_MESSAGE: Record<EditRefusal, string> = {
   'duplicate-shortcode': 'That shortcode is already in your list.',
   'not-found': 'That entry is not in your list.',
   'no-change': 'Nothing to change.',
+  'duplicate-set': 'That set is already in your list.',
+  'invalid-set':
+    'That doesn\u2019t look like an emoji set link. Paste the naddr, or the 30030:pubkey:identifier address, for the set you want to add.',
+  'wrong-kind': 'That link isn\u2019t an emoji set (kind 30030).',
+  'too-large': 'That image is larger than 512 KB. Pick a smaller one.',
+  'wrong-type': 'That file isn\u2019t an image Space can use. Try PNG, JPEG, GIF, or WEBP.',
 };
+
+/** Client-side checks before any network call. Pure; exported for tests. */
+export function checkIconFile(file: File): { ok: true } | { ok: false; reason: UploadRefusal } {
+  if (!ICON_MIME_TYPES.includes(file.type)) return { ok: false, reason: 'wrong-type' };
+  if (file.size > MAX_ICON_BYTES) return { ok: false, reason: 'too-large' };
+  return { ok: true };
+}
 
 /** Read the newest message and bucket its tags. Exported for tests only. */
 export function splitManagedTags(tags: string[][]): { entries: string[][]; other: string[][] } {
@@ -163,6 +192,18 @@ export function listAfterAddCustom(read: ListRead, shortcode: string, url: strin
   return { ok: true, tags: rebuild([...entries, ['emoji', code, href]], other) };
 }
 
+/** The list after adding a reference to someone else's kind:30030 set. Pure; exported for tests. */
+export function listAfterAddSet(read: ListRead, coord: SetCoordinate): EditResult {
+  const { entries, other } = splitManagedTags(read.tags);
+  const value = `${coord.kind}:${coord.pubkey}:${coord.identifier}`;
+  const already = other.some((t) => t[0] === 'a' && t[1] === value);
+  if (already) return { ok: false, reason: 'duplicate-set' };
+
+  // `a` pointers are OTHER (this module never reorders or judges them), so
+  // the new pointer is appended to `other`, not `entries`.
+  return { ok: true, tags: rebuild(entries, [...other, ['a', value]]) };
+}
+
 /** The list after removing an entry by shortcode. Pure; exported for tests. */
 export function listAfterRemove(read: ListRead, shortcode: string): EditResult {
   const { entries, other } = splitManagedTags(read.tags);
@@ -238,6 +279,35 @@ export async function addCustomEmoji(
 ): Promise<EditResult> {
   const pubkey = await signer.getPublicKey();
   return editList(signer, relay, pubkey, (read) => listAfterAddCustom(read, shortcode, url));
+}
+
+export async function addEmojiSet(
+  signer: SignerInterface,
+  relay: RelayClient,
+  coord: SetCoordinate,
+): Promise<EditResult> {
+  const pubkey = await signer.getPublicKey();
+  return editList(signer, relay, pubkey, (read) => listAfterAddSet(read, coord));
+}
+
+/**
+ * Upload `file` to our own Blossom and add it as a custom entry.
+ *
+ * checkIconFile runs first, so an obviously-bad file is refused before any
+ * network call (R2). The upload itself throws on server refusal -- the same
+ * shape as every other add* function's read-failure/zero-relay throw -- so
+ * the caller's existing catch handles it without a new code path.
+ */
+export async function addUploadedEmoji(
+  signer: SignerInterface,
+  relay: RelayClient,
+  shortcode: string,
+  file: File,
+): Promise<EditResult> {
+  const checked = checkIconFile(file);
+  if (!checked.ok) return checked;
+  const descriptor = await getBlossom().upload(signer, file);
+  return addCustomEmoji(signer, relay, shortcode, descriptor.url);
 }
 
 export async function removeEmojiEntry(

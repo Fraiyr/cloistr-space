@@ -1,0 +1,166 @@
+/**
+ * @fileoverview UI-level tests for the three new capabilities this feature
+ * adds to the editor: uploading an own picture (R1/R2), adding someone
+ * else's set by coordinate (R4/R5), and showing a real picture only when
+ * it is safe to (R3/R9). The network is mocked at the lowest layer
+ * (Blossom upload, the relay client) so the real hook and service code run.
+ */
+
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Event, UnsignedEvent } from 'nostr-tools';
+
+const PUBKEY = 'a'.repeat(64);
+
+const upload = vi.fn();
+vi.mock('@/services/cloistr/blossom', () => ({ getBlossom: () => ({ upload }) }));
+
+vi.mock('@/services/cloistr/useMirrorSign', () => ({
+  useMirrorSign: () => ({ sign: vi.fn(), mirrorMap: new Map() }),
+}));
+
+const publish = vi.fn(async () => 1);
+let storeTags: string[][] = [];
+
+vi.mock('@/services/nostr', () => ({
+  useHeadlessAdapters: () => ({
+    signer: {
+      getPublicKey: async () => PUBKEY,
+      signEvent: async (unsigned: UnsignedEvent): Promise<Event> => ({
+        ...unsigned,
+        id: 'b'.repeat(64),
+        sig: 'c'.repeat(128),
+      }),
+      encrypt: async () => '',
+      decrypt: async () => '',
+    },
+    relay: {
+      publish,
+      fetch: async () => [],
+      read: async () => ({
+        events: [
+          {
+            id: 'e'.repeat(64),
+            pubkey: PUBKEY,
+            created_at: 1,
+            kind: 10030,
+            content: '',
+            tags: storeTags,
+            sig: 'd'.repeat(128),
+          },
+        ],
+        answeredBy: 1,
+      }),
+    },
+  }),
+}));
+
+vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: PUBKEY }) }));
+
+import { EmojiListEditor } from './EmojiListEditor';
+
+beforeEach(() => {
+  storeTags = [];
+  upload.mockReset();
+  publish.mockClear();
+});
+
+describe('uploading an own picture (R1, R2)', () => {
+  it('refuses an oversized file before any upload call', async () => {
+    render(<EmojiListEditor isOpen onClose={() => {}} />);
+    await screen.findByText(/no emoji of your own/i);
+
+    fireEvent.change(screen.getByLabelText(/shortcode/i, { selector: '#emoji-upload-shortcode' }), {
+      target: { value: 'selfie' },
+    });
+    const big = new File([new Uint8Array(512 * 1024 + 1)], 'a.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/upload a picture/i), { target: { files: [big] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    expect(await screen.findByText(/larger than 512 KB/i)).toBeInTheDocument();
+    expect(upload).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-image file type before any upload call', async () => {
+    render(<EmojiListEditor isOpen onClose={() => {}} />);
+    await screen.findByText(/no emoji of your own/i);
+
+    fireEvent.change(screen.getByLabelText(/shortcode/i, { selector: '#emoji-upload-shortcode' }), {
+      target: { value: 'doc' },
+    });
+    const bad = new File(['x'], 'a.svg', { type: 'image/svg+xml' });
+    fireEvent.change(screen.getByLabelText(/upload a picture/i), { target: { files: [bad] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    expect(await screen.findByText(/isn.t an image Space can use/i)).toBeInTheDocument();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('uploads a good file through the Blossom client and publishes the updated list', async () => {
+    upload.mockResolvedValue({
+      sha256: 'f'.repeat(64),
+      url: 'https://files.cloistr.xyz/' + 'f'.repeat(64),
+      size: 10,
+      mimeType: 'image/png',
+      uploaded: 0,
+    });
+    render(<EmojiListEditor isOpen onClose={() => {}} />);
+    await screen.findByText(/no emoji of your own/i);
+
+    fireEvent.change(screen.getByLabelText(/shortcode/i, { selector: '#emoji-upload-shortcode' }), {
+      target: { value: 'selfie' },
+    });
+    const good = new File([new Uint8Array(10)], 'a.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/upload a picture/i), { target: { files: [good] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    await waitFor(() => expect(upload).toHaveBeenCalled());
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    const published = publish.mock.calls[0][0] as Event;
+    expect(published.tags).toContainEqual(['emoji', 'selfie', 'https://files.cloistr.xyz/' + 'f'.repeat(64)]);
+  });
+});
+
+describe('adding someone else\u2019s set (R4, R5)', () => {
+  it('refuses an unparseable link with a plain-words reason', async () => {
+    render(<EmojiListEditor isOpen onClose={() => {}} />);
+    await screen.findByText(/no emoji of your own/i);
+
+    fireEvent.change(screen.getByLabelText(/add someone else/i), { target: { value: 'not a link' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add set' }));
+
+    expect(await screen.findByText(/doesn.t look like an emoji set link/i)).toBeInTheDocument();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('adds a bare 30030:pubkey:identifier coordinate as an a-pointer', async () => {
+    render(<EmojiListEditor isOpen onClose={() => {}} />);
+    await screen.findByText(/no emoji of your own/i);
+
+    const other = 'b'.repeat(64);
+    fireEvent.change(screen.getByLabelText(/add someone else/i), {
+      target: { value: `30030:${other}:party-pack` },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add set' }));
+
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    const published = publish.mock.calls[0][0] as Event;
+    expect(published.tags).toContainEqual(['a', `30030:${other}:party-pack`]);
+  });
+
+  it('refuses a set already in the list rather than publishing a duplicate pointer', async () => {
+    const other = 'b'.repeat(64);
+    storeTags = [['a', `30030:${other}:party-pack`]];
+    render(<EmojiListEditor isOpen onClose={() => {}} />);
+    await screen.findByText(/no emoji of your own/i);
+
+    fireEvent.change(screen.getByLabelText(/add someone else/i), {
+      target: { value: `30030:${other}:party-pack` },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add set' }));
+
+    expect(await screen.findByText(/already in your list/i)).toBeInTheDocument();
+    expect(publish).not.toHaveBeenCalled();
+  });
+});

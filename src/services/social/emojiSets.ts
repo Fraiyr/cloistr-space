@@ -60,6 +60,9 @@
  * don't show whatever private extension THEY might be writing today.
  */
 
+import { decodeIdentifier } from '../nostr/identifiers';
+import type { MirrorMap } from '../cloistr/useMirrorSign';
+
 export const EMOJI_LIST_KIND = 10030;
 export const EMOJI_SET_KIND = 30030;
 
@@ -182,6 +185,24 @@ export function parseDirectEmoji(tags: string[][]): EmojiEntry[] {
 }
 
 /**
+ * Parse a `kind:pubkey:identifier` coordinate string.
+ *
+ * Returns `'wrong-kind'` (not `null`) when the string is coordinate-shaped
+ * with a well-formed pubkey but a kind other than 30030, so a caller that
+ * wants to tell "not a coordinate at all" apart from "a coordinate for the
+ * wrong kind" can -- the two deserve different plain-words refusals.
+ */
+function parseBareCoordinate(raw: string): SetCoordinate | 'wrong-kind' | null {
+  const parts = raw.split(':');
+  if (parts.length < 2) return null;
+  const [kindStr, pubkey, identifier] = parts;
+  const kind = Number(kindStr);
+  if (!pubkey || pubkey.length !== 64 || !/^[0-9a-f]+$/i.test(pubkey) || Number.isNaN(kind)) return null;
+  if (kind !== EMOJI_SET_KIND) return 'wrong-kind';
+  return { kind, pubkey, identifier: identifier ?? '' };
+}
+
+/**
  * Read `a` tags that point at kind:30030 sets.
  *
  * Other `a` tags are ignored rather than assumed: a kind:10030 may reference
@@ -192,16 +213,63 @@ export function parseSetCoordinates(tags: string[][]): SetCoordinate[] {
 
   for (const tag of tags) {
     if (tag[0] !== 'a' || typeof tag[1] !== 'string') continue;
-
-    const [kindStr, pubkey, identifier] = tag[1].split(':');
-    const kind = Number(kindStr);
-    if (kind !== EMOJI_SET_KIND) continue;
-    if (!pubkey || pubkey.length !== 64) continue;
-
-    out.push({ kind, pubkey, identifier: identifier ?? '' });
+    const coord = parseBareCoordinate(tag[1]);
+    if (coord && coord !== 'wrong-kind') out.push(coord);
   }
 
   return out;
+}
+
+/** Why a pasted set reference was refused. */
+export type SetInputRefusal = 'invalid-set' | 'wrong-kind';
+
+export type SetInputResult = { ok: true; coord: SetCoordinate } | { ok: false; reason: SetInputRefusal };
+
+/**
+ * Parse a user-pasted emoji-set reference: an naddr, a `nostr:` URI wrapping
+ * one, or a bare `30030:<pubkey>:<identifier>` coordinate.
+ *
+ * Throws SecretKeyPastedError (from decodeIdentifier) if the input is an
+ * nsec -- that case must never be swallowed into an ordinary refusal.
+ */
+export function parseEmojiSetInput(raw: string): SetInputResult {
+  const trimmed = raw.trim();
+  const bare = parseBareCoordinate(trimmed);
+  if (bare === 'wrong-kind') return { ok: false, reason: 'wrong-kind' };
+  if (bare) return { ok: true, coord: bare };
+
+  const decoded = decodeIdentifier(trimmed);
+  if (!decoded || decoded.type !== 'address') return { ok: false, reason: 'invalid-set' };
+  if (decoded.kind !== EMOJI_SET_KIND) return { ok: false, reason: 'wrong-kind' };
+  return { ok: true, coord: { kind: decoded.kind, pubkey: decoded.pubkey, identifier: decoded.identifier } };
+}
+
+/** True when `url` is already on our own Blossom -- safe to render with no mirror round trip. */
+export function isOwnHost(url: string, blossomApiUrl: string): boolean {
+  try {
+    return new URL(url).host === new URL(blossomApiUrl).host;
+  } catch {
+    return false; // an unparsable "url" is never ours
+  }
+}
+
+/** How an icon entry may be shown: as our own picture, a mirrored one, or text. */
+export type IconResolution =
+  | { kind: 'own'; url: string }
+  | { kind: 'mirrored'; url: string }
+  | { kind: 'text' };
+
+/**
+ * The one place "is this safe to show as a picture" is decided. Used by
+ * CustomEmoji, ReactionPicker and EmojiListEditor so none of them re-derives
+ * the rule independently.
+ */
+export function resolveIcon(entry: EmojiEntry, mirrorMap: MirrorMap, blossomApiUrl: string): IconResolution {
+  if (!entry.url) return { kind: 'text' };
+  if (isOwnHost(entry.url, blossomApiUrl)) return { kind: 'own', url: entry.url };
+  const mirrored = mirrorMap.get(entry.url);
+  if (mirrored?.state === 'ok') return { kind: 'mirrored', url: mirrored.url };
+  return { kind: 'text' };
 }
 
 /**

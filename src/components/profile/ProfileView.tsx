@@ -12,6 +12,7 @@ import { useProfile } from '@/services/profile';
 import type { ProfileFields, RelayListEntry } from '@/services/profile';
 import { useRelayAuthEnabled, saveRelayAuthEnabled } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
+import { EmojiListEditor } from '@/components/social/EmojiListEditor';
 
 const FIELD_LABELS: { key: keyof ProfileFields; label: string; hint?: string; multiline?: boolean }[] =
   [
@@ -52,6 +53,7 @@ export function ProfileView() {
   // Set only when the setting will not survive a reload. Kept apart from
   // savedNotice, which is styled as success and hidden while a profile error shows.
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [emojiEditorOpen, setEmojiEditorOpen] = useState(false);
 
   // Seed the editable drafts from whatever was last loaded or saved, without
   // clobbering in-progress edits on every render.
@@ -296,6 +298,23 @@ export function ProfileView() {
         >
           {isSaving ? 'Saving…' : 'Save relay list'}
         </button>
+      </section>
+
+      {/* Reaction icons */}
+      <section className="rounded-lg border border-cloistr-light/10 bg-cloistr-dark p-4">
+        <h2 className="mb-1 text-sm font-medium text-cloistr-light">Reaction icons</h2>
+        <p className="mb-3 text-sm text-cloistr-light/60">
+          Upload your own picture, or add icons other people have shared, for use when reacting to
+          posts.
+        </p>
+        <button
+          type="button"
+          onClick={() => setEmojiEditorOpen(true)}
+          className="min-h-[44px] rounded bg-cloistr-light/10 px-3 py-2 text-sm text-cloistr-light hover:bg-cloistr-light/20"
+        >
+          Manage your reaction icons
+        </button>
+        <EmojiListEditor isOpen={emojiEditorOpen} onClose={() => setEmojiEditorOpen(false)} />
       </section>
 
       {/* Privacy */}

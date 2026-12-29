@@ -10,6 +10,8 @@
 
 import { useEffect } from 'react';
 import { useMirrorSign } from '@/services/cloistr/useMirrorSign';
+import { resolveIcon } from '@/services/social/emojiSets';
+import { config } from '@/config/environment';
 
 interface CustomEmojiProps {
   shortcode: string;
@@ -20,16 +22,18 @@ interface CustomEmojiProps {
 
 export function CustomEmoji({ shortcode, url, className = 'h-5 w-5' }: CustomEmojiProps) {
   const { sign, mirrorMap } = useMirrorSign();
-  const result = mirrorMap.get(url);
+  const resolution = resolveIcon({ shortcode, url }, mirrorMap, config.blossomApiUrl);
 
   useEffect(() => {
-    void sign([url]);
-  }, [sign, url]);
+    // An icon on our own host never needs a mirror round trip -- signing it
+    // would be a same-origin request to a server the operator already trusts.
+    if (resolution.kind !== 'own') void sign([url]);
+  }, [sign, url, resolution.kind]);
 
-  if (result?.state === 'ok') {
+  if (resolution.kind === 'own' || resolution.kind === 'mirrored') {
     return (
       <img
-        src={result.url}
+        src={resolution.url}
         alt={`:${shortcode}:`}
         title={`:${shortcode}:`}
         className={`inline-block rounded object-contain align-middle ${className}`}

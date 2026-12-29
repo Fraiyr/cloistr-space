@@ -58,4 +58,17 @@ describe('CustomEmoji', () => {
     expect(container.querySelector('img')).toBeNull();
     expect(container.innerHTML).not.toContain('stranger.test');
   });
+
+  it('renders an own-host url directly, with no mirror round trip at all', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const OWN_URL = 'https://files.test/abc123';
+
+    render(<CustomEmoji shortcode="blob" url={OWN_URL} />);
+
+    const el = await screen.findByRole('img', { name: ':blob:' });
+    expect(el.getAttribute('src')).toBe(OWN_URL);
+    // Never contacted the mirror's capability check or sign endpoint.
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
