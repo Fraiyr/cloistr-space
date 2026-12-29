@@ -19,7 +19,7 @@ vi.mock('@/services/cloistr/useMirrorSign', () => ({
   useMirrorSign: () => ({ sign: vi.fn(), mirrorMap: new Map() }),
 }));
 
-const publish = vi.fn(async () => 1);
+const publish = vi.fn(async (_event: Event) => 1);
 let storeTags: string[][] = [];
 
 vi.mock('@/services/nostr', () => ({
