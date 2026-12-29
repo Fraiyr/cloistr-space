@@ -25,6 +25,7 @@ import { decryptThreadContent, type ThreadKeyStore } from './threadKeyStore';
 import { parseFleetEnvelope } from './fleetEnvelope';
 import { parseGateYes, type GateRequest } from './gateRequest';
 import type { UnwrappedHandoff, UnwrappedMessage } from './giftWrap';
+import type { Reaction } from './replyRanking';
 import { getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
 
@@ -92,6 +93,8 @@ export interface StandaloneThread {
   lastActivity: number;
   /** The newest message's time is approximate. */
   lastActivityApprox: boolean;
+  /** Sealed reactions to its messages; they order replies and are never shown. */
+  reactions?: Reaction[];
 }
 
 interface RawEvent {
@@ -158,6 +161,24 @@ export function groupStandalone(messages: StandaloneMessage[]): StandaloneThread
   return threads.sort((a, b) => b.lastActivity - a.lastActivity);
 }
 
+/** Rumor kinds that are text someone wrote: the kit's 14, a thread root, a reply. */
+const MESSAGE_KINDS = new Set([14, 11, THREAD_KIND]);
+
+/** A sealed reaction in a thread the user holds, or null. Only a proven sender's counts. */
+export function acceptWrappedReaction(
+  msg: UnwrappedMessage,
+  ctx: { keyStore: Pick<ThreadKeyStore, 'has'> },
+): (Reaction & { threadKey: string }) | null {
+  if (msg.rumorKind !== 7 || !msg.verified || !msg.parentId || !ctx.keyStore.has(msg.threadId)) return null;
+  return {
+    threadKey: `sealed:${msg.threadId}`,
+    targetId: msg.parentId,
+    pubkey: msg.authorHex,
+    content: msg.plaintext,
+    createdAt: msg.createdAt,
+  };
+}
+
 /**
  * A wrap-mode message (kind 1059), already opened by the bucket reader with a
  * held key. It joins the same conversation as that thread's kind:1111s.
@@ -174,6 +195,9 @@ export function acceptWrapped(
   ctx: { keyStore: ThreadKeyStore; threadIds: Map<string, string> }
 ): StandaloneMessage | null {
   if (!ctx.keyStore.has(msg.threadId)) return null;
+  // A sealed rumor can also be a reaction, a status label or a member change
+  // (threads.md 3.1). None of those is something anyone said.
+  if (msg.rumorKind !== undefined && !MESSAGE_KINDS.has(msg.rumorKind)) return null;
   const { envelope, gateYes, grantRequest, text } = readable(msg.plaintext);
   return {
     id: msg.wrapId,
