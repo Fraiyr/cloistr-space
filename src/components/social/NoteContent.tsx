@@ -28,6 +28,13 @@ interface Props {
   compact?: boolean;
 }
 
+/**
+ * Classes for note content laid over a card-wide "open this post" link: the
+ * text lets clicks through to it, and anything interactive keeps its own.
+ */
+export const OVER_CARD_LINK =
+  'relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto [&_button]:pointer-events-auto [&_iframe]:pointer-events-auto';
+
 export function NoteContent({ content, media, compact = false }: Props) {
   const segments = useMemo(() => parseNoteContent(content, media), [content, media]);
 

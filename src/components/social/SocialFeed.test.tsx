@@ -84,7 +84,7 @@ describe('generic link card (R6 pin + no duplicate cards)', () => {
 
     // The video card itself (a button) is present, but there is no SECOND,
     // generic anchor card pointing at the same URL.
-    expect(screen.getByRole('button')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /YouTube video/ })).toBeTruthy();
     expect(container.querySelector(`a[href="${url}"]`)).toBeNull();
   });
 
@@ -110,7 +110,7 @@ describe('pointer-events exceptions on the overlay-link card', () => {
     const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
     const { container } = card(note(url));
 
-    const button = screen.getByRole('button');
+    const button = screen.getByRole('button', { name: /YouTube video/ });
     // Would be unreachable if the wrapper's pointer-events-none applied to it.
     fireEvent.click(button);
     expect(container.querySelector('iframe')).toBeTruthy();
