@@ -33,6 +33,7 @@ export function KeyOffers({ reader }: { reader: BucketReaderReturn }) {
           key={offer.wrapId}
           senderPubkey={offer.granterPubkey}
           senderSigned={false}
+          invitation={offer.verified ? { name: offer.name } : undefined}
           onAccept={() => reader.acceptHandoff(offer.wrapId)}
           onDismiss={() => reader.dismissHandoff(offer.wrapId)}
         />
@@ -61,15 +62,41 @@ export function KeyOffers({ reader }: { reader: BucketReaderReturn }) {
 function KeyOfferPrompt({
   senderPubkey,
   senderSigned,
+  invitation,
   onAccept,
   onDismiss,
 }: {
   senderPubkey: string;
   senderSigned: boolean;
+  /** Set when the offer is sealed by someone Space expects offers from. */
+  invitation?: { name?: string };
   onAccept: () => void;
   onDismiss: () => void;
 }) {
   const sender = <span className="font-mono">{shortNpub(senderPubkey)}</span>;
+  if (invitation) {
+    return (
+      <div role="alert" className="rounded border border-cloistr-primary/40 bg-cloistr-primary/10 p-3 text-sm text-cloistr-light">
+        <p className="font-medium">
+          {sender} invited you to a private thread{invitation.name ? `: ${invitation.name}` : ''}
+        </p>
+        <p className="mt-1 text-xs text-cloistr-light/70">
+          They signed this invitation, and they run a project you are in.
+        </p>
+        <div className="mt-2 flex gap-2">
+          <button onClick={onAccept} className="min-h-[44px] rounded bg-cloistr-primary px-4 text-sm text-cloistr-dark">
+            Join
+          </button>
+          <button
+            onClick={onDismiss}
+            className="min-h-[44px] rounded px-4 text-sm text-cloistr-light/60 hover:bg-cloistr-light/5 hover:text-cloistr-light"
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div role="alert" className="rounded border border-cloistr-warning/40 bg-cloistr-warning/10 p-3 text-sm text-cloistr-light">
       <p className="font-medium">

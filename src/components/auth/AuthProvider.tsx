@@ -15,6 +15,7 @@ import {
   withSignerRetry,
   classifySignerError,
   useIdentityChange,
+  isSignedOut,
 } from '@cloistr/ui';
 import { useSharedSessionMaybe } from '@cloistr/ui/components';
 import { useAuthStore } from '@/stores/authStore';
@@ -58,6 +59,25 @@ const STORAGE_KEY = 'cloistr-space-session';
 
 /** How long a connected shared session may take to reach Space's store. */
 export const MIRROR_WAIT_MS = 5000;
+
+/**
+ * Watch for a sign-out while a reconnect is under way. The returned check is
+ * false once there has been one, here or in another Cloistr app.
+ *
+ * It asks what CHANGED since the reconnect began, because isSignedOut alone
+ * cannot answer: that marker is removed the moment the signer confirms, which
+ * can be before a slow reconnect ends, and it stays after a later sign-in by
+ * bunker or extension, whose reconnects must still work.
+ */
+function watchForSignOut(): () => boolean {
+  const saved = localStorage.getItem(STORAGE_KEY);
+  const marked = isSignedOut();
+  const shared = getSharedSession() !== null;
+  return () =>
+    localStorage.getItem(STORAGE_KEY) === saved &&
+    (marked || !isSignedOut()) &&
+    (!shared || getSharedSession() !== null);
+}
 
 interface PersistedAuth {
   method: 'nip07' | 'nip46';
@@ -201,10 +221,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timeout);
   }, []);
 
+  /**
+   * A reconnect that finished after a sign-out: let go of its signer, and if
+   * the sign-out was in another app, end the session here too. A saved login
+   * that is no longer the one being restored belongs to whoever signed in since.
+   */
+  const endInterrupted = useCallback(
+    (saved: string | null, late?: SignerInterface) => {
+      if (late?.disconnect) void Promise.resolve(late.disconnect()).catch(() => {});
+      if (saved === null || localStorage.getItem(STORAGE_KEY) !== saved) return;
+      localStorage.removeItem(STORAGE_KEY);
+      storeLogout();
+    },
+    [storeLogout],
+  );
+
   // Restore session on mount - check local storage first, then shared session
   useEffect(() => {
     const restoreSession = async () => {
+      const stillSignedIn = watchForSignOut();
       let stored = localStorage.getItem(STORAGE_KEY);
+      const saved = stored;
       console.log('[Auth] Checking for saved session:', stored ? 'found' : 'none');
 
       // If no local session, check shared session cookie (SSO)
@@ -248,6 +285,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (isNip07Supported()) {
             const nip07Signer = await connectNip07();
             const nip07Pubkey = await nip07Signer.getPublicKey();
+            if (!stillSignedIn()) {
+              endInterrupted(saved, nip07Signer);
+              return;
+            }
             setSigner(nip07Signer);
             storeLogin(nip07Pubkey, 'nip07');
             // Sync to shared session
@@ -290,6 +331,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ]);
           console.log('[Auth] NIP-46 connected, getting public key...');
           const nip46Pubkey = await nip46Signer.getPublicKey();
+          if (!stillSignedIn()) {
+            endInterrupted(saved, nip46Signer);
+            return;
+          }
           console.log('[Auth] Session restored successfully, pubkey:', nip46Pubkey.slice(0, 16) + '...');
           setSigner(nip46Signer);
           storeLogin(nip46Pubkey, 'nip46', auth.bunkerUrl);
@@ -322,6 +367,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setError('We could not restore your previous session. Please sign in again.');
         }
       } catch (err) {
+        if (!stillSignedIn()) {
+          endInterrupted(saved);
+          return;
+        }
         console.error('[Auth] Failed to restore session:', err);
 
         const kind = classifySignerError(err);
@@ -433,30 +482,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [storeLogin, setLoading]);
 
+  const { disconnect: disconnectShared, signer: sharedSigner } = shared;
+  /**
+   * Signed out means now. Nothing here waits for the network: the next person
+   * at this screen must not see this one's projects while a signer is slow.
+   */
   const logoutHandler = useCallback(async () => {
-    try {
-      if (signer?.disconnect) {
-        await signer.disconnect();
-      }
-    } catch (err) {
-      console.warn('Error during signer disconnect:', err);
-    } finally {
-      setSigner(null);
-      setError(null);
-      setSignerError(null);
-      localStorage.removeItem(STORAGE_KEY);
-      // Clear shared session for SSO logout
-      clearSharedSession();
-      // Clear IndexedDB cache so the next user does not inherit this one's feed.
-      void clearCache();
-      clearTriedWraps();
-      // And the in-memory contact list, CRDT and pending changes with it, so
-      // the next key to sign in in this tab starts from nothing.
-      useContactsStore.getState().resetFor(null);
-      resetMirrorCache();
-      storeLogout();
+    localStorage.removeItem(STORAGE_KEY);
+    // The shared session too, in memory as well as the cookie: the SSO bridge
+    // above signs Space back in while it still says connected. It clears its
+    // state first and tells its own signers in the background.
+    clearSharedSession();
+    void disconnectShared().catch((err) => console.warn('Error during shared sign-out:', err));
+    storeLogout();
+    setSigner(null);
+    setError(null);
+    setSignerError(null);
+    // Clear IndexedDB cache so the next user does not inherit this one's feed.
+    void clearCache();
+    clearTriedWraps();
+    // And the in-memory contact list, CRDT and pending changes with it, so
+    // the next key to sign in in this tab starts from nothing.
+    useContactsStore.getState().resetFor(null);
+    resetMirrorCache();
+
+    // A signer Space connected itself is not the shared session's to close.
+    if (signer?.disconnect && signer !== sharedSigner) {
+      Promise.resolve(signer.disconnect()).catch((err) => console.warn('Error during signer disconnect:', err));
     }
-  }, [signer, storeLogout]);
+  }, [signer, sharedSigner, disconnectShared, storeLogout]);
 
   /**
    * Re-attempt the NIP-46 signer connection using the stored credentials.
@@ -480,6 +534,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (auth.method !== 'nip46' || !auth.bunkerUrl || !auth.clientSecretKey) return;
 
     setSignerError(null);
+    const stillSignedIn = watchForSignOut();
 
     try {
       const nip46Signer = await withSignerRetry(() =>
@@ -490,14 +545,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         })
       );
       const retryPubkey = await nip46Signer.getPublicKey();
+      if (!stillSignedIn()) {
+        endInterrupted(stored, nip46Signer);
+        return;
+      }
       setSigner(nip46Signer);
       storeLogin(retryPubkey, 'nip46', auth.bunkerUrl);
       saveSharedSession({ method: 'nip46', pubkey: retryPubkey, bunkerUrl: auth.bunkerUrl! });
     } catch (err) {
+      if (!stillSignedIn()) {
+        endInterrupted(stored);
+        return;
+      }
       console.error('[Auth] Retry signer connection failed:', err);
       setSignerError(err);
     }
-  }, [storeLogin]);
+  }, [storeLogin, endInterrupted]);
 
   const clearSignerError = useCallback(() => {
     setSignerError(null);

@@ -18,6 +18,7 @@ import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthStore } from '@/stores/authStore';
 import { type ThreadKeyStore } from './threadKeyStore';
+import { noteInvitation } from './useThreadsList';
 import { useThreadKeyStore } from './useThreadKeyStore';
 import { saveThreadKey, type StorageAdapter } from './threadKeyPersistence';
 import { signerHandoffBuckets } from './signerEcdh';
@@ -44,6 +45,7 @@ import {
   tryUnwrapMessage,
   tryUnwrapHandoff,
   parseHandoffPayload,
+  openSealedHandoff,
   type UnwrappedMessage,
   type UnwrappedHandoff,
 } from './giftWrap';
@@ -249,6 +251,9 @@ export function useBucketReader(
       if (keyStore.get(threadPubkey)) {
         handoffsRef.current.set(handoff.wrapId, handoff);
         setHandoffs(Array.from(handoffsRef.current.values()));
+        if (handoff.verified && handoff.owner) {
+          noteInvitation(threadPubkey, { name: handoff.name, owner: handoff.owner, root: handoff.root, status: handoff.status });
+        }
         // A key saved before names were kept: save it again WITH the name, once,
         // so the thread is still found after this hand-off leaves the relays.
         if (handoff.threadId && keyStore.setName(threadPubkey, handoff.threadId)) {
@@ -366,7 +371,9 @@ export function useBucketReader(
                       if (isNotAddressedToUs(e) && wrapVerifies(raw)) tried.record(event.id, wrapExpiry(raw));
                       return;
                     }
-                    const handoff = parseHandoffPayload(plaintext, event.id, granterPubkeys);
+                    const handoff =
+                      parseHandoffPayload(plaintext, event.id, granterPubkeys) ??
+                      (await openSealedHandoff(plaintext, event.id, decrypt, granterPubkeys));
                     if (!handoff) return;
                     acceptHandoff(handoff, ownerPk, encrypt);
                   } catch {
@@ -485,6 +492,9 @@ export function useBucketReader(
     const { handoff, ownerPk, encryptFn } = entry;
     pendingRef.current.delete(wrapId);
     setPendingHandoffs(Array.from(pendingRef.current.values(), (p) => p.handoff));
+    if (handoff.verified) {
+      noteInvitation(handoff.threadPubkey, { name: handoff.name ?? '', owner: handoff.owner, root: handoff.root, status: handoff.status });
+    }
     if (handoff.threadId) keyStore.setName(handoff.threadPubkey, handoff.threadId);
     keyStore.set(handoff.threadPubkey, hexToBytes(handoff.threadSecretHex));
     handoffsRef.current.set(wrapId, handoff);

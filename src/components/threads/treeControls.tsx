@@ -16,14 +16,19 @@ export interface TreeControls<T> {
   toggle: (id: string) => void;
 }
 
-/** `idsOf` gives every id a reaction may name a message by. */
+/** `idsOf` gives every id a reaction may name a message by. Pass a stable function. */
 export function useTreeControls<T extends { createdAt: number; pubkey: string }>(
   reactions: Reaction[] | undefined,
   idsOf: (node: T) => (string | undefined)[],
 ): TreeControls<T> {
   const [mode, setMode] = useState<SortMode>('best');
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const follows = useContactsStore((s) => s.contacts);
+  const contacts = useContactsStore((s) => s.contacts);
+  // The list keeps people who were unfollowed; they get no extra trust.
+  const trust = useMemo(
+    () => trustFrom(new Set([...contacts.values()].filter((c) => c.isFollowing).map((c) => c.pubkey))),
+    [contacts],
+  );
 
   const byTarget = useMemo(() => {
     const out = new Map<string, Reaction[]>();
@@ -31,8 +36,10 @@ export function useTreeControls<T extends { createdAt: number; pubkey: string }>
     return out;
   }, [reactions]);
 
-  const order = (nodes: T[]) =>
-    sortReplies(nodes, mode, (n) => idsOf(n).flatMap((id) => (id && byTarget.get(id)) || []), trustFrom(follows));
+  const order = useCallback(
+    (nodes: T[]) => sortReplies(nodes, mode, (n) => idsOf(n).flatMap((id) => (id && byTarget.get(id)) || []), trust),
+    [mode, byTarget, trust, idsOf],
+  );
 
   const toggle = useCallback(
     (id: string) =>

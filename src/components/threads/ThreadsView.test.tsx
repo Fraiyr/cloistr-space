@@ -10,6 +10,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { PublicThreadItem, StandaloneThread } from '@/services/threads';
 import type { Reaction } from '@/services/threads/replyRanking';
+import { useContactsStore } from '@/stores/contactsStore';
+import type { Contact } from '@/types/contacts';
 import { shortNpub } from './sealedParts';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
@@ -28,7 +30,7 @@ const THREAD_PK = 'c'.repeat(64);
 
 let publicFixtures: PublicThreadItem[] = [];
 let privateFixtures: StandaloneThread[] = [];
-let groupFixtures: { id: string; name: string }[] = [];
+let groupFixtures: { id: string; name: string; isAdmin?: boolean }[] = [];
 let reader = makeReader();
 
 const createPublicThread = vi.fn();
@@ -83,6 +85,19 @@ vi.mock('@/services/nostr', () => ({
   useHeadlessAdapters: () => ({ signer: fakeSigner, relay: fakeRelay }),
 }));
 
+const createPrivate = vi.fn();
+const archivePrivate = vi.fn();
+let canCreate = true;
+vi.mock('@/services/threads/useCreatePrivateThread', () => ({
+  useCreatePrivateThread: () => ({ create: createPrivate, canCreate }),
+  useArchivePrivateThread: () => archivePrivate,
+}));
+vi.mock('@/services/groups/useGroupMembers', () => ({
+  useGroupMembers: () => ({ members: [{ pubkey: ME }, { pubkey: OTHER }], isLoading: false, error: null }),
+}));
+vi.mock('@/services/profile/useAuthorProfiles', () => ({
+  useAuthorProfiles: () => new Map([[OTHER, { displayName: 'Robin' }]]),
+}));
 let publicReactions: Reaction[] = [];
 let publicReplies = 'ready';
 vi.mock('@/services/threads/useThreadReactions', () => ({ useThreadReactions: () => publicReactions }));
@@ -185,6 +200,8 @@ beforeEach(() => {
   archivePublicThread.mockReset();
   sendMessage.mockReset();
   publicReactions = [];
+  createPrivate.mockReset();
+  canCreate = true;
   publicReplies = 'ready';
   sendGateYes.mockReset();
   authState.signer = null;
@@ -738,6 +755,16 @@ describe('collapsing, counting and sorting replies', () => {
     expect(shown()).toEqual(['level 5', 'level 1', 'level 3', 'level 2', 'level 4']);
   });
 
+  it('gives no extra weight to someone the viewer unfollowed', () => {
+    const [gone, fan] = ['e'.repeat(64), 'f'.repeat(64)];
+    useContactsStore.setState({ contacts: new Map([[gone, { pubkey: gone, isFollowing: false } as Contact]]) });
+    openPrivate([like(id(2), gone), like(id(3), fan), like(id(3), 'c'.repeat(64))]);
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Tree'));
+    expect(shown()).toEqual(['level 1', 'level 3', 'level 2', 'level 4']);
+    useContactsStore.setState({ contacts: new Map() });
+  });
+
   it('says whether a public thread has no replies, is loading them, or could not get them', () => {
     publicFixtures = [pub({ id: id(9), title: 'Quiet', at: 100 })];
     const { rerender } = render(<ThreadsView />);
@@ -749,5 +776,105 @@ describe('collapsing, counting and sorting replies', () => {
     publicReplies = 'unreachable';
     rerender(<ThreadsView />);
     expect(screen.getByText("Could not load this thread's replies.")).toBeInTheDocument();
+  });
+});
+
+describe('starting a private thread', () => {
+  const compose = () => {
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByRole('button', { name: 'New thread' }));
+  };
+
+  it('is the default in a project you run, says how long messages last, and needs a member', async () => {
+    groupFixtures = [{ id: 'g1', name: 'Garden', isAdmin: true }];
+    createPrivate.mockResolvedValue({ row: {}, notInvited: [] });
+    compose();
+    expect(screen.getByRole('radio', { name: /Private/ })).toBeChecked();
+    expect(screen.getByText(/kept for about two days/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Plans' } });
+    fireEvent.change(screen.getByLabelText('Opening post'), { target: { value: 'Hello' } });
+    expect(screen.getByRole('button', { name: 'Post thread' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Robin' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Post thread' }));
+    await waitFor(() => expect(createPrivate).toHaveBeenCalledWith({ title: 'Plans', body: 'Hello', members: [OTHER] }));
+    expect(createPublicThread).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByLabelText('Title')).toBeNull());
+  });
+
+  it('says who could not be invited yet', async () => {
+    groupFixtures = [{ id: 'g1', name: 'Garden', isAdmin: true }];
+    createPrivate.mockResolvedValue({ row: {}, notInvited: [OTHER] });
+    compose();
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Plans' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Robin' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Post thread' }));
+    expect(await screen.findByText(/1 of 1 invitations could not be sent yet/)).toBeInTheDocument();
+  });
+
+  it('explains why private is off, and still posts publicly', () => {
+    groupFixtures = [{ id: 'g1', name: 'Garden', isAdmin: false }];
+    compose();
+    expect(screen.getByRole('radio', { name: /Private/ })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: 'Public' })).toBeChecked();
+    expect(screen.getByText(/needs a project you run/)).toBeInTheDocument();
+  });
+
+  it('shows a signed invitation by its sender and title', () => {
+    reader = makeReader({ pendingHandoffs: [{ wrapId: 'w', granterPubkey: OTHER, verified: true, name: 'Garden plans' }] });
+    render(<ThreadsView />);
+    expect(screen.getByRole('alert').textContent).toMatch(/invited you to a private thread: Garden plans/);
+    fireEvent.click(screen.getByRole('button', { name: 'Join' }));
+    expect(reader.acceptHandoff).toHaveBeenCalledWith('w');
+  });
+
+  it('opens a thread whose messages have expired, and still answers its opening message', async () => {
+    authState.signer = fakeSigner;
+    const root = { id: 'e'.repeat(64), pubkey: OTHER };
+    privateFixtures = [{ ...priv({ title: 'Old', at: 5 }), messages: [], root }];
+    sendMessage.mockResolvedValue(undefined);
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Old'));
+    expect(screen.getByText(/Nothing from the last two days/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'still here' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith('still here', fakeSigner, 'd'.repeat(64), expect.objectContaining({ parentId: root.id, rootId: root.id, rootKind: 11 })),
+    );
+  });
+});
+
+describe('archiving a private thread', () => {
+  const root = { id: 'e'.repeat(64), pubkey: ME };
+
+  it('is offered to the person who started it, and asks first', async () => {
+    authState.signer = fakeSigner;
+    archivePrivate.mockReset().mockResolvedValue(undefined);
+    privateFixtures = [{ ...priv({ title: 'Mine', at: 200 }), root }];
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Mine'));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive thread' }));
+    expect(archivePrivate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(archivePrivate).toHaveBeenCalledWith(THREAD_PK));
+  });
+
+  it('is not offered to anyone else', () => {
+    privateFixtures = [{ ...priv({ title: 'Theirs', at: 200 }), root: { ...root, pubkey: OTHER } }];
+    render(<ThreadsView />);
+    fireEvent.click(screen.getByText('Theirs'));
+    expect(screen.queryByRole('button', { name: 'Archive thread' })).toBeNull();
+  });
+
+  it('moves the thread under Archived and makes it read-only', () => {
+    privateFixtures = [{ ...priv({ title: 'Done', at: 200 }), root, status: 'archived', hiddenLater: 2 }];
+    render(<ThreadsView />);
+    expect(screen.queryByText('Done')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Archived (1)' }));
+    fireEvent.click(screen.getByText('Done'));
+    expect(screen.getByText('This thread is archived and read-only.')).toBeInTheDocument();
+    expect(screen.getByText(/2 later replies hidden/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Sealed reply…')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
   });
 });

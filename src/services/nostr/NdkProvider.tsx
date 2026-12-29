@@ -52,6 +52,8 @@ interface NdkContextValue {
   fetchFromOwnRelays: NdkService['fetchFromOwnRelays'] | null;
   /** Like fetchFromOwnRelays, plus how many relays answered. See NdkService.readFromOwnRelays. */
   readFromOwnRelays: NdkService['readFromOwnRelays'] | null;
+  /** Asks each relay separately and names those that did not answer. */
+  readFromEveryOwnRelay: NdkService['readFromEveryOwnRelay'] | null;
   /** Create a new event */
   createEvent: () => NDKEvent | null;
   /** Publish an event */
@@ -266,6 +268,11 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
     []
   );
 
+  const readFromEveryOwnRelay = useCallback<NdkService['readFromEveryOwnRelay']>(async (filters) => {
+    if (!serviceRef.current) throw new Error('NDK not initialized');
+    return serviceRef.current.readFromEveryOwnRelay(filters);
+  }, []);
+
   const createEvent = useCallback(() => {
     const service = serviceRef.current;
     if (!service) {
@@ -296,10 +303,11 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
       fetchEvents: service ? fetchEvents : null,
       fetchFromOwnRelays: service ? fetchFromOwnRelays : null,
       readFromOwnRelays: service ? readFromOwnRelays : null,
+      readFromEveryOwnRelay: service ? readFromEveryOwnRelay : null,
       createEvent,
       publish: service ? publish : null,
     }),
-    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, createEvent, publish]
+    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, createEvent, publish]
   );
 
   return <NdkContext.Provider value={value}>{children}</NdkContext.Provider>;

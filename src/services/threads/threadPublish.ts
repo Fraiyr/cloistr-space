@@ -19,6 +19,8 @@ import {
   wrapSealedMessageWithKey,
   wrapKeyHandoffWithKey,
   wrapKeyHandoffInBucket,
+  wrapSealedHandoff,
+  type HandoffDetails,
   type SealedReplyTarget,
   type SealingSigner,
 } from './giftWrap';
@@ -85,7 +87,10 @@ export async function publishKeyHandoffViaSigner(
   threadSecretHex: string,
   signer: SignerInterface,
   memberPubkey: string,
-  opts: ThreadPublishOptions = {},
+  opts: ThreadPublishOptions & {
+    /** Given for a thread made in Space: the hand-off is then sealed (v2) and proves who sent it. */
+    details?: HandoffDetails;
+  } = {},
 ): Promise<void> {
   const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
   const windowId = getWindowId(now);
@@ -99,7 +104,9 @@ export async function publishKeyHandoffViaSigner(
     throw new Error('The signer could not work out the hand-off mailbox, so the hand-off was not sent.');
   }
 
-  const { event, oneTimeSk } = wrapKeyHandoffInBucket(threadId, threadSecretHex, granterPubkey, memberPubkey, bucket, now);
+  const { event, oneTimeSk } = opts.details
+    ? await wrapSealedHandoff(threadId, threadSecretHex, opts.details, signer, memberPubkey, bucket, now)
+    : wrapKeyHandoffInBucket(threadId, threadSecretHex, granterPubkey, memberPubkey, bucket, now);
   await publishWrap(event, oneTimeSk, opts);
 }
 
