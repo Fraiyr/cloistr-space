@@ -8,7 +8,8 @@ import {
 import { useRecentFiles, useCalendar, useMentions } from '@/services/activity';
 import { useTaskCards } from '@/services/activity/useTaskCards';
 import type { TaskCard } from '@/services/activity/taskCards';
-import { useNdk } from '@/services/nostr';
+import { useHeadlessAdapters, useNdk } from '@/services/nostr';
+import { retractEvent } from '@/services/social/noteService';
 import { useAuthorProfiles } from '@/services/profile';
 import { getDrive } from '@/services/cloistr';
 import { config } from '@/config/environment';
@@ -99,22 +100,22 @@ export function ActivityDashboard() {
       {/* Dashboard grid */}
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Recent files - spans 2 columns */}
-        <div className="lg:col-span-2">
+        <div className="min-w-0 lg:col-span-2">
           <RecentFilesWidget />
         </div>
 
         {/* Tasks */}
-        <div>
+        <div className="min-w-0">
           <TasksWidget />
         </div>
 
         {/* Mentions */}
-        <div className="lg:col-span-2">
+        <div className="min-w-0 lg:col-span-2">
           <MentionsWidget />
         </div>
 
         {/* Calendar */}
-        <div>
+        <div className="min-w-0">
           <CalendarWidget />
         </div>
       </div>
@@ -156,8 +157,8 @@ function QuickAction({
   );
 }
 
-function RecentFilesWidget() {
-  const { items: files, isLoading, error, refresh } = useRecentFiles({ limit: 5 });
+export function RecentFilesWidget() {
+  const { items: files, isLoading, error, notice, refresh } = useRecentFiles({ limit: 5 });
   const navigate = useNavigate();
 
   return (
@@ -176,6 +177,14 @@ function RecentFilesWidget() {
           {files.map((file) => (
             <FileRow key={file.id} file={file} />
           ))}
+          {notice && (
+            <p role="status" className="px-3 text-xs text-cloistr-light/60">
+              {notice}{' '}
+              <button onClick={refresh} className="text-cloistr-primary underline hover:no-underline">
+                Try again
+              </button>
+            </p>
+          )}
         </div>
       )}
     </WidgetCard>
@@ -186,7 +195,8 @@ function FileRow({ file }: { file: FileMetadata }) {
   const fileType = getFileType(file.mimeType);
   const timeAgo = formatTimeAgo(file.createdAt);
   const isImage = fileType === 'image';
-  const thumbnailUrl = file.thumbnail || (isImage ? file.url : null);
+  const thumbnailUrl = file.thumbnail || (isImage && !file.inStash ? file.url : null);
+  const { signer, relay } = useHeadlessAdapters();
 
   const handleOpen = useCallback(() => {
     window.open(file.url, '_blank', 'noopener,noreferrer');
@@ -208,9 +218,8 @@ function FileRow({ file }: { file: FileMetadata }) {
     }
   }, [file.name, file.url]);
 
-  // Deletion goes through the same DriveClient that FileBrowser uses. This was
-  // a console.log stub, so the menu item looked functional and did nothing —
-  // worse than an absent control, because the user believes the file is gone.
+  // Only for files Space announced. One kept in Stash is deleted there: removing
+  // its bytes from here would leave Stash listing a file that cannot be opened.
   //
   // getDrive() rather than the useDrive hook: FileRow renders once per file, and
   // a hook here would spin up a drive instance (and its fetches) per row.
@@ -239,23 +248,29 @@ function FileRow({ file }: { file: FileMetadata }) {
 
     setDeleting(true);
     try {
-      await getDrive().deleteFile(file.hash);
+      if (!signer || !relay) throw new Error('Space is not connected yet.');
+      const drive = getDrive();
+      drive.setSigner(signer);
+      await drive.deleteFile(file.hash);
       setDeleted(true);
+      // The announcement too. If no relay takes that, the file is still left out
+      // on the next visit, because the store no longer has it.
+      await retractEvent(signer, relay, file.id).catch(() => {});
     } catch (err) {
       console.error('[space] delete failed', err);
       alert(`Could not delete "${file.name}": ${(err as Error).message}`);
     } finally {
       setDeleting(false);
     }
-  }, [file]);
+  }, [file, signer, relay]);
 
   if (deleted) return null;
 
   return (
-    <div className="flex items-center justify-between rounded-lg p-3 hover:bg-cloistr-light/5">
-      <div className="flex items-center gap-3">
+    <div className="flex items-center justify-between gap-2 rounded-lg p-3 hover:bg-cloistr-light/5">
+      <div className="flex min-w-0 items-center gap-3">
         {thumbnailUrl ? (
-          <div className="h-10 w-10 overflow-hidden rounded-lg bg-cloistr-light/10">
+          <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-cloistr-light/10">
             <img
               src={thumbnailUrl}
               alt={file.name}
@@ -269,19 +284,22 @@ function FileRow({ file }: { file: FileMetadata }) {
             />
           </div>
         ) : (
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-cloistr-primary/10 text-cloistr-primary">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cloistr-primary/10 text-cloistr-primary">
             <FileIcon type={fileType} />
           </div>
         )}
-        <div>
-          <p className="text-sm font-medium text-cloistr-light">{file.name}</p>
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-cloistr-light" title={file.name}>
+            {file.name}
+          </p>
           <p className="text-xs text-cloistr-light/60">{timeAgo}</p>
         </div>
       </div>
       <FileActionsMenu
         onOpen={handleOpen}
         onShare={handleShare}
-        onDelete={handleDelete}
+        onDelete={file.inStash ? undefined : handleDelete}
+        openLabel={file.inStash && file.url === config.driveApiUrl ? 'Open in Stash' : 'Open'}
         busy={deleting}
       />
     </div>
@@ -292,11 +310,14 @@ function FileActionsMenu({
   onOpen,
   onShare,
   onDelete,
+  openLabel = 'Open',
   busy = false,
 }: {
   onOpen: () => void;
   onShare: () => void;
-  onDelete: () => void;
+  /** Left out for a file that cannot be deleted from here. */
+  onDelete?: () => void;
+  openLabel?: string;
   /** Disables the trigger while a delete is in flight, so it cannot double-fire. */
   busy?: boolean;
 }) {
@@ -318,7 +339,7 @@ function FileActionsMenu({
   }, [isOpen]);
 
   return (
-    <div ref={menuRef} className="relative">
+    <div ref={menuRef} className="relative shrink-0">
       <button
         onClick={() => setIsOpen(!isOpen)}
         disabled={busy}
@@ -342,7 +363,7 @@ function FileActionsMenu({
             <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
             </svg>
-            Open
+            {openLabel}
           </button>
           <button
             onClick={() => {
@@ -356,6 +377,8 @@ function FileActionsMenu({
             </svg>
             Share
           </button>
+          {onDelete && (
+            <>
           <hr className="my-1 border-cloistr-light/10" />
           <button
             onClick={() => {
@@ -369,6 +392,8 @@ function FileActionsMenu({
             </svg>
             Delete
           </button>
+            </>
+          )}
         </div>
       )}
     </div>

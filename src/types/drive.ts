@@ -11,6 +11,8 @@ export interface DriveFile {
   mimeType: string;
   folderId: string;
   createdAt: number;
+  /** Its content can be read only in Stash. */
+  encrypted?: boolean;
 }
 
 /** Folder metadata */

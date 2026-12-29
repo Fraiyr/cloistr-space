@@ -24,7 +24,16 @@ function mapFile(f: Record<string, unknown>): DriveFile {
       : 'application/octet-stream',
     folderId: (f.folder_id ?? f.folderId ?? '') as string,
     createdAt: (f.created_at ?? f.createdAt) as number,
+    encrypted: f.encrypted === true,
   };
+}
+
+/**
+ * Stash lists what is in its trash too, marked, and the saved states of open
+ * documents, which have no file behind them.
+ */
+function isFile(f: Record<string, unknown>): boolean {
+  return Boolean(f.sha256) && !f.deleted_at;
 }
 
 function mapFolder(f: Record<string, unknown>): DriveFolder {
@@ -165,7 +174,7 @@ export class DriveClient {
     }
 
     const data = await response.json();
-    return (data.files || []).map(mapFile);
+    return ((data.files || []) as Record<string, unknown>[]).filter(isFile).map(mapFile);
   }
 
   /** List folders for a pubkey */
