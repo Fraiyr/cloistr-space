@@ -7,15 +7,15 @@
  * currently the only entry point -- add a second one here if a Settings view
  * is ever built.
  *
- * SAME PRIVACY RULE AS THE PICKER: custom entries are shown as `:shortcode:`
- * text ONLY. This component never renders an <img> for a custom entry's url --
- * doing so here would be the exact third-party-egress hole emojiSets.ts and
- * third-party-egress.md section 2 exist to close, just moved to a different
- * component instead of closed.
+ * SAME PRIVACY RULE AS THE PICKER: a custom entry's own url is never put in
+ * an <img>. Its picture is shown only from the copy on Cloistr's file server
+ * (CustomEmoji, via useMirrorSign); until that copy exists it shows as
+ * `:shortcode:` text.
  */
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { isRenderable } from '@/services/social/emojiSets';
+import { CustomEmoji } from './CustomEmoji';
 import { useEmojiListEditor } from '@/services/social/useEmojiListEditor';
 
 interface Props {
@@ -134,14 +134,15 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
             )}
             {entries.map((entry, index) => (
               <li key={entry.shortcode} className="flex items-center gap-2 py-2">
-                <span className="w-8 text-center text-lg" aria-hidden={!isRenderable(entry)}>
-                  {isRenderable(entry) ? entry.native : null}
+                <span className="flex w-8 justify-center text-lg" aria-hidden="true">
+                  {isRenderable(entry) ? (
+                    entry.native
+                  ) : entry.url ? (
+                    <CustomEmoji shortcode={entry.shortcode} url={entry.url} className="h-7 w-7" />
+                  ) : null}
                 </span>
                 <span className="flex-1 truncate text-sm text-cloistr-light/80">
                   :{entry.shortcode}:
-                  {!isRenderable(entry) && (
-                    <span className="ml-1 text-xs text-cloistr-light/40">(custom, image not loaded)</span>
-                  )}
                 </span>
                 <button
                   type="button"
@@ -252,11 +253,10 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
           </button>
         </form>
 
-        {/* Never an <img>. Custom entries show as :shortcode: text only --
-            see the file docblock. */}
         <p className="mt-3 text-[11px] text-cloistr-light/30">
-          Custom emoji show as text here. Images are never fetched from
-          third-party hosts.
+          Pictures are shown from a copy on Cloistr's file server, never loaded
+          from the host they came from. Until a copy exists, an icon shows as
+          its :name:.
         </p>
       </div>
     </div>

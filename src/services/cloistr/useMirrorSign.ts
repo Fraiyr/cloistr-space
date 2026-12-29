@@ -29,6 +29,15 @@
  *                           or a third-party Blossom impl) -- same as 501:
  *                           degrade to text, do not surface an error state
  *
+ * ONE CACHE FOR THE WHOLE APP
+ *
+ * Every screen that shows custom icons (feed, post detail, icon editor,
+ * notifications) shares this module's results. Each hook instance used to keep
+ * its own Map, so a link signed on the feed was unknown to the post detail
+ * view, which never asked for one at all -- its icons stayed text forever.
+ * Requests made in the same tick are batched into ONE signed request, because
+ * each request costs a signer round trip.
+ *
  * CAPABILITY CHECK
  *
  * GET /.well-known/blossom returns a capabilities document. When it reports
@@ -37,7 +46,8 @@
  * capabilities or that return 404 on the capabilities endpoint.
  */
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback } from "react";
+import { create } from "zustand";
 import { useNdk } from "@/services/nostr";
 import { config } from "@/config/environment";
 import type { NDKEvent } from "@nostr-dev-kit/ndk";
@@ -75,26 +85,44 @@ interface UseMirrorSignReturn {
   /**
    * Sign a batch of URLs. Any already-resolved, non-expired entries are
    * skipped; the request only carries URLs we do not yet have a valid link for.
+   * Calls made in the same tick, from any screen, share one request.
    *
    * Calling this when the server has returned disabled is a no-op.
    */
   sign: (urls: string[]) => Promise<void>;
-  /** Current resolution state, keyed by original URL. */
+  /** Current resolution state, keyed by original URL. Shared app-wide. */
   mirrorMap: MirrorMap;
   /** True while a sign request is in flight. */
   isSigning: boolean;
+}
+
+interface MirrorState {
+  map: MirrorMap;
+  isSigning: boolean;
+}
+
+const useMirrorStore = create<MirrorState>(() => ({ map: new Map(), isSigning: false }));
+
+function setEntries(urls: string[], status: (url: string) => MirrorStatus | undefined) {
+  useMirrorStore.setState((prev) => {
+    const next = new Map(prev.map);
+    for (const url of urls) {
+      const value = status(url);
+      if (value) next.set(url, value);
+    }
+    return { map: next };
+  });
 }
 
 /**
  * Check /.well-known/blossom for the features.media_mirror capability.
  *
  * Returns true when the server explicitly advertises the feature as enabled.
- * Returns false when the server says disabled, or when the endpoint is absent
- * or returns anything we cannot parse -- those cases are indistinguishable
- * from a server that predates capabilities, and all of them should degrade
- * gracefully rather than proceeding to sign.
+ * Returns false when the server says disabled or the endpoint is absent.
+ * Returns null when the check itself failed, so the caller shows text now but
+ * asks again later instead of turning icons off until the page is reloaded.
  */
-async function checkMirrorCapability(baseUrl: string): Promise<boolean> {
+async function checkMirrorCapability(baseUrl: string): Promise<boolean | null> {
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, "")}/.well-known/blossom`, {
       method: "GET",
@@ -105,166 +133,181 @@ async function checkMirrorCapability(baseUrl: string): Promise<boolean> {
     // Any truthy value is treated as enabled; absent key = disabled.
     return body?.features?.media_mirror === true;
   } catch {
-    // Network error or parse failure -- treat as disabled.
-    return false;
+    // No usable answer (offline, timeout, not JSON). Not the same as "off".
+    return null;
   }
+}
+
+type CreateEvent = () => NDKEvent | null;
+
+// Module state, shared by every hook instance.
+let disabled = false;
+let capability: Promise<boolean | null> | null = null;
+const queued = new Set<string>();
+const inFlight = new Set<string>();
+let flushing: Promise<void> | null = null;
+let latestCreateEvent: CreateEvent | null = null;
+
+/** URLs worth sending: not fresh, not permanently refused, not already on their way. */
+function needsSigning(url: string, now: number): boolean {
+  if (inFlight.has(url)) return false;
+  const existing = useMirrorStore.getState().map.get(url);
+  if (!existing) return true;
+  if (existing.state === "ok" && existing.expiresAt > now + 30) return false;
+  if (existing.state === "refused" || existing.state === "disabled") return false;
+  if (existing.state === "unreachable" && existing.retryAfter > now) return false;
+  return true; // retry window passed, or ok but expiring
+}
+
+async function signBatch(pending: string[], createEvent: CreateEvent): Promise<void> {
+  const now = Math.floor(Date.now() / 1000);
+  useMirrorStore.setState({ isSigning: true });
+  try {
+    // Build auth: kind:24242, t=mirror, expiration.
+    const event = createEvent();
+    if (!event) return;
+
+    event.kind = 24242;
+    event.content = "Mirror media";
+    event.tags = [
+      ["t", "mirror"],
+      ["expiration", String(now + EXPIRY_SECONDS)],
+    ];
+
+    await event.sign();
+
+    const rawEvent = event.rawEvent();
+    const authHeader = `Nostr ${btoa(JSON.stringify(rawEvent))}`;
+    const baseUrl = config.blossomApiUrl.replace(/\/$/, "");
+
+    const res = await fetch(`${baseUrl}${MIRROR_SIGN_PATH}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: authHeader,
+      },
+      body: JSON.stringify({ urls: pending }),
+    });
+
+    // 501 = explicitly disabled. 404 = endpoint absent (pre-mirror server,
+    // deploy window, or a third-party Blossom impl that never had it).
+    // Both mean: degrade to text, no error state, no retry.
+    if (res.status === 501 || res.status === 404) {
+      disabled = true;
+      setEntries(pending, () => ({ state: "disabled" }));
+      return;
+    }
+
+    if (res.status === 403) {
+      // Our auth event was rejected -- re-signing next call will fix it.
+      // Do not update the map so the next sign() attempt will retry.
+      return;
+    }
+
+    if (res.status === 502) {
+      const retryAfterRaw = res.headers.get("Retry-After");
+      const retryAfter = retryAfterRaw ? now + parseInt(retryAfterRaw, 10) : now + 60;
+      setEntries(pending, () => ({ state: "unreachable", retryAfter }));
+      return;
+    }
+
+    if (!res.ok) {
+      // Unexpected status -- treat as transient.
+      setEntries(pending, () => ({ state: "unreachable", retryAfter: now + 60 }));
+      return;
+    }
+
+    const body: SignResponse = await res.json();
+    const results = new Map<string, MirrorStatus>();
+    for (const item of body.signed) {
+      results.set(item.source, {
+        state: "ok",
+        // The server returns a relative path; prefix with our blossom base.
+        url: item.url.startsWith("http") ? item.url : `${baseUrl}${item.url}`,
+        expiresAt: item.expires_at,
+      });
+    }
+    for (const item of body.rejected) {
+      // Rejected items are permanent (bad URL, SSRF, type refusal, etc.).
+      results.set(item.source, { state: "refused" });
+    }
+    setEntries([...results.keys()], (url) => results.get(url));
+  } catch {
+    // Network-level failure -- transient.
+    const retryAfter = Math.floor(Date.now() / 1000) + 60;
+    const known = useMirrorStore.getState().map;
+    setEntries(pending, (url) => (known.has(url) ? undefined : { state: "unreachable", retryAfter }));
+  } finally {
+    useMirrorStore.setState({ isSigning: false });
+  }
+}
+
+/** Send everything queued this tick as one request. */
+async function flush(): Promise<void> {
+  // Let every caller in this tick add its URLs first.
+  await Promise.resolve();
+  try {
+    if (!capability) capability = checkMirrorCapability(config.blossomApiUrl);
+    const capable = await capability;
+    if (!capable) {
+      // Only a server's answer turns icons off; a failed check is asked again.
+      if (capable === false) disabled = true;
+      else capability = null;
+      queued.clear();
+      return;
+    }
+    // A signer can take seconds. Links requested meanwhile land in `queued`,
+    // so keep going until it is empty or they would never be sent.
+    while (queued.size > 0 && !disabled) {
+      const createEvent = latestCreateEvent;
+      const now = Math.floor(Date.now() / 1000);
+      const pending = [...queued].filter((url) => needsSigning(url, now));
+      queued.clear();
+      if (pending.length === 0 || !createEvent) return;
+      pending.forEach((url) => inFlight.add(url));
+      try {
+        await signBatch(pending, createEvent);
+      } finally {
+        pending.forEach((url) => inFlight.delete(url));
+      }
+    }
+  } finally {
+    flushing = null;
+  }
+}
+
+function requestSign(urls: string[], createEvent: CreateEvent): Promise<void> {
+  if (urls.length === 0 || disabled) return Promise.resolve();
+  latestCreateEvent = createEvent;
+  const now = Math.floor(Date.now() / 1000);
+  for (const url of urls) if (needsSigning(url, now)) queued.add(url);
+  if (queued.size === 0) return flushing ?? Promise.resolve();
+  if (!flushing) flushing = flush();
+  return flushing;
+}
+
+/** Test seam: forget everything, as a fresh page load would. */
+export function resetMirrorCache(): void {
+  disabled = false;
+  capability = null;
+  queued.clear();
+  inFlight.clear();
+  flushing = null;
+  latestCreateEvent = null;
+  useMirrorStore.setState({ map: new Map(), isSigning: false });
 }
 
 export function useMirrorSign(): UseMirrorSignReturn {
   const { createEvent } = useNdk();
-  const [mirrorMap, setMirrorMap] = useState<MirrorMap>(new Map());
-  const [isSigning, setIsSigning] = useState(false);
-
-  // Set to true when we know mirror is unavailable (501, 404, or capability=false).
-  // Avoids pointless signing round trips once we have a definitive answer.
-  const disabledRef = useRef(false);
-  // Set to true after the capability check has completed, so we only hit
-  // /.well-known/blossom once per hook lifetime.
-  const capCheckedRef = useRef(false);
+  const mirrorMap = useMirrorStore((s) => s.map);
+  const isSigning = useMirrorStore((s) => s.isSigning);
 
   const sign = useCallback(
     async (urls: string[]) => {
-      if (urls.length === 0 || disabledRef.current) return;
       if (!createEvent) return;
-
-      // Capability check on first real sign attempt. Cheaper than a sign
-      // round trip when the server does not have the feature enabled.
-      if (!capCheckedRef.current) {
-        capCheckedRef.current = true;
-        const capable = await checkMirrorCapability(config.blossomApiUrl);
-        if (!capable) {
-          disabledRef.current = true;
-          return;
-        }
-      }
-
-      const now = Math.floor(Date.now() / 1000);
-
-      // Skip URLs we already have a fresh result for.
-      const pending = urls.filter((url) => {
-        const existing = mirrorMap.get(url);
-        if (!existing) return true;
-        if (existing.state === "ok" && existing.expiresAt > now + 30) return false;
-        if (existing.state === "refused" || existing.state === "disabled") return false;
-        return true; // unreachable or expired ok
-      });
-
-      if (pending.length === 0) return;
-
-      setIsSigning(true);
-
-      try {
-        // Build auth: kind:24242, t=mirror, expiration.
-        const event = createEvent() as NDKEvent | null;
-        if (!event) return;
-
-        event.kind = 24242;
-        event.content = "Mirror media";
-        event.tags = [
-          ["t", "mirror"],
-          ["expiration", String(now + EXPIRY_SECONDS)],
-        ];
-
-        await event.sign();
-
-        const rawEvent = event.rawEvent();
-        const authHeader = `Nostr ${btoa(JSON.stringify(rawEvent))}`;
-
-        const endpoint = `${config.blossomApiUrl.replace(/\/$/, "")}${MIRROR_SIGN_PATH}`;
-
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: authHeader,
-          },
-          body: JSON.stringify({ urls: pending }),
-        });
-
-        // 501 = explicitly disabled. 404 = endpoint absent (pre-mirror server,
-        // deploy window, or a third-party Blossom impl that never had it).
-        // Both mean: degrade to text, no error state, no retry.
-        if (res.status === 501 || res.status === 404) {
-          disabledRef.current = true;
-          setMirrorMap((prev) => {
-            const next = new Map(prev);
-            for (const url of pending) {
-              next.set(url, { state: "disabled" });
-            }
-            return next;
-          });
-          return;
-        }
-
-        if (res.status === 403) {
-          // Our auth event was rejected -- re-signing next call will fix it.
-          // Do not update the map so the next sign() attempt will retry.
-          return;
-        }
-
-        if (res.status === 502) {
-          const retryAfterRaw = res.headers.get("Retry-After");
-          const retryAfter = retryAfterRaw
-            ? now + parseInt(retryAfterRaw, 10)
-            : now + 60;
-          setMirrorMap((prev) => {
-            const next = new Map(prev);
-            for (const url of pending) {
-              next.set(url, { state: "unreachable", retryAfter });
-            }
-            return next;
-          });
-          return;
-        }
-
-        if (!res.ok) {
-          // Unexpected status -- treat as transient.
-          setMirrorMap((prev) => {
-            const next = new Map(prev);
-            for (const url of pending) {
-              next.set(url, { state: "unreachable", retryAfter: now + 60 });
-            }
-            return next;
-          });
-          return;
-        }
-
-        const body: SignResponse = await res.json();
-        const baseUrl = config.blossomApiUrl.replace(/\/$/, "");
-
-        setMirrorMap((prev) => {
-          const next = new Map(prev);
-          for (const item of body.signed) {
-            next.set(item.source, {
-              state: "ok",
-              // The server returns a relative path; prefix with our blossom base.
-              url: item.url.startsWith("http") ? item.url : `${baseUrl}${item.url}`,
-              expiresAt: item.expires_at,
-            });
-          }
-          for (const item of body.rejected) {
-            // Rejected items are permanent (bad URL, SSRF, type refusal, etc.).
-            next.set(item.source, { state: "refused" });
-          }
-          return next;
-        });
-      } catch {
-        // Network-level failure -- transient.
-        const retryAfter = Math.floor(Date.now() / 1000) + 60;
-        setMirrorMap((prev) => {
-          const next = new Map(prev);
-          for (const url of pending) {
-            if (!prev.has(url)) {
-              next.set(url, { state: "unreachable", retryAfter });
-            }
-          }
-          return next;
-        });
-      } finally {
-        setIsSigning(false);
-      }
+      await requestSign(urls, createEvent as CreateEvent);
     },
-    [createEvent, mirrorMap]
+    [createEvent]
   );
 
   return { sign, mirrorMap, isSigning };

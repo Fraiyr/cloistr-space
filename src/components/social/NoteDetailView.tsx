@@ -23,7 +23,7 @@ import { useNoteActions, ACTION_BLOCKED_MESSAGE } from '@/services/social';
 import { buildReplyTags } from '@/services/social/replyEvents';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
 import { useEmojiSets } from '@/services/social/useEmojiSets';
-import { reactionPayload, type EmojiEntry } from '@/services/social/emojiSets';
+import { isRenderable, reactionPayload, type EmojiEntry } from '@/services/social/emojiSets';
 import { useMirrorSign } from '@/services/cloistr/useMirrorSign';
 import { useContextMenuTrigger } from '@cloistr/ui';
 import { useAuthStore } from '@/stores/authStore';
@@ -277,7 +277,15 @@ function NoteActions({ note, authorProfile }: { note: Note; authorProfile?: Auth
   const { relayStatuses } = useNdk();
   const quoteHints = useMemo(() => ownRelayHints(relayStatuses), [relayStatuses]);
   const { emoji, isLoading: emojiLoading, refresh: refreshEmoji } = useEmojiSets();
-  const { mirrorMap, isSigning } = useMirrorSign();
+  const { sign, mirrorMap, isSigning } = useMirrorSign();
+  // Ask for picture links as soon as custom icons resolve, as the feed does.
+  // Without this the picker's custom icons here never left "pending".
+  useEffect(() => {
+    const urls = emoji
+      .filter((e) => !isRenderable(e) && typeof e.url === 'string')
+      .map((e) => e.url as string);
+    if (urls.length > 0) void sign(urls);
+  }, [emoji, sign]);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [quoting, setQuoting] = useState(false);
