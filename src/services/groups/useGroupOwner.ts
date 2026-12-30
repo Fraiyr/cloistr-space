@@ -19,7 +19,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { GROUP_METADATA_KIND } from '@/types/groups';
 import { resolveOwnership, type OwnershipResolution } from './ownership';
 import { normalizePubkey, REFUSAL_MESSAGE } from './membershipEdits';
-import { transferGroup } from './groupService';
+import { takeOverProject, transferGroup } from './groupService';
 
 export type { OwnershipResolution };
 
@@ -98,6 +98,8 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
     void loadOwnership();
   }, [loadOwnership]);
 
+  const { signer, relay } = useHeadlessAdapters();
+
   // Fails CLOSED: false while loading, for legacy groups, and on error.
   const isOwner =
     !isLoading &&
@@ -105,7 +107,6 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
     ownership?.status === 'owner' &&
     ownership.ownerPubkey === pubkey;
 
-  const { signer, relay } = useHeadlessAdapters();
   const transferOwnership = useCallback(
     async (successorInput: string) => {
       const successor = normalizePubkey(successorInput);
@@ -154,4 +155,27 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
       setNotice(null);
     }, []),
   };
+}
+
+/** Tried once per project until the page is reloaded, not at every visit to a tab. */
+const takenOver = new Set<string>();
+
+/**
+ * Makes the project's lists the new owner's when they first open it; see
+ * takeOverProject. `onDone` runs only if something was written. A failure is
+ * left for the next time: the lists in force are still the right ones.
+ */
+export function useTakeOver(groupId: string, onDone: () => void) {
+  const { ownership, isOwner } = useGroupOwner(groupId);
+  const { signer, relay } = useHeadlessAdapters();
+  const due = isOwner && ownership?.status === 'owner' && ownership.fromTransfer;
+
+  useEffect(() => {
+    if (!due || !signer || !relay || takenOver.has(groupId)) return;
+    takenOver.add(groupId);
+    takeOverProject(signer, relay, groupId).then(
+      (wrote) => wrote && onDone(),
+      () => takenOver.delete(groupId),
+    );
+  }, [due, signer, relay, groupId, onDone]);
 }

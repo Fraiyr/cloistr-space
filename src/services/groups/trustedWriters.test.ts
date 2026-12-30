@@ -287,11 +287,11 @@ describe('legacy identifiers', () => {
     expect(authoritativeMembers(resolveTrustedWriters(LEGACY_GROUP, events), events)).toBeNull();
   });
 
-  it('is unverifiable when the owner has published no kind:39000 we can see', () => {
+  it('is unread, not unverifiable, when the owner has published no kind:39000 we can see', () => {
     // The prefix is in the d-tag, but with no event from a matching pubkey
     // there is no full owner pubkey to compare authors against.
     const events = [memberList(EVE, 999, [EVE])];
-    expect(resolveTrustedWriters(GROUP, events).status).toBe('unverifiable');
+    expect(resolveTrustedWriters(GROUP, events).status).toBe('unread');
   });
 });
 

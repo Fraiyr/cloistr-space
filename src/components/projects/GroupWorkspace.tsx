@@ -10,6 +10,7 @@ import { GroupMembers } from './GroupMembers';
 import { GroupSettings } from './GroupSettings';
 import { ThreadsView } from '@/components/threads/ThreadsView';
 import { useGroupMembers } from '@/services/groups/useGroupMembers';
+import { useTakeOver } from '@/services/groups/useGroupOwner';
 import { useAuthStore } from '@/stores/authStore';
 import { can } from '@/services/groups/permissions';
 import { useGroupActions } from '@/services/groups/useGroupActions';
@@ -32,7 +33,8 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup }: GroupWorksp
   //
   // Fails CLOSED: a failed or still-loading read yields no permissions.
   const { pubkey } = useAuthStore();
-  const { members } = useGroupMembers(groupId);
+  const { members, refresh } = useGroupMembers(groupId);
+  useTakeOver(groupId, refresh);
   const canAdmin = Boolean(
     pubkey && can(members.find((m) => m.pubkey === pubkey)?.permissions ?? [], 'edit-metadata')
   );

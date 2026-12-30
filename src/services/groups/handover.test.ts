@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Event, UnsignedEvent } from 'nostr-tools';
 import type { RelayClient, SignerInterface } from '../headless';
-import { addGroupMember, createGroup, readGroupAdmins, readGroupMembers, removeGroupMember, setGroupPermissions, transferGroup, updateGroupMetadata } from './groupService';
+import { addGroupMember, createGroup, readGroupAdmins, readGroupMembers, removeGroupMember, setGroupPermissions, takeOverProject, transferGroup, updateGroupMetadata } from './groupService';
 import { resolveOwnership } from './ownership';
 import { authoritativeMetadata, resolveTrustedWriters } from './trustedWriters';
 import { ALL_PERMISSIONS } from './permissions';
@@ -207,4 +207,89 @@ it('nothing is changed when the project cannot be read', async () => {
   expect((await transferGroup(w.as(BEN), silent, w.id(), CARA)).ok).toBe(false);
   expect((await addGroupMember(w.as(BEN), silent, w.id(), DAN)).ok).toBe(false);
   expect([...w.kept.values()]).toEqual(before);
+});
+
+describe('handed back, then handed on without a rename', () => {
+  it('someone removed meanwhile stays removed, someone added stays', async () => {
+    const w = await handedToBen();
+    await w.drop(BEN, CARA);
+    await w.add(BEN, DAN);
+    await w.hand(BEN, ANNA);
+    expect(await w.members()).toEqual([ANNA, BEN, DAN].sort());
+    expect(await w.hand(ANNA, BEN)).toEqual({ ok: true });
+    expect(await w.members()).toEqual([ANNA, BEN, DAN].sort());
+  });
+  it('same, handed on to the person who was added meanwhile', async () => {
+    const w = await handedToBen();
+    await w.drop(BEN, CARA);
+    await w.add(BEN, DAN);
+    await w.hand(BEN, ANNA);
+    expect(await w.hand(ANNA, DAN)).toEqual({ ok: true });
+    expect(w.owner()).toBe(DAN);
+    expect(await w.members()).toEqual([ANNA, BEN, DAN].sort());
+  });
+  it('an admin named by the old era is not an admin again after a rename', async () => {
+    const w = world(); await w.make(); await w.add(ANNA, BEN); await w.add(ANNA, CARA);
+    await setGroupPermissions(w.as(ANNA), w.relay, w.id(), CARA, ALL_PERMISSIONS);
+    await w.hand(ANNA, BEN); await w.hand(BEN, ANNA);
+    expect(await w.name(ANNA, 'x')).toEqual({ ok: true });
+    expect((await readGroupAdmins(w.relay, w.id())).entries.map((e) => e.pubkey)).toEqual([ANNA]);
+  });
+});
+
+describe("when the creator's own event was not among those read", () => {
+  it("nothing is changed, and a stranger's lists are not taken over", async () => {
+    const w = await handedToBen();
+    const forged: [number, string[][]][] = [[39000, [['name', 'x']]], [39001, [['p', MALLORY, ...ALL_PERMISSIONS]]], [39002, [['p', MALLORY]]]];
+    for (const [kind, tags] of forged) {
+      const e = await w.as(MALLORY).signEvent({ kind, content: '', tags: [['d', w.id()], ...tags], created_at: 0, pubkey: MALLORY } as UnsignedEvent);
+      await w.relay.publish(e as Event);
+    }
+    const before = [...w.kept.values()];
+    const read = async (f: Record<string, unknown>) => ({
+      events: (await w.relay.fetch(f)).filter((e) => !(e.kind === 39000 && e.pubkey === ANNA)),
+      answeredBy: 1,
+      unanswered: [],
+    });
+    const partial: RelayClient = { ...w.relay, read, readEvery: read };
+    const ben = w.as(BEN);
+    expect(await readGroupMembers(partial, w.id())).toEqual({ ok: false, members: [] });
+    expect((await addGroupMember(ben, partial, w.id(), DAN)).ok).toBe(false);
+    expect((await removeGroupMember(ben, partial, w.id(), CARA)).ok).toBe(false);
+    expect((await setGroupPermissions(ben, partial, w.id(), DAN, ['add-user'])).ok).toBe(false);
+    expect((await updateGroupMetadata(ben, partial, w.id(), { name: 'x' })).ok).toBe(false);
+    expect((await transferGroup(ben, partial, w.id(), CARA)).ok).toBe(false);
+    expect(await takeOverProject(ben, partial, w.id())).toBe(false);
+    expect([...w.kept.values()]).toEqual(before);
+  });
+});
+
+it('a hand-over needs an answer from every relay, and names the one that gave none', async () => {
+  const w = await handedToBen();
+  const relay: RelayClient = { ...w.relay, readEvery: async (f) => ({ events: await w.relay.fetch(f), unanswered: ['wss://slow.example'] }) };
+  expect((await transferGroup(w.as(BEN), relay, w.id(), CARA)).reason).toMatch(/slow\.example/);
+  expect(w.owner()).toBe(BEN);
+});
+
+describe('the new owner opens the project', () => {
+  it('its lists become theirs, once, and one slipped into the time before no longer counts', async () => {
+    const w = world();
+    await w.make();
+    for (const who of [BEN, CARA]) await w.add(ANNA, who);
+    await setGroupPermissions(w.as(ANNA), w.relay, w.id(), CARA, ['add-user']);
+    await w.hand(ANNA, BEN);
+    expect(await takeOverProject(w.as(BEN), w.relay, w.id())).toBe(true);
+    const handedAt = [...w.kept.values()].find((e) => e.kind === 39000 && e.pubkey === ANNA)!.created_at;
+    w.kept.set('slipped in', { kind: 39002, pubkey: CARA, created_at: handedAt, id: 'f'.repeat(64), sig: '', content: '', tags: [['d', w.id()], ['p', CARA], ['p', MALLORY]] });
+    expect(await w.members()).toEqual([ANNA, BEN, CARA].sort());
+    expect(await takeOverProject(w.as(BEN), w.relay, w.id())).toBe(false);
+  });
+
+  it('nobody else writes anything by opening it, nor the owner of one never handed over', async () => {
+    const w = await handedToBen();
+    for (const who of [ANNA, CARA]) expect(await takeOverProject(w.as(who), w.relay, w.id())).toBe(false);
+    const own = world();
+    await own.make();
+    expect(await takeOverProject(own.as(ANNA), own.relay, own.id())).toBe(false);
+  });
 });

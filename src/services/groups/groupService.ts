@@ -179,9 +179,15 @@ export function creationMembersTemplate(identifier: string, owner: string): Even
 /**
  * The group's events, for an edit. Throws when no relay answered: a plain fetch
  * comes back empty then too, and an edit built on that replaces a whole list.
+ * `everyRelay`: throws unless each of the user's relays answered.
  */
-async function readForEdit(relay: RelayClient, groupId: string, kinds: number[]) {
+async function readForEdit(relay: RelayClient, groupId: string, kinds: number[], everyRelay: boolean) {
   const filter = { kinds, '#d': [groupId] };
+  if (everyRelay && relay.readEvery) {
+    const { events, unanswered } = await relay.readEvery(filter);
+    if (unanswered.length > 0) throw new Error(`No answer from ${unanswered.join(', ')}.`);
+    return events;
+  }
   if (!relay.read) return relay.fetch(filter);
   const { events, answeredBy } = await relay.read(filter);
   if (answeredBy === 0) throw new Error('No relay answered.');
@@ -196,12 +202,14 @@ type TrustEvents = Parameters<typeof resolveTrustedWriters>[1];
  * 39000; finding none means the read did not reach it, not that it is empty, and
  * an edit built on that would replace a whole list (sweep #7).
  */
-async function loadProject(relay: RelayClient, groupId: string) {
-  const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND]);
+async function loadProject(relay: RelayClient, groupId: string, everyRelay = false) {
+  const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND], everyRelay);
   if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) throw new Error('The project was not found.');
   // Safe cast: these read only kind, pubkey, tags, created_at and id.
   const trust = events as unknown as TrustEvents;
-  return { events, trust, writers: resolveTrustedWriters(groupId, trust) };
+  const writers = resolveTrustedWriters(groupId, trust);
+  if (writers.status === 'unread') throw new Error('The details from the person who created this project were not found.');
+  return { events, trust, writers };
 }
 type Project = Awaited<ReturnType<typeof loadProject>>;
 
@@ -323,6 +331,59 @@ export async function setGroupPermissions(
   return { ok: true };
 }
 
+type Resolved = Extract<Project['writers'], { status: 'resolved' }>;
+
+/**
+ * The owner has owned this project before, so their one kind:39000 is the event
+ * that first handed it on, and the only record of whoever had it since. Once it
+ * is replaced their old lists count again: people removed meanwhile would be
+ * back. writeOwnLists first.
+ */
+const wasMineBefore = (writers: Resolved) => writers.pastEras.some((era) => era.owner === writers.owner);
+
+/**
+ * Publish the lists now in force as the owner's own, unless they already have
+ * both from their time. Returns a date no earlier than theirs, or null when the
+ * lists in force could not be told.
+ */
+async function writeOwnLists(signer: SignerInterface, relay: RelayClient, groupId: string, project: Project): Promise<number | null> {
+  const { events, writers } = project;
+  if (writers.status !== 'resolved') return null;
+  const own = (kind: number) => events.some((e) => e.kind === kind && e.pubkey === writers.owner && e.created_at > writers.since);
+  const members = membersOf(project);
+  const admins = adminsOf(project);
+  if (!members.ok || !admins.ok) return null;
+  let latest = 0;
+  for (const [kind, tags] of [
+    [GROUP_MEMBERS_KIND, buildMemberTags(groupId, members.members)],
+    [GROUP_ADMINS_KIND, buildAdminTags(groupId, admins.entries)],
+  ] as const) {
+    const after = supersedes(project, kind);
+    latest = Math.max(latest, after);
+    if (own(kind)) continue;
+    await signAndPublish(signer, relay, { kind, content: '', tags, after });
+    latest = Math.max(latest, after + 1, Math.floor(Date.now() / 1000));
+  }
+  return latest;
+}
+
+/**
+ * The new owner opens the project: write its lists as theirs. Until they do,
+ * the previous owner's are in force, and someone who could write those then can
+ * still slip in one dated just before the hand-over. Does nothing for anyone
+ * else, or when it is already done. Reads every relay, since nobody is there to
+ * notice a list built on half an answer.
+ */
+export async function takeOverProject(signer: SignerInterface, relay: RelayClient, groupId: string): Promise<boolean> {
+  const project = await loadProject(relay, groupId, true).catch(() => null);
+  if (project?.writers.status !== 'resolved' || project.writers.pastEras.length === 0) return false;
+  if (project.writers.owner !== (await signer.getPublicKey())) return false;
+  const { events, writers } = project;
+  const done = [GROUP_MEMBERS_KIND, GROUP_ADMINS_KIND].every((kind) =>
+    events.some((e) => e.kind === kind && e.pubkey === writers.owner && e.created_at > writers.since));
+  return !done && (await writeOwnLists(signer, relay, groupId, project)) !== null;
+}
+
 const UNREAD = { ok: false, reason: 'Could not read the project as it is now, so nothing was changed.' };
 
 export async function updateGroupMetadata(
@@ -347,21 +408,8 @@ export async function updateGroupMetadata(
   const me = await signer.getPublicKey();
   if (!writers.metadataWriters.has(me)) return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
 
-  // A project handed back: this edit replaces the event that first handed it
-  // on, and with it the record of everything since. Without lists of their own
-  // from now, the owner's old ones would come back into force, so write the
-  // current ones first.
-  if (me === writers.owner && writers.pastEras.some((era) => era.owner === me)) {
-    const members = membersOf(project);
-    const admins = adminsOf(project);
-    if (!members.ok || !admins.ok) return UNREAD;
-    for (const [kind, tags] of [
-      [GROUP_MEMBERS_KIND, buildMemberTags(groupId, members.members)],
-      [GROUP_ADMINS_KIND, buildAdminTags(groupId, admins.entries)],
-    ] as const) {
-      await signAndPublish(signer, relay, { kind, content: '', tags, after: supersedes(project, kind) });
-    }
-  }
+  // A project handed back: this edit replaces the event that first handed it on.
+  if (wasMineBefore(writers) && (await writeOwnLists(signer, relay, groupId, project)) === null) return UNREAD;
 
   const tags: string[][] = [['d', groupId], ...carriedTags(current.tags)];
   tags.push(['name', edit.name.trim()]);
@@ -377,15 +425,21 @@ export async function updateGroupMetadata(
   return { ok: true };
 }
 
-/** Hand the project to a member. Only its current owner can, and only on a full read. */
+/**
+ * Hand the project to a member. Only its current owner can, and only when every
+ * one of their relays answered: it cannot be taken back alone.
+ */
 export async function transferGroup(
   signer: SignerInterface,
   relay: RelayClient,
   groupId: string,
   successor: string,
 ): Promise<{ ok: boolean; reason?: string }> {
-  const project = await loadProject(relay, groupId).catch(() => null);
-  if (!project || project.writers.status !== 'resolved') return UNREAD;
+  const project = await loadProject(relay, groupId, true).catch((e: Error) => e.message);
+  if (typeof project === 'string') {
+    return { ok: false, reason: `Could not read the project from all your relays, so nothing was changed. ${project}` };
+  }
+  if (project.writers.status !== 'resolved') return UNREAD;
   const { writers, trust } = project;
   const current = authoritativeMetadata(writers, trust);
   const members = membersOf(project);
@@ -397,6 +451,9 @@ export async function transferGroup(
     return { ok: false, reason: 'Add them as a member first. Then hand the project over.' };
   }
 
+  const lists = wasMineBefore(writers) ? await writeOwnLists(signer, relay, groupId, project) : 0;
+  if (lists === null) return UNREAD;
+
   const tag = (name: string) => current.tags.find((t) => t[0] === name)?.[1];
   await signAndPublish(signer, relay, {
     kind: GROUP_METADATA_KIND,
@@ -406,7 +463,7 @@ export async function transferGroup(
       ...carriedTags(current.tags),
     ],
     // Later than every list too: the era it ends must include them all.
-    after: Math.max(...[GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND].map((k) => supersedes(project, k))),
+    after: Math.max(lists, ...[GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND].map((k) => supersedes(project, k))),
   });
   return { ok: true };
 }
