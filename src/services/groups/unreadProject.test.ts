@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Event } from 'nostr-tools';
 import type { RelayClient, SignerInterface } from '../headless';
-import { addGroupMember, readGroupAdmins, readGroupMembers, removeGroupMember, setGroupPermissions, updateGroupMetadata } from './groupService';
+import { addGroupMember, readGroupAdmins, readGroupMembers, removeGroupMember, setGroupPermissions, takeOverProject, transferGroup, updateGroupMetadata } from './groupService';
 import { ALL_PERMISSIONS } from './permissions';
 
 const [ANNA, BEN, MALLORY, DAN] = ['a1', 'b2', 'd4', 'e5'].map((x) => x.repeat(32));
@@ -47,6 +47,8 @@ describe("the creator's event is missing from the read", () => {
     expect(await removeGroupMember(anna, relay, ID, BEN)).toEqual({ ok: false, reason: 'read-failed' });
     expect((await setGroupPermissions(anna, relay, ID, DAN, ['add-user'])).reason).toMatch(says);
     expect((await updateGroupMetadata(anna, relay, ID, { name: 'Ship' })).reason).toMatch(says);
+    expect((await transferGroup(anna, relay, ID, BEN)).reason).toMatch(says);
+    await expect(takeOverProject(anna, relay, ID)).rejects.toThrow(says);
     expect(published).toEqual([]);
   });
 

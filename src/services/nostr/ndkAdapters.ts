@@ -22,6 +22,7 @@ export interface NdkSource {
   fetchFromOwnRelays: ((filter: NDKFilter) => Promise<Set<NDKEvent>>) | null;
   /** Optional: without it the relay client has no `read`, and list edits refuse. */
   readFromOwnRelays?: ((filter: NDKFilter) => Promise<{ events: NDKEvent[]; answeredBy: number }>) | null;
+  readFromHomeRelay?: ((filter: NDKFilter) => Promise<NDKEvent[]>) | null;
   readFromEveryOwnRelay?: ((filter: NDKFilter) => Promise<{ events: NDKEvent[]; unanswered: string[] }>) | null;
 }
 
@@ -77,6 +78,12 @@ export function makeNdkRelay(source: NdkSource): RelayClient {
             const { events, answeredBy } = await source.readFromOwnRelays!(filter as NDKFilter);
             return { events: events.map((e) => e.rawEvent() as Event), answeredBy };
           },
+        }
+      : {}),
+    ...(source.readFromHomeRelay
+      ? {
+          readHome: async (filter: Record<string, unknown>) =>
+            (await source.readFromHomeRelay!(filter as NDKFilter)).map((e) => e.rawEvent() as Event),
         }
       : {}),
     ...(source.readFromEveryOwnRelay
