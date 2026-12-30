@@ -143,9 +143,13 @@ const MAX_TRANSFER_DEPTH = 20;
 /**
  * The result of resolving group ownership.
  *
- * Two states:
+ * Three states:
  *   'owner'  — the chain resolved; ownerPubkey is the current owner.
  *   'legacy' — the d-tag does not embed a pubkey; ownership is unverifiable.
+ *   'unread' — the d-tag names its creator, but none of the creator's events
+ *              were among those read. Somebody owns it and we do not know who:
+ *              show nobody's lists and refuse every edit. Never treat it as
+ *              'legacy', whose lists are taken from anybody.
  *
  * 'legacy' is NOT a fallback to earliest-wins. Falling back would reintroduce
  * the timestamp-forgery attack for exactly the groups that cannot defend against
@@ -153,7 +157,8 @@ const MAX_TRANSFER_DEPTH = 20;
  */
 export type OwnershipResolution =
   | { status: 'owner'; ownerPubkey: string; fromTransfer: boolean }
-  | { status: 'legacy' };
+  | { status: 'legacy' }
+  | { status: 'unread' };
 
 /**
  * Resolve the current owner of a group.
@@ -163,21 +168,17 @@ export type OwnershipResolution =
  * events argument provides the set of kind:39000 events for this d-tag, used
  * to walk the transfer chain.
  *
- * Returns { status: 'legacy' } when:
- *   - The identifier does not embed a pubkey prefix (created before this scheme)
- *   - No event from a pubkey matching the prefix is found in events
- *     (the creator's event is not on this relay — treated as unresolvable)
- *
- * The second case should not occur for a properly created group, because
- * createGroup publishes kind:39000 immediately and kind:39000 is replaceable
- * (the creator's latest event always exists on the relay).
+ * An identifier made before this scheme is 'legacy'; one that names a creator
+ * whose events were not read is 'unread'. createGroup publishes a kind:39000 at
+ * once and the relay keeps the newest, so for a real project the second means
+ * the read fell short.
  */
 export function resolveOwnership(
   identifier: string,
   events: NDKEvent[]
 ): OwnershipResolution {
   const walk = walkOwnership(identifier, events);
-  if (!walk) return { status: 'legacy' };
+  if (!walk) return { status: extractOwnerPrefix(identifier) ? 'unread' : 'legacy' };
   return { status: 'owner', ownerPubkey: walk.owner, fromTransfer: walk.previous.length > 0 };
 }
 

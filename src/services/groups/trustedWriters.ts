@@ -93,6 +93,9 @@ export interface AdminEntry {
  *
  * 'resolved'      — the d-tag carries an owner prefix; filtering applies.
  * 'unverifiable'  — legacy identifier, no anchor, nothing can be filtered.
+ * 'unread'        — the id names a creator whose events were not read. Trust
+ *                   nobody's lists: taking the newest here let a stranger's be
+ *                   shown, and published again under the owner's key.
  */
 export type TrustedWriters =
   | {
@@ -108,7 +111,8 @@ export type TrustedWriters =
        */
       pastEras: PastEra[];
     }
-  | { status: 'unverifiable' };
+  | { status: 'unverifiable' }
+  | { status: 'unread' };
 
 export interface PastEra {
   owner: string;
@@ -164,7 +168,8 @@ export function resolveTrustedWriters(identifier: string, events: NDKEvent[]): T
   const adminEvents = events.filter((e) => e.kind === GROUP_ADMINS_KIND);
 
   const ownership = resolveOwnership(identifier, metadata);
-  if (ownership.status !== 'owner') return { status: 'unverifiable' };
+  if (ownership.status === 'legacy') return { status: 'unverifiable' };
+  if (ownership.status !== 'owner') return { status: 'unread' };
 
   const owner = ownership.ownerPubkey;
 
