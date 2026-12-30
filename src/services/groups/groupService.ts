@@ -15,7 +15,7 @@ import {
   GROUP_JOIN_REQUEST_KIND,
   GROUP_LEAVE_REQUEST_KIND,
 } from '@/types/groups';
-import { buildGroupIdentifier } from './ownership';
+import { buildGroupIdentifier, carriedTags } from './ownership';
 import { buildAdminTags } from './permissions';
 import { resolveTrustedWriters, authoritativeMembers } from './trustedWriters';
 import {
@@ -174,15 +174,24 @@ export function creationMembersTemplate(identifier: string, owner: string): Even
 
 // --- Read operations ---
 
+/**
+ * The group's events, for an edit. Throws when no relay answered: a plain fetch
+ * comes back empty then too, and an edit built on that replaces a whole list.
+ */
+async function readForEdit(relay: RelayClient, groupId: string, kinds: number[]) {
+  const filter = { kinds, '#d': [groupId] };
+  if (!relay.read) return relay.fetch(filter);
+  const { events, answeredBy } = await relay.read(filter);
+  if (answeredBy === 0) throw new Error('No relay answered.');
+  return events;
+}
+
 export async function readGroupMembers(
   relay: RelayClient,
   groupId: string,
 ): Promise<MemberRead> {
   try {
-    const events = await relay.fetch({
-      kinds: [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND],
-      '#d': [groupId],
-    });
+    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND]);
 
     // A project being edited always has a 39000. Finding none means this read
     // did not reach it, not that the project is empty: an edit built on it
@@ -195,11 +204,9 @@ export async function readGroupMembers(
 
     if (writers.status === 'resolved') {
       // No member list from a trusted writer is "could not tell", not "nobody".
-      const trusted = events.some(
-        (e) => e.kind === GROUP_MEMBERS_KIND && writers.memberWriters.has(e.pubkey),
-      );
-      if (!trusted) return { ok: false, members: [] };
-      return { ok: true, members: authoritativeMembers(writers, events as any) ?? [] };
+      // Right after a transfer that is the previous owner's list, still in force.
+      const members = authoritativeMembers(writers, events as any) ?? [];
+      return { ok: members.length > 0, members };
     }
 
     const latest = events
@@ -262,10 +269,7 @@ export async function readGroupAdmins(
   ownerPubkey?: string;
 }> {
   try {
-    const events = await relay.fetch({
-      kinds: [GROUP_METADATA_KIND, GROUP_ADMINS_KIND],
-      '#d': [groupId],
-    });
+    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND]);
 
     // Same rule as readGroupMembers: no 39000 means the read missed the project.
     if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) return { ok: false, entries: [] };
@@ -336,16 +340,19 @@ export async function updateGroupMetadata(
   // read: publish nothing (sweep #7).
   let current: { tags: string[][] } | undefined;
   try {
-    const events = await relay.fetch({ kinds: [GROUP_METADATA_KIND, GROUP_ADMINS_KIND], '#d': [groupId] });
+    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND]);
     const writers = resolveTrustedWriters(groupId, events as unknown as Parameters<typeof resolveTrustedWriters>[1]);
     if (writers.status === 'resolved') {
       const editors = new Set([
         writers.owner,
         ...writers.admins.filter((a) => a.permissions.includes('edit-metadata')).map((a) => a.pubkey),
       ]);
-      current = events
-        .filter((e) => e.kind === GROUP_METADATA_KIND && editors.has(e.pubkey))
-        .sort((a, b) => b.created_at - a.created_at || (b.id < a.id ? -1 : 1))[0];
+      const newestBy = (who: (pubkey: string) => boolean) =>
+        events
+          .filter((e) => e.kind === GROUP_METADATA_KIND && who(e.pubkey))
+          .sort((a, b) => b.created_at - a.created_at || (b.id < a.id ? -1 : 1))[0];
+      // A new owner has written none yet: the last word is the previous owner's.
+      current = newestBy((p) => editors.has(p)) ?? newestBy((p) => writers.pastEras.some((era) => era.owner === p));
     }
   } catch {
     current = undefined;
@@ -354,8 +361,7 @@ export async function updateGroupMetadata(
     return { ok: false, reason: 'Could not read the project as it is now, so nothing was changed.' };
   }
 
-  const EDITED = new Set(['d', 'name', 'about', 'picture']);
-  const tags: string[][] = [['d', groupId], ...current.tags.filter((t) => !EDITED.has(t[0]))];
+  const tags: string[][] = [['d', groupId], ...carriedTags(current.tags)];
   if (edit.name?.trim()) tags.push(['name', edit.name.trim()]);
   if (edit.about?.trim()) tags.push(['about', edit.about.trim()]);
   if (edit.picture?.trim()) tags.push(['picture', edit.picture.trim()]);

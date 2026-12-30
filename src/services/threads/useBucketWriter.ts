@@ -16,16 +16,20 @@
 import { useCallback } from 'react';
 import { useNdk } from '@/services/nostr';
 import {
-  publishMessage,
+  publishSealedMessage,
   publishKeyHandoff,
+  publishGateYes,
 } from './threadPublish';
+import type { GateYesSigner } from './gateRequest';
+import type { SealedReplyTarget, SealingSigner } from './giftWrap';
 
 export interface BucketWriterReturn {
+  /** Send a message, or a reply when `target` is given, sealed by the user's signer. */
   sendMessage: (
     plaintext: string,
-    authorPubkey: string,
+    signer: SealingSigner,
     threadSecretHex: string,
-    nowSec?: number,
+    target?: SealedReplyTarget | null,
   ) => Promise<void>;
 
   grantKey: (
@@ -35,6 +39,9 @@ export interface BucketWriterReturn {
     recipientPubkey: string,
     nowSec?: number,
   ) => Promise<void>;
+
+  /** The user's own signed yes to a kit gate request; see gateRequest.ts. */
+  sendGateYes: (signer: GateYesSigner, requestId: string, threadSecretHex: string) => Promise<void>;
 
   canPublish: boolean;
 }
@@ -46,11 +53,11 @@ export function useBucketWriter(): BucketWriterReturn {
   const sendMessage = useCallback(
     async (
       plaintext: string,
-      authorPubkey: string,
+      signer: SealingSigner,
       threadSecretHex: string,
-      nowSec?: number,
+      target: SealedReplyTarget | null = null,
     ) => {
-      await publishMessage(plaintext, authorPubkey, threadSecretHex, { nowSec });
+      await publishSealedMessage(plaintext, signer, threadSecretHex, target);
     },
     [],
   );
@@ -68,5 +75,12 @@ export function useBucketWriter(): BucketWriterReturn {
     [],
   );
 
-  return { sendMessage, grantKey, canPublish };
+  const sendGateYes = useCallback(
+    async (signer: GateYesSigner, requestId: string, threadSecretHex: string) => {
+      await publishGateYes(signer, requestId, threadSecretHex);
+    },
+    [],
+  );
+
+  return { sendMessage, grantKey, sendGateYes, canPublish };
 }

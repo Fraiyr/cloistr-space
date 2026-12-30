@@ -21,6 +21,7 @@ vi.mock('@cloistr/auth', () => ({
   useNostrAuth: () => ({
     authState: { isConnected: false, pubkey: null, activePubkey: null, method: null, isSwitching: false },
     signer: null,
+    disconnect: vi.fn(async () => {}),
   }),
 }));
 
@@ -35,6 +36,9 @@ vi.mock('@cloistr/ui', async (importOriginal) => ({
 }));
 
 vi.mock('@/services/cache', () => ({ clearAll: vi.fn(async () => {}) }));
+
+const resetMirrorCache = vi.hoisted(() => vi.fn());
+vi.mock('@/services/cloistr/useMirrorSign', () => ({ resetMirrorCache }));
 
 const { AuthProvider, useAuth } = await import('./AuthProvider');
 
@@ -59,6 +63,7 @@ function expectCleared(owner: string | null) {
 beforeEach(() => {
   useContactsStore.setState(useContactsStore.getInitialState());
   identityCallback = null;
+  resetMirrorCache.mockClear();
 });
 
 describe('contacts are cleared when the identity changes', () => {
@@ -69,6 +74,7 @@ describe('contacts are cleared when the identity changes', () => {
     act(() => identityCallback!({ pubkey: DAVE }));
 
     expectCleared(DAVE);
+    expect(resetMirrorCache).toHaveBeenCalled();
   });
 
   it('an identity change to the same key leaves its list alone', () => {
@@ -99,5 +105,6 @@ describe('contacts are cleared when the identity changes', () => {
     });
 
     expectCleared(null);
+    expect(resetMirrorCache).toHaveBeenCalled();
   });
 });

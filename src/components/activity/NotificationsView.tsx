@@ -14,6 +14,7 @@ import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
 import { NOTIFICATION_VERB, showsContent } from '@/services/activity/notificationKinds';
 import { profilePath, notePath, abbreviate, encodeProfile, useNdk, type NDKFilter } from '@/services/nostr';
 import { NoteContent } from '@/components/social/NoteContent';
+import { CustomEmoji } from '@/components/social/CustomEmoji';
 import type { Mention } from '@/types/activity';
 
 /** Truncate note content for a compact referenced-note preview. */
@@ -195,10 +196,16 @@ function NotificationRow({ item, name, target, refContent, onMarkRead }: Notific
       {/* Reaction: show the emoji, then a preview of what it landed on. */}
       {item.type === 'reaction' && (
         <div className="mt-1.5 space-y-1">
-          {item.content && (
+          {item.customEmoji ? (
             <span className="text-base leading-none" aria-label="reaction">
-              {item.content}
+              <CustomEmoji shortcode={item.customEmoji.shortcode} url={item.customEmoji.url} />
             </span>
+          ) : (
+            item.content && (
+              <span className="text-base leading-none" aria-label="reaction">
+                {item.content}
+              </span>
+            )
           )}
           {refContent && (
             <p className="text-xs text-cloistr-light/50 line-clamp-2">

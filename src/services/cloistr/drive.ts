@@ -1,6 +1,8 @@
 /**
  * @fileoverview Drive API client
- * Handles file and folder management with Blossom auth
+ * Lists files and folders and makes folders. Deliberately has no delete: Stash's
+ * routes remove the bytes, or the folder's record, without the trash and without
+ * Stash's own record of the file, which only its owner can change, in Stash.
  */
 
 import { config } from '@/config/environment';
@@ -9,19 +11,28 @@ import type { UnsignedEvent } from 'nostr-tools';
 import { signNip98 } from '@/services/nip98';
 import type { DriveFile, DriveFolder, StorageQuota, FileShare, PublicLink } from '@/types/drive';
 
-/** Blossom auth event kind */
-const BLOSSOM_AUTH_KIND = 24242;
-
 /** Convert snake_case API response to camelCase */
 function mapFile(f: Record<string, unknown>): DriveFile {
   return {
     sha256: f.sha256 as string,
     name: f.name as string,
     size: f.size as number,
-    mimeType: (f.mime_type ?? f.mimeType) as string,
+    // The API can omit the type; an undefined here crashed the Files page.
+    mimeType: typeof (f.mime_type ?? f.mimeType) === 'string' && (f.mime_type ?? f.mimeType)
+      ? (f.mime_type ?? f.mimeType) as string
+      : 'application/octet-stream',
     folderId: (f.folder_id ?? f.folderId ?? '') as string,
     createdAt: (f.created_at ?? f.createdAt) as number,
+    encrypted: f.encrypted === true,
   };
+}
+
+/**
+ * Stash lists what is in its trash too, marked, and the saved states of open
+ * documents, which have no file behind them.
+ */
+function isFile(f: Record<string, unknown>): boolean {
+  return Boolean(f.sha256) && !f.deleted_at;
 }
 
 function mapFolder(f: Record<string, unknown>): DriveFolder {
@@ -85,7 +96,7 @@ export class DriveNotSigned extends Error {
 export type AuthSigner = SignerInterface;
 
 /**
- * Drive API client with Blossom authentication
+ * Drive API client
  */
 export class DriveClient {
   private readonly baseUrl: string;
@@ -121,34 +132,6 @@ export class DriveClient {
     return fetch(url, { headers: { Authorization: await this.nip98(url, 'GET', signer ?? this.signer) } });
   }
 
-  /**
-   * Blossom auth header, for the blob routes only. A delete must name the
-   * blob in an x tag, or stash refuses it.
-   */
-  private async getAuthHeader(action: string, sha256?: string): Promise<string> {
-    if (!this.signer) {
-      throw new Error('No signer configured');
-    }
-
-    const pubkey = await this.signer.getPublicKey();
-    const now = Math.floor(Date.now() / 1000);
-
-    const event: UnsignedEvent = {
-      kind: BLOSSOM_AUTH_KIND,
-      pubkey,
-      created_at: now,
-      tags: [
-        ['t', action],
-        ...(sha256 ? [['x', sha256.toLowerCase()]] : []),
-        ['expiration', String(now + 600)],
-      ],
-      content: '',
-    };
-
-    const signedEvent = await this.signer.signEvent(event);
-    return `Nostr ${btoa(JSON.stringify(signedEvent))}`;
-  }
-
   /** List the signed-in user's files (owner only: the request is signed). */
   async listFiles(pubkey: string, folderId?: string, signer?: SignerInterface | null): Promise<DriveFile[]> {
     const params = new URLSearchParams({ pubkey });
@@ -162,7 +145,7 @@ export class DriveClient {
     }
 
     const data = await response.json();
-    return (data.files || []).map(mapFile);
+    return ((data.files || []) as Record<string, unknown>[]).filter(isFile).map(mapFile);
   }
 
   /** List folders for a pubkey */
@@ -232,52 +215,6 @@ export class DriveClient {
     }
 
     return mapFolder(await response.json());
-  }
-
-  /** Delete a folder */
-  async deleteFolder(folderId: string): Promise<void> {
-    const authHeader = await this.nip98(`${this.baseUrl}/api/folders/${folderId}`, 'DELETE');
-    const pubkey = await this.signer!.getPublicKey();
-    const now = Math.floor(Date.now() / 1000);
-
-    const event: UnsignedEvent = {
-      kind: 5,
-      pubkey,
-      created_at: now,
-      tags: [['e', folderId]],
-      content: '',
-    };
-
-    const signedEvent = await this.signer!.signEvent(event);
-
-    const response = await fetch(`${this.baseUrl}/api/folders/${folderId}`, {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: authHeader,
-      },
-      body: JSON.stringify(signedEvent),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to delete folder: ${response.statusText}`);
-    }
-  }
-
-  /** Delete a file */
-  async deleteFile(sha256: string): Promise<void> {
-    const authHeader = await this.getAuthHeader('delete', sha256);
-
-    const response = await fetch(`${this.baseUrl}/api/files/${sha256}`, {
-      method: 'DELETE',
-      headers: {
-        'X-Blossom-Auth': authHeader,
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to delete file: ${response.statusText}`);
-    }
   }
 
   /** Get storage quota */

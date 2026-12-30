@@ -16,10 +16,21 @@ import { bytesToHex } from 'nostr-tools/utils';
 import { nip44 } from 'nostr-tools';
 import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { useAuthStore } from '@/stores/authStore';
 import { type ThreadKeyStore } from './threadKeyStore';
+import { noteInvitation } from './useThreadsList';
 import { useThreadKeyStore } from './useThreadKeyStore';
 import { saveThreadKey, type StorageAdapter } from './threadKeyPersistence';
 import { signerHandoffBuckets } from './signerEcdh';
+import {
+  openTriedWraps,
+  nowSeconds,
+  isNotAddressedToUs,
+  wrapVerifies,
+  wrapExpiry,
+  forgetOtherUsers,
+  type TriedWraps,
+} from './triedWraps';
 import { loadDismissed, saveDismissed } from './pendingKeyOffers';
 import {
   getWindowId,
@@ -34,6 +45,7 @@ import {
   tryUnwrapMessage,
   tryUnwrapHandoff,
   parseHandoffPayload,
+  openSealedHandoff,
   type UnwrappedMessage,
   type UnwrappedHandoff,
 } from './giftWrap';
@@ -71,11 +83,20 @@ export interface BucketReaderReturn {
   acceptHandoff: (wrapId: string) => void;
   /** Refuse the offered key; it is not offered again on this device. */
   dismissHandoff: (wrapId: string) => void;
+  /**
+   * True when this reader could not look for hand-offs at all: a signer user
+   * whose signer cannot work out the hand-off buckets. Then "no offers" means
+   * "never looked", and the screen has to say so rather than "no threads".
+   */
+  handoffLookupUnavailable: boolean;
   isLoading: boolean;
   error: string | null;
   refresh: () => void;
   debug: BucketReaderDebug;
 }
+
+/** How long to wait for the relays to finish before showing what has arrived. */
+export const EOSE_FALLBACK_MS = 10_000;
 
 /**
  * Compute the real buckets a reader needs for a given window.
@@ -103,6 +124,20 @@ export function computeRealBuckets(
   return Array.from(buckets);
 }
 
+function persistKey(
+  threadPubkey: string,
+  secretHex: string,
+  ownerPk: string,
+  encryptFn: (pk: string, pt: string) => Promise<string>,
+  threadId?: string,
+): void {
+  let storage: StorageAdapter | null = null;
+  try { storage = localStorage; } catch { /* unavailable */ }
+  if (storage) {
+    saveThreadKey(threadPubkey, secretHex, ownerPk, encryptFn, storage, threadId || undefined).catch(() => {});
+  }
+}
+
 /**
  * Subscribe to bucketed gift wraps and trial-decrypt them.
  */
@@ -112,6 +147,9 @@ export function useBucketReader(
 ): BucketReaderReturn {
   const { subscribe, isConnected } = useNdk();
   const { signer } = useAuth();
+  // A NIP-07 extension keeps one signer object across an account switch, so
+  // the signed-in pubkey is what says the reader is someone else now.
+  const signedInPubkey = useAuthStore((s) => s.pubkey);
   const keyStore = useThreadKeyStore();
 
   const [messages, setMessages] = useState<UnwrappedMessage[]>([]);
@@ -130,16 +168,23 @@ export function useBucketReader(
   });
 
   const [pendingHandoffs, setPendingHandoffs] = useState<PendingHandoff[]>([]);
+  const [handoffLookupUnavailable, setHandoffLookupUnavailable] = useState(false);
 
   const messagesRef = useRef(new Map<string, UnwrappedMessage>());
   const handoffsRef = useRef(new Map<string, UnwrappedHandoff>());
   const pendingRef = useRef(
-    new Map<string, { handoff: PendingHandoff; ownerPk: string; encryptFn: (pk: string, pt: string) => Promise<string> }>(),
+    new Map<string, {
+      handoff: PendingHandoff;
+      ownerPk: string;
+      encryptFn: (pk: string, pt: string) => Promise<string>;
+      /** Wrap ids of re-sent hand-offs for the same thread. */
+      copies: string[];
+    }>(),
   );
   const subRef = useRef<{ unsubscribe: () => void } | null>(null);
   // Who the pending offers were addressed to. A restart for the window timer
   // or a new key keeps them on screen; only a different reader drops them.
-  const pendingForRef = useRef<{ recipientSecret: Uint8Array | null; signer: unknown } | null>(null);
+  const pendingForRef = useRef<{ recipientSecret: Uint8Array | null; signer: unknown; pubkey: string | null } | null>(null);
 
   const canSubscribe = Boolean(subscribe && isConnected);
   const granterKey = granterPubkeys.slice().sort().join(',');
@@ -151,11 +196,26 @@ export function useBucketReader(
     messagesRef.current.clear();
     handoffsRef.current.clear();
     const prevReader = pendingForRef.current;
-    if (!prevReader || prevReader.recipientSecret !== recipientSecret || prevReader.signer !== signer) {
+    if (
+      !prevReader ||
+      prevReader.recipientSecret !== recipientSecret ||
+      prevReader.signer !== signer ||
+      prevReader.pubkey !== signedInPubkey
+    ) {
       pendingRef.current.clear();
       setPendingHandoffs([]);
     }
-    pendingForRef.current = { recipientSecret, signer };
+    pendingForRef.current = { recipientSecret, signer, pubkey: signedInPubkey };
+    // An offer made before the saved key finished restoring (a reload restores
+    // keys through a signer round trip) is for a key now held: withdraw it.
+    let withdrew = false;
+    for (const [wrapId, p] of pendingRef.current) {
+      if (keyStore.get(p.handoff.threadPubkey)) {
+        pendingRef.current.delete(wrapId);
+        withdrew = true;
+      }
+    }
+    if (withdrew) setPendingHandoffs(Array.from(pendingRef.current.values(), (p) => p.handoff));
     setMessages([]);
     setHandoffs([]);
     setIsFetching(true);
@@ -170,6 +230,10 @@ export function useBucketReader(
     // only open a wrap through a signer round trip, so we try that only for
     // wraps in these buckets, never for every message-bucket wrap.
     const handoffBuckets = new Set<string>();
+    // Opened on the first hand-off a signer user has to ask about: one signer
+    // decrypt per load, instead of one per wrap already ruled out. Per owner:
+    // what one account ruled out says nothing about another's hand-offs.
+    const triedLists = new Map<string, Promise<TriedWraps>>();
     if (recipientSecret) {
       for (const w of [currWindow, prevWindow]) {
         for (const g of granterPubkeys) handoffBuckets.add(computeHandoffBucket(ecdhHex(recipientSecret, g), w));
@@ -187,12 +251,43 @@ export function useBucketReader(
       if (keyStore.get(threadPubkey)) {
         handoffsRef.current.set(handoff.wrapId, handoff);
         setHandoffs(Array.from(handoffsRef.current.values()));
+        if (handoff.verified && handoff.owner) {
+          noteInvitation(threadPubkey, { name: handoff.name, owner: handoff.owner, root: handoff.root, status: handoff.status });
+        }
+        // A key saved before names were kept: save it again WITH the name, once,
+        // so the thread is still found after this hand-off leaves the relays.
+        if (handoff.threadId && keyStore.setName(threadPubkey, handoff.threadId)) {
+          persistKey(threadPubkey, handoff.threadSecretHex, ownerPk, encryptFn, handoff.threadId);
+        }
         return;
       }
       if (loadDismissed().has(handoff.wrapId) || pendingRef.current.has(handoff.wrapId)) return;
-      pendingRef.current.set(handoff.wrapId, { handoff: { ...handoff, threadPubkey }, ownerPk, encryptFn });
+      // The kit re-sends a thread's hand-off. One offer per thread: further
+      // copies ride along on the first, so accepting or dismissing it settles
+      // them all instead of the next identical card taking its place.
+      for (const p of pendingRef.current.values()) {
+        if (p.handoff.threadPubkey === threadPubkey) {
+          p.copies.push(handoff.wrapId);
+          return;
+        }
+      }
+      pendingRef.current.set(handoff.wrapId, { handoff: { ...handoff, threadPubkey }, ownerPk, encryptFn, copies: [] });
       setPendingHandoffs(Array.from(pendingRef.current.values(), (p) => p.handoff));
     };
+
+    // Which held keys own each subscribed bucket. A wrap sits in its thread's
+    // bucket, so only those keys can open it; a decoy matches none and costs
+    // nothing. Trying every key on every wrap froze the page for a user with
+    // fifteen threads.
+    const keysByBucket = new Map<string, Array<[string, Uint8Array]>>();
+    for (const [threadPubkey, threadSk] of keyStore.entries()) {
+      for (const w of [currWindow, prevWindow]) {
+        const b = computeThreadBucket(bytesToHex(threadSk), w);
+        const list = keysByBucket.get(b) ?? [];
+        if (!list.some(([pk]) => pk === threadPubkey)) list.push([threadPubkey, threadSk]);
+        keysByBucket.set(b, list);
+      }
+    }
 
     const realCurr = computeRealBuckets(keyStore, currWindow, recipientSecret, granterPubkeys);
     const realPrev = computeRealBuckets(keyStore, prevWindow, recipientSecret, granterPubkeys);
@@ -209,14 +304,15 @@ export function useBucketReader(
           onEvent: (event: NDKEvent) => {
             if (messagesRef.current.has(event.id) || handoffsRef.current.has(event.id)) return;
 
-            const msg = tryUnwrapMessage(
+            const bucket = event.tags.find((t) => t[0] === 't')?.[1];
+            const candidates = (bucket && keysByBucket.get(bucket)) || [];
+            const msg = candidates.length === 0 ? null : tryUnwrapMessage(
               { id: event.id, pubkey: event.pubkey, content: event.content, tags: event.tags, created_at: event.created_at },
-              keyStore,
+              { entries: () => candidates.values() },
             );
             if (msg) {
               messagesRef.current.set(msg.wrapId, msg);
               setMessages(Array.from(messagesRef.current.values()));
-              setIsFetching(false);
               return;
             }
 
@@ -235,30 +331,75 @@ export function useBucketReader(
               // Signer (NIP-46) users hold no raw key: open the hand-off through
               // the signer. Until 2026-09-28 this branch did not exist, so every
               // signer user's hand-off was found and silently dropped.
-              const bucket = event.tags.find((t) => t[0] === 't')?.[1];
               if (bucket && handoffBuckets.has(bucket)) {
                 const decrypt = signer.nip44Decrypt.bind(signer);
                 const encrypt = signer.nip44Encrypt.bind(signer);
                 void (async () => {
                   try {
-                    const plaintext = await decrypt(event.pubkey, event.content);
-                    const handoff = parseHandoffPayload(plaintext, event.id, granterPubkeys);
-                    if (!handoff) return;
                     const ownerPk = await signer.getPublicKey();
+                    // The bucket is shared, so most wraps here are other
+                    // people's; one the signer already ruled out costs nothing.
+                    let triedList = triedLists.get(ownerPk);
+                    if (!triedList) {
+                      triedList = openTriedWraps(
+                        ownerPk,
+                        { encrypt, decrypt },
+                        nowSeconds,
+                        () => useAuthStore.getState().pubkey === ownerPk,
+                      );
+                      triedLists.set(ownerPk, triedList);
+                    }
+                    const tried = await triedList;
+                    if (tried.has(event.id)) return;
+                    let plaintext: string;
+                    try {
+                      plaintext = await decrypt(event.pubkey, event.content);
+                    } catch (e) {
+                      // Remember only a definite "not yours" on a wrap that is
+                      // exactly as signed. A timeout or refusal is asked again,
+                      // and a damaged copy of our own hand-off must not hide
+                      // the real one, which shares its id.
+                      const raw = {
+                        id: event.id,
+                        pubkey: event.pubkey,
+                        created_at: event.created_at ?? 0,
+                        kind: event.kind ?? 0,
+                        tags: event.tags,
+                        content: event.content,
+                        sig: event.sig ?? '',
+                      };
+                      if (isNotAddressedToUs(e) && wrapVerifies(raw)) tried.record(event.id, wrapExpiry(raw));
+                      return;
+                    }
+                    const handoff =
+                      parseHandoffPayload(plaintext, event.id, granterPubkeys) ??
+                      (await openSealedHandoff(plaintext, event.id, decrypt, granterPubkeys));
+                    if (!handoff) return;
                     acceptHandoff(handoff, ownerPk, encrypt);
                   } catch {
-                    // Not addressed to us (shared bucket) or the signer refused.
+                    // The signer could not say who we are; try again next load.
                   }
                 })();
               }
             }
-
+          },
+          // Loading ends when the relays have sent what they hold, never on the
+          // first event: most wraps here are decoys or other threads' messages,
+          // and ending on one showed 'No threads yet' while threads were still
+          // arriving. A relay that never finishes is cut off after a bound.
+          onEose: () => {
+            clearTimeout(eoseFallback);
             setIsFetching(false);
           },
-          onEose: () => setIsFetching(false),
         }, { closeOnEose: false });
+        const eoseFallback = setTimeout(() => setIsFetching(false), EOSE_FALLBACK_MS);
 
-        subRef.current = { unsubscribe: () => subscription.stop() };
+        subRef.current = {
+          unsubscribe: () => {
+            clearTimeout(eoseFallback);
+            subscription.stop();
+          },
+        };
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Bucket subscription failed');
         setIsFetching(false);
@@ -276,11 +417,14 @@ export function useBucketReader(
         granterCount: granterPubkeys.length,
         windowId: currWindow,
       }));
+      // Another key signed in on this browser: its tried list is not ours to keep.
+      signer.getPublicKey().then(forgetOtherUsers, () => {});
       Promise.all([
         signerHandoffBuckets(signer, granterPubkeys, currWindow),
         signerHandoffBuckets(signer, granterPubkeys, prevWindow),
       ]).then(([currHB, prevHB]) => {
         const allHB = [...currHB, ...prevHB];
+        setHandoffLookupUnavailable(allHB.length === 0);
         for (const b of allHB) handoffBuckets.add(b);
         const allReal = Array.from(new Set([...localReal, ...allHB]));
         setDebug(prev => ({
@@ -291,6 +435,7 @@ export function useBucketReader(
         }));
         doSubscribe(allReal);
       }).catch((e) => {
+        setHandoffLookupUnavailable(true);
         setDebug(prev => ({
           ...prev,
           signerError: e instanceof Error ? e.message : String(e),
@@ -300,6 +445,7 @@ export function useBucketReader(
       return;
     }
 
+    setHandoffLookupUnavailable(false);
     setDebug(prev => ({
       ...prev,
       hasSigner: !!signer,
@@ -311,7 +457,7 @@ export function useBucketReader(
 
     doSubscribe(localReal);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canSubscribe, subscribe, recipientSecret, signer, granterKey, keyStore]);
+  }, [canSubscribe, subscribe, recipientSecret, signer, signedInPubkey, granterKey, keyStore]);
 
   useEffect(() => {
     const timeoutId = setTimeout(() => startSubscription(), 0);
@@ -346,21 +492,23 @@ export function useBucketReader(
     const { handoff, ownerPk, encryptFn } = entry;
     pendingRef.current.delete(wrapId);
     setPendingHandoffs(Array.from(pendingRef.current.values(), (p) => p.handoff));
+    if (handoff.verified) {
+      noteInvitation(handoff.threadPubkey, { name: handoff.name ?? '', owner: handoff.owner, root: handoff.root, status: handoff.status });
+    }
+    if (handoff.threadId) keyStore.setName(handoff.threadPubkey, handoff.threadId);
     keyStore.set(handoff.threadPubkey, hexToBytes(handoff.threadSecretHex));
     handoffsRef.current.set(wrapId, handoff);
     setHandoffs(Array.from(handoffsRef.current.values()));
-    let storage: StorageAdapter | null = null;
-    try { storage = localStorage; } catch { /* unavailable */ }
-    if (storage) {
-      saveThreadKey(handoff.threadPubkey, handoff.threadSecretHex, ownerPk, encryptFn, storage).catch(() => {});
-    }
+    persistKey(handoff.threadPubkey, handoff.threadSecretHex, ownerPk, encryptFn, handoff.threadId);
     setRefreshKey((k) => k + 1);
   }, [keyStore]);
 
   const dismissPending = useCallback((wrapId: string) => {
+    const entry = pendingRef.current.get(wrapId);
     pendingRef.current.delete(wrapId);
     setPendingHandoffs(Array.from(pendingRef.current.values(), (p) => p.handoff));
     saveDismissed(wrapId);
+    for (const copy of entry?.copies ?? []) saveDismissed(copy);
   }, []);
 
   return {
@@ -369,6 +517,7 @@ export function useBucketReader(
     pendingHandoffs,
     acceptHandoff: acceptPending,
     dismissHandoff: dismissPending,
+    handoffLookupUnavailable,
     isLoading: canSubscribe && isFetching,
     error,
     refresh,

@@ -16,11 +16,22 @@
  * already heard about.
  */
 
+import type { MediaAttachment } from '@/types/social';
+
 const SCHEME_OK = /^https?:\/\//i;
 
 /** Extensions we will render inline. */
 const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|bmp|svg)(\?|#|$)/i;
 const VIDEO_EXT = /\.(mp4|webm|ogg|mov|m4v)(\?|#|$)/i;
+
+/**
+ * A Blossom blob address with no extension: the whole path is one sha256.
+ *
+ * Whole path, not "contains a hash": a block explorer's /tx/<hash> is a page.
+ * Checked by shape alone, because asking the host what the file is would
+ * already be contacting a stranger's server.
+ */
+const BLOSSOM_HASH_PATH = /^\/[0-9a-f]{64}$/i;
 
 /**
  * NIP-19 entities, with or without a `nostr:` prefix.
@@ -36,13 +47,93 @@ const URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
 /** `#tag`, not preceded by a word character so `C#` and `#1` behave. */
 const HASHTAG = /(^|\s)#([\p{L}\p{N}_-]{1,64})/gu;
 
+/** A bare NIP-19 id, the part njump.me/primal.net wrap in a path segment. */
+const WRAPPED_NOSTR_ID = /^(npub|nprofile|note|nevent|naddr)1[023456789acdefghjklmnpqrstuvwxyz]+$/i;
+
+/**
+ * njump.me/<id> or primal.net/e|p/<id> wrap a NIP-19 id in an ordinary-looking
+ * URL (R8). Extracted here, before the generic link classification, so the
+ * rest of the pipeline treats it exactly like a bare `nostr:` reference --
+ * EntityView does not know or care that the id arrived wrapped in a URL.
+ *
+ * Exact hostname match only (primal.net also answers on www): `njump.me.evil.com` and `www.njump.me` are not
+ * this host, by design -- a wrapper host gets to decide what it wraps, and a
+ * look-alike domain is not that host.
+ */
+function wrappedEntityId(host: string, pathname: string): string | null {
+  if (host === 'njump.me') {
+    const id = pathname.slice(1).split('/')[0];
+    return WRAPPED_NOSTR_ID.test(id) ? id : null;
+  }
+  if (host === 'primal.net' || host === 'www.primal.net') {
+    const [kind, id] = pathname.slice(1).split('/');
+    return (kind === 'e' || kind === 'p') && id && WRAPPED_NOSTR_ID.test(id) ? id : null;
+  }
+  return null;
+}
+
+/**
+ * Video-sharing hosts that get a click-to-load card instead of a bare link
+ * (R4/R5). Nothing -- not even a thumbnail -- is requested from any of these
+ * until the viewer clicks; a thumbnail is a stranger's server learning a
+ * viewer opened this post just as much as the full page would be.
+ */
+interface VideoHost {
+  label: string;
+  test: (host: string) => boolean;
+  /** Only YouTube gets an actual embed; the rest link out on click. */
+  embed: boolean;
+}
+
+const VIDEO_HOSTS: VideoHost[] = [
+  { label: 'YouTube video', test: (h) => h === 'youtu.be' || h === 'youtube.com' || h.endsWith('.youtube.com'), embed: true },
+  { label: 'Vimeo video', test: (h) => h === 'vimeo.com' || h.endsWith('.vimeo.com'), embed: false },
+  { label: 'Rumble video', test: (h) => h === 'rumble.com' || h.endsWith('.rumble.com'), embed: false },
+  { label: 'Odysee video', test: (h) => h === 'odysee.com' || h.endsWith('.odysee.com'), embed: false },
+  { label: 'Twitch', test: (h) => h === 'twitch.tv' || h.endsWith('.twitch.tv'), embed: false },
+];
+
+/** 11 characters of [A-Za-z0-9_-] -- anything else is not a real YouTube video id, and must never reach an iframe src. */
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** Null for a channel, playlist, or any other YouTube URL that names no single video. */
+function extractYouTubeId(url: URL): string | null {
+  if (url.hostname.toLowerCase() === 'youtu.be') {
+    const id = url.pathname.slice(1).split('/')[0];
+    return YOUTUBE_ID.test(id) ? id : null;
+  }
+  const v = url.searchParams.get('v');
+  if (v && YOUTUBE_ID.test(v)) return v;
+  const embed = url.pathname.match(/^\/(?:embed|shorts|live)\/([^/?#]+)/);
+  return embed && YOUTUBE_ID.test(embed[1]) ? embed[1] : null;
+}
+
+/**
+ * Cloistr's own subdomains (R9), keyed by the FULL hostname so
+ * `evil-cloistr.xyz` and `docs.cloistr.xyz.evil.com` never match -- only the
+ * exact string wins.
+ */
+const CLOISTR_SERVICES: Record<string, { label: string; icon: string }> = {
+  'pages.cloistr.xyz': { label: 'Cloistr Pages', icon: 'file-text' },
+  'stash.cloistr.xyz': { label: 'Stash', icon: 'folder' },
+  'tasks.cloistr.xyz': { label: 'Tasks', icon: 'check-square' },
+  'docs.cloistr.xyz': { label: 'Docs', icon: 'file' },
+  'files.cloistr.xyz': { label: 'Files', icon: 'paperclip' },
+  'drive.cloistr.xyz': { label: 'Drive', icon: 'hard-drive' },
+};
+
 export type Segment =
   | { type: 'text'; value: string }
   | { type: 'link'; href: string; label: string }
-  | { type: 'image'; src: string }
+  /** `guessed`: only the URL's shape says image, so a failed load is not "a broken picture". */
+  | { type: 'image'; src: string; guessed?: true }
   | { type: 'video'; src: string }
   | { type: 'entity'; id: string }
-  | { type: 'hashtag'; tag: string };
+  | { type: 'hashtag'; tag: string }
+  /** YouTube/Vimeo/Rumble/Odysee/Twitch. `embedUrl` is set only when the id was validated (YouTube). */
+  | { type: 'video-embed'; href: string; host: string; embedUrl?: string }
+  /** One of Cloistr's own subdomains. Built from the URL string alone -- nothing fetched. */
+  | { type: 'cloistr'; href: string; label: string; icon: string };
 
 interface Match {
   start: number;
@@ -62,11 +153,83 @@ export function isSafeUrl(url: string): boolean {
   }
 }
 
-/** Classify a safe URL by what it points at. */
-export function classifyUrl(url: string): 'image' | 'video' | 'link' {
+/**
+ * Classify a safe URL by what it points at.
+ *
+ * The author's own description (the `m` field of an imeta tag) wins over the
+ * URL: it is the only thing that can say an extensionless file is a video.
+ */
+export function classifyUrl(url: string, mimeType?: string): 'image' | 'video' | 'link' {
+  if (mimeType?.startsWith('image/')) return 'image';
+  if (mimeType?.startsWith('video/')) return 'video';
   if (IMAGE_EXT.test(url)) return 'image';
   if (VIDEO_EXT.test(url)) return 'video';
-  return 'link';
+  if (mimeType) return 'link'; // described as something we do not show inline
+  return isBareHash(url) ? 'image' : 'link';
+}
+
+/** A bare hash is probably an image, but may be a video, a PDF or ciphertext. */
+function isBareHash(url: string): boolean {
+  try {
+    return BLOSSOM_HASH_PATH.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** The media a post describes in its NIP-92 `imeta` tags. */
+export function describedMedia(tags: string[][]): MediaAttachment[] {
+  const media: MediaAttachment[] = [];
+  for (const tag of tags) {
+    if (tag[0] !== 'imeta') continue;
+    const url = tag.find((t) => t.startsWith('url '))?.slice(4).trim();
+    if (!url || !isSafeUrl(url) || media.some((m) => m.url === url)) continue;
+    media.push({ url, mimeType: tag.find((t) => t.startsWith('m '))?.slice(2).trim().toLowerCase() });
+  }
+  return media;
+}
+
+function urlSegment(url: string, mimeType?: string): Segment {
+  const kind = classifyUrl(url, mimeType);
+  if (kind === 'image') {
+    return !mimeType && isBareHash(url) ? { type: 'image', src: url, guessed: true } : { type: 'image', src: url };
+  }
+  if (kind === 'video') {
+    return { type: 'video', src: url };
+  }
+
+  // Not media (an image on files.cloistr.xyz already returned above -- an
+  // extension or imeta tag wins over the hostname). Check the more specific
+  // non-media card types before falling back to a plain link.
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { type: 'link', href: url, label: displayUrl(url) };
+  }
+  const host = parsed.hostname.toLowerCase();
+
+  const wrapped = wrappedEntityId(host, parsed.pathname);
+  if (wrapped) return { type: 'entity', id: wrapped };
+
+  const video = VIDEO_HOSTS.find((v) => v.test(host));
+  if (video) {
+    if (video.embed) {
+      const id = extractYouTubeId(parsed);
+      // A YouTube URL with no video id -- a channel, a playlist -- stays an
+      // ordinary link; there is nothing to load on click.
+      if (id) return { type: 'video-embed', href: url, host: video.label, embedUrl: `https://www.youtube-nocookie.com/embed/${id}` };
+    } else {
+      return { type: 'video-embed', href: url, host: video.label };
+    }
+  }
+
+  const cloistr = CLOISTR_SERVICES[host];
+  if (cloistr) return { type: 'cloistr', href: url, label: cloistr.label, icon: cloistr.icon };
+
+  // twitter.com/x.com and every other ordinary page: the generic link card,
+  // deliberately -- it already satisfies "label only, no fetch" (R6).
+  return { type: 'link', href: url, label: displayUrl(url) };
 }
 
 /**
@@ -114,26 +277,27 @@ export function displayUrl(url: string, max = 48): string {
  * Overlapping matches are resolved by taking the EARLIEST, then the LONGEST.
  * Without that, a URL containing something that looks like a hashtag would be
  * torn in half and rendered as two broken pieces.
+ *
+ * `media` is what the post's imeta tags describe (see describedMedia). It is
+ * the only other source of media, so each file is classified once, here. A
+ * described file the text never mentions is added at the end.
  */
-export function parseNoteContent(content: string): Segment[] {
-  if (!content) return [];
+export function parseNoteContent(content: string, media: MediaAttachment[] = []): Segment[] {
+  if (!content && media.length === 0) return [];
 
+  const mimeByUrl = new Map(media.map((m) => [m.url, m.mimeType]));
+  const inText = new Set<string>();
   const matches: Match[] = [];
 
   for (const m of content.matchAll(URL_PATTERN)) {
     const raw = trimTrailingPunctuation(m[0]);
     if (!isSafeUrl(raw)) continue;
 
-    const kind = classifyUrl(raw);
+    inText.add(raw);
     matches.push({
       start: m.index,
       end: m.index + raw.length,
-      segment:
-        kind === 'image'
-          ? { type: 'image', src: raw }
-          : kind === 'video'
-            ? { type: 'video', src: raw }
-            : { type: 'link', href: raw, label: displayUrl(raw) },
+      segment: urlSegment(raw, mimeByUrl.get(raw)),
     });
   }
 
@@ -176,6 +340,13 @@ export function parseNoteContent(content: string): Segment[] {
     segments.push({ type: 'text', value: content.slice(cursor) });
   }
 
+  for (const m of media) {
+    if (inText.has(m.url) || !isSafeUrl(m.url)) continue;
+    const segment = urlSegment(m.url, m.mimeType);
+    if (segment.type === 'link' && segments.length > 0) segments.push({ type: 'text', value: '\n' });
+    segments.push(segment);
+  }
+
   return segments;
 }
 
@@ -187,8 +358,8 @@ export function parseNoteContent(content: string): Segment[] {
  * and video segments are rendered inline by the Media block and should not get
  * a duplicate card.
  */
-export function firstLinkUrl(content: string): string | null {
-  const segments = parseNoteContent(content);
+export function firstLinkUrl(content: string, media: MediaAttachment[] = []): string | null {
+  const segments = parseNoteContent(content, media);
   for (const s of segments) {
     if (s.type === 'link') return s.href;
   }

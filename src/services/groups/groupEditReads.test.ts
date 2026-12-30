@@ -176,3 +176,37 @@ describe('guards the tests above do not reach on their own', () => {
     expect(relay.published).toEqual([]);
   });
 });
+
+describe('when no relay answered', () => {
+  // fetch resolves empty both ways; read says which it was.
+  const silent = (events: Partial<Event>[]) => ({ ...relayWith(events), read: async () => ({ events: events as Event[], answeredBy: 0 }) });
+
+  it.each([
+    ['adding a member', (r: RelayClient) => addGroupMember(signer, r, GROUP, BOB)],
+    ['changing permissions', (r: RelayClient) => setGroupPermissions(signer, r, GROUP, BOB, ['add-user'])],
+    ['editing the details', (r: RelayClient) => updateGroupMetadata(signer, r, GROUP, { name: 'Renamed' })],
+  ])('%s publishes nothing, even over what was cached', async (_what, edit) => {
+    const relay = silent([metadata, admins, members]);
+    expect((await edit(relay)).ok).toBe(false);
+    expect(relay.published).toEqual([]);
+  });
+
+  it('and goes ahead when one did', async () => {
+    const all = [metadata, admins, members];
+    const relay = { ...relayWith([]), read: async () => ({ events: all as Event[], answeredBy: 1 }) };
+    expect((await addGroupMember(signer, relay, GROUP, BOB)).ok).toBe(true);
+    expect(pTags(relay.published[0]).sort()).toEqual([OWNER, CAROL, BOB].sort());
+  });
+});
+
+describe('after a transfer', () => {
+  it("the new owner's first edit keeps the project private, and is not itself a transfer", async () => {
+    const old = OWNER.replace(/.$/, '0');
+    const group = `my-project-${old.slice(0, 16)}-0a0b0c0d`;
+    const was = { ...ev(GROUP_METADATA_KIND, [], old, 500), tags: [['d', group], ['name', 'P'], ['private'], ['closed'], ['relay', 'wss://r'], ['transfer-to', BOB]] };
+    const relay = relayWith([was]);
+    const bob = { ...signer, getPublicKey: async () => BOB };
+    expect((await updateGroupMetadata(bob, relay, group, { name: 'Renamed' })).ok).toBe(true);
+    expect(relay.published[0].tags).toEqual([['d', group], ['private'], ['closed'], ['relay', 'wss://r'], ['name', 'Renamed']]);
+  });
+});

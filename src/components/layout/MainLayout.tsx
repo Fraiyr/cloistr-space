@@ -3,10 +3,13 @@ import { AppShell, AppShellToggle } from '@cloistr/ui/components';
 import { config } from '@/config/environment';
 import { Header as UnifiedHeader, Footer } from '@cloistr/ui/components';
 import { SpaceNavLinks } from './SpaceNavLinks';
-import { NotificationBadge } from './NotificationBadge';
+import { SpaceNotificationProvider } from './SpaceNotifications';
 import { ToastContainer } from '@/components/common/Toast';
 import { useContactsSync } from '@/services/crdt';
 import { useRelayPrefsSync } from '@/services/nostr';
+import { useThreadKeyLoader } from '@/services/threads/useThreadKeyStore';
+import { useHandoffResender } from '@/services/threads/useThreadKeyGrant';
+import { useThreadsListSync } from '@/services/threads/useThreadsList';
 import { useAuth } from '@/components/auth/AuthProvider';
 
 /**
@@ -33,6 +36,13 @@ export function MainLayout() {
   // hardcoded default and the relay list a user curates on the Profile page is
   // never read back.
   useRelayPrefsSync();
+
+  // Restore the user's saved private-thread keys on every page, so a private
+  // thread outlives its hand-off on the relays and an admin can hand its key on.
+  useThreadKeyLoader();
+  // Send recent private-thread hand-offs again, for members who were away.
+  useHandoffResender();
+  useThreadsListSync();
 
   // Initialize contacts sync — auto-syncs on auth + connection.
   useContactsSync({
@@ -64,30 +74,29 @@ export function MainLayout() {
         <AppShellToggle />
         {/* h-dvh here so the inner flex column fills the AppShell content area. */}
         <div className="flex h-dvh flex-col bg-cloistr-dark">
-          <UnifiedHeader
-            activeServiceId="space"
-            signerUrl={config.signerUrl}
-            auth={{
-              authenticated: isAuthenticated,
-              pubkey: pubkey ?? undefined,
-              onLogout: logout,
-              // Without this the header renders NO sign-in control when logged
-              // out. Passing `auth` at all makes the shared Header treat this
-              // app as managing its own session, and its logged-out branch then
-              // renders null specifically when onSignIn is absent -- that case
-              // exists for login screens, where the page IS the form and a
-              // second Sign In button would be redundant. MainLayout wraps every
-              // route, not just the login screen, so it was taking the
-              // login-screen branch everywhere and the header lost its only
-              // affordance for signing in.
-              onSignIn: () => navigate('/login'),
-            }}
-          >
-            {/* @cloistr/ui's Header renders `children` in its right-hand
-                cluster, so this is a Space-local element in a slot the shared
-                component already provides -- no change to @cloistr/ui. */}
-            <NotificationBadge />
-          </UnifiedHeader>
+          {/* The shared Header draws its notification bell from this provider:
+              unread mentions, linking to /notifications. */}
+          <SpaceNotificationProvider>
+            <UnifiedHeader
+              activeServiceId="space"
+              signerUrl={config.signerUrl}
+              auth={{
+                authenticated: isAuthenticated,
+                pubkey: pubkey ?? undefined,
+                onLogout: logout,
+                // Without this the header renders NO sign-in control when logged
+                // out. Passing `auth` at all makes the shared Header treat this
+                // app as managing its own session, and its logged-out branch then
+                // renders null specifically when onSignIn is absent -- that case
+                // exists for login screens, where the page IS the form and a
+                // second Sign In button would be redundant. MainLayout wraps every
+                // route, not just the login screen, so it was taking the
+                // login-screen branch everywhere and the header lost its only
+                // affordance for signing in.
+                onSignIn: () => navigate('/login'),
+              }}
+            />
+          </SpaceNotificationProvider>
           <main id="main-content" className="flex-1 overflow-auto p-6">
             <Outlet />
           </main>

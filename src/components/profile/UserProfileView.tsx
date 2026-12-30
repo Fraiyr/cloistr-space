@@ -23,7 +23,7 @@ import { useNip05 } from '@/services/profile/useNip05';
 import type { Nip05State } from '@/services/profile/useNip05';
 import { useAuthorNotes } from '@/services/profile/useAuthorNotes';
 import { useFollow, FOLLOW_BLOCKED_MESSAGE } from '@/services/profile/useFollow';
-import { NoteContent } from '@/components/social/NoteContent';
+import { NoteContent, OVER_CARD_LINK } from '@/components/social/NoteContent';
 
 /**
  * Return src only when it has a safe absolute URL scheme (http or https).
@@ -214,8 +214,8 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
                   aria-label="Open this post"
                   className="absolute inset-0 z-0"
                 />
-                <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto">
-                  <NoteContent content={note.content} />
+                <div className={OVER_CARD_LINK}>
+                  <NoteContent content={note.content} media={note.media} />
                   <p className="mt-2 text-xs text-cloistr-light/40">
                     {new Date(note.createdAt * 1000).toLocaleString()}
                   </p>

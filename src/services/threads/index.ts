@@ -14,9 +14,10 @@ export {
   type ReplyTarget,
 } from './threadEvents';
 
-export { useThreads } from './useThreads';
 
-export { useAllThreads, type ThreadWithGroup, type UseAllThreadsReturn } from './useAllThreads';
+export { useAllThreads, type UseAllThreadsReturn } from './useAllThreads';
+export { admitPublicEvent, foldPublicThreads, matchesSearch, type PublicThreadItem } from './publicThreadList';
+export { createPublicThread, replyToPublicThread, archivePublicThread, type NewPublicThread } from './publicThreadService';
 export { type StandaloneThread, type StandaloneMessage } from './standaloneThreads';
 
 export {
@@ -34,7 +35,7 @@ export {
   useThreadKeyLoader,
 } from './useThreadKeyStore';
 
-export { useThreadKeyGrant } from './useThreadKeyGrant';
+export { useThreadKeyGrant, useHandoffResender } from './useThreadKeyGrant';
 
 // Bucketed blind mailbox — sealed thread read/write via kind 1059 gift wraps
 export {
@@ -85,3 +86,12 @@ export {
   signerEcdhTag,
   signerHandoffBuckets,
 } from './signerEcdh';
+
+export {
+  parseGateRequest,
+  parseGateYes,
+  signGateYes,
+  wrapGateYes,
+  type GateRequest,
+  type GateYesSigner,
+} from './gateRequest';

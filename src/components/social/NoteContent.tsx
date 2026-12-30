@@ -10,20 +10,33 @@
  * elements, so a hostile note is at worst ugly.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { parseNoteContent, type Segment } from '@/services/social/noteContent';
+import { parseNoteContent, displayUrl, type Segment } from '@/services/social/noteContent';
 import { decodeIdentifier, profilePath, notePath, abbreviate } from '@/services/nostr';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
+import { VideoLinkPreview } from './VideoLinkPreview';
+import { CloistrLinkCard } from './CloistrLinkCard';
+import { QuoteCard } from './QuoteCard';
+import type { MediaAttachment } from '@/types/social';
 
 interface Props {
   content: string;
-  /** Suppress media, for dense contexts like a reply preview. */
+  /** Media the post's imeta tags describe (Note.media). */
+  media?: MediaAttachment[];
+  /** Show media as a small link instead of inline, for dense contexts. */
   compact?: boolean;
 }
 
-export function NoteContent({ content, compact = false }: Props) {
-  const segments = useMemo(() => parseNoteContent(content), [content]);
+/**
+ * Classes for note content laid over a card-wide "open this post" link: the
+ * text lets clicks through to it, and anything interactive keeps its own.
+ */
+export const OVER_CARD_LINK =
+  'relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto [&_button]:pointer-events-auto [&_iframe]:pointer-events-auto';
+
+export function NoteContent({ content, media, compact = false }: Props) {
+  const segments = useMemo(() => parseNoteContent(content, media), [content, media]);
 
   // Mentioned pubkeys, so an npub can render as a name instead of gibberish.
   const mentioned = useMemo(() => {
@@ -50,11 +63,12 @@ export function NoteContent({ content, compact = false }: Props) {
           a long unbroken URL widening the card and then the page. */}
       <p className="whitespace-pre-wrap break-words text-sm text-cloistr-light">
         {segments.map((segment, i) => (
-          <SegmentView key={i} segment={segment} profiles={profiles} inline />
+          <SegmentView key={i} segment={segment} profiles={profiles} compact={compact} />
         ))}
       </p>
 
       {!compact && <Media segments={segments} />}
+      {!compact && <Cards segments={segments} />}
     </div>
   );
 }
@@ -62,11 +76,11 @@ export function NoteContent({ content, compact = false }: Props) {
 function SegmentView({
   segment,
   profiles,
-  inline,
+  compact,
 }: {
   segment: Segment;
   profiles: Map<string, { name?: string; displayName?: string }>;
-  inline: boolean;
+  compact: boolean;
 }) {
   switch (segment.type) {
     case 'text':
@@ -94,13 +108,41 @@ function SegmentView({
       );
 
     case 'entity':
-      return <EntityView id={segment.id} profiles={profiles} />;
+      return <EntityView id={segment.id} profiles={profiles} compact={compact} />;
 
     // Media is pulled out below the text rather than rendered mid-sentence, so
-    // it does not break the flow of a paragraph.
+    // it does not break the flow of a paragraph. A compact view has no media
+    // block, so it names the file here: a post that is only a picture would
+    // otherwise render as nothing at all.
     case 'image':
     case 'video':
-      return inline ? null : <></>;
+      return compact ? (
+        <a
+          href={segment.src}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="text-cloistr-primary hover:underline"
+        >
+          {segment.type === 'image' ? '[picture]' : '[video]'}
+        </a>
+      ) : null;
+
+    // Both are block-level cards (a <div>/<button>/<iframe> cannot nest
+    // inside this component's <p>), so the real card renders in Cards below;
+    // compact names the link here the same way image/video do above.
+    case 'video-embed':
+      return compact ? (
+        <a href={segment.href} target="_blank" rel="noopener noreferrer nofollow" className="text-cloistr-primary hover:underline">
+          {segment.host}
+        </a>
+      ) : null;
+
+    case 'cloistr':
+      return compact ? (
+        <a href={segment.href} target="_blank" rel="noopener noreferrer nofollow" className="text-cloistr-primary hover:underline">
+          {segment.label}
+        </a>
+      ) : null;
 
     default:
       return null;
@@ -110,9 +152,11 @@ function SegmentView({
 function EntityView({
   id,
   profiles,
+  compact,
 }: {
   id: string;
   profiles: Map<string, { name?: string; displayName?: string }>;
+  compact: boolean;
 }) {
   let decoded: ReturnType<typeof decodeIdentifier>;
   try {
@@ -135,6 +179,9 @@ function EntityView({
   }
 
   if (decoded?.type === 'event') {
+    // Non-compact: a block-level QuoteCard, rendered in Cards below (it
+    // cannot nest inside this component's <p>). Compact keeps the plain link.
+    if (!compact) return null;
     return (
       <Link
         to={notePath(decoded.id, decoded.relays, decoded.author)}
@@ -151,36 +198,75 @@ function EntityView({
 }
 
 function Media({ segments }: { segments: Segment[] }) {
-  const images = segments.filter((s) => s.type === 'image');
-  const videos = segments.filter((s) => s.type === 'video');
+  // Each file once, even when the text links it twice.
+  const images = new Map(segments.flatMap((s) => (s.type === 'image' ? [[s.src, s.guessed === true] as const] : [])));
+  const videos = [...new Set(segments.flatMap((s) => (s.type === 'video' ? [s.src] : [])))];
 
-  if (images.length === 0 && videos.length === 0) return null;
+  if (images.size === 0 && videos.length === 0) return null;
 
   return (
-    <div className={`grid gap-2 ${images.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-      {images.map((s) => s.type === 'image' && <RemoteImage key={s.src} src={s.src} />)}
-      {videos.map(
-        (s) =>
-          s.type === 'video' && (
-            <video
-              key={s.src}
-              src={s.src}
-              controls
-              preload="metadata"
-              className="max-h-96 w-full rounded-lg bg-black"
-            />
-          )
-      )}
+    <div className={`grid gap-2 ${images.size > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+      {[...images].map(([src, guessed]) => (
+        <RemoteImage key={src} src={src} guessed={guessed} />
+      ))}
+      {videos.map((src) => (
+        <video key={src} src={src} controls preload="metadata" className="max-h-96 w-full rounded-lg bg-black" />
+      ))}
     </div>
   );
 }
 
-function RemoteImage({ src }: { src: string }) {
+/** True when a nostr: entity id decodes to an event (a quote), not a profile/naddr. */
+function isQuoteEntity(id: string): boolean {
+  try {
+    return decodeIdentifier(id)?.type === 'event';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Block-level cards (video embeds, Cloistr links, quote previews) rendered
+ * below the text, same reason Media is: a <div>/<button>/<iframe> cannot
+ * nest inside this component's <p>.
+ */
+function Cards({ segments }: { segments: Segment[] }) {
+  const hasCards = segments.some(
+    (s) => s.type === 'video-embed' || s.type === 'cloistr' || (s.type === 'entity' && isQuoteEntity(s.id))
+  );
+  if (!hasCards) return null;
+
+  const items: ReactNode[] = segments.map((segment, i) => {
+    if (segment.type === 'video-embed') {
+      return <VideoLinkPreview key={i} href={segment.href} host={segment.host} embedUrl={segment.embedUrl} />;
+    }
+    if (segment.type === 'cloistr') {
+      return <CloistrLinkCard key={i} href={segment.href} label={segment.label} icon={segment.icon} />;
+    }
+    if (segment.type === 'entity') {
+      let decoded: ReturnType<typeof decodeIdentifier>;
+      try {
+        decoded = decodeIdentifier(segment.id);
+      } catch {
+        return null;
+      }
+      if (decoded?.type === 'event') {
+        return <QuoteCard key={i} noteId={decoded.id} relayHints={decoded.relays} author={decoded.author} />;
+      }
+    }
+    return null;
+  });
+
+  return <div className="space-y-2">{items}</div>;
+}
+
+function RemoteImage({ src, guessed }: { src: string; guessed: boolean }) {
   const [failed, setFailed] = useState(false);
 
   // A dead image host is ordinary -- one turned up in the operator's own
   // console tonight -- and a broken-image glyph with no explanation reads as
-  // our bug. Say what happened and leave the URL reachable.
+  // our bug. Say what happened and leave the URL reachable. When only the URL's
+  // shape suggested a picture, it may never have been one: show a plain link.
   if (failed) {
     return (
       <a
@@ -189,7 +275,7 @@ function RemoteImage({ src }: { src: string }) {
         rel="noopener noreferrer nofollow"
         className="block rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-xs text-cloistr-light/50 hover:text-cloistr-light/80"
       >
-        Image could not be loaded — open it directly
+        {guessed ? displayUrl(src) : 'Image could not be loaded — open it directly'}
       </a>
     );
   }
@@ -204,7 +290,7 @@ function RemoteImage({ src }: { src: string }) {
       // free to withhold.
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="max-h-96 w-full rounded-lg object-cover"
+      className="max-h-96 w-full rounded-lg object-contain"
     />
   );
 }

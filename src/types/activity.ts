@@ -30,6 +30,8 @@ export interface FileMetadata {
   blurhash?: string;
   /** Associated group (h tag) */
   groupId?: string;
+  /** Listed by Stash, where it can be opened. */
+  inStash?: boolean;
   /** Created timestamp */
   createdAt: number;
 }
@@ -143,6 +145,8 @@ export interface Mention {
   rootEvent?: string;
   /** Sats from a zap receipt (kind:9735), parsed from bolt11 tag. */
   zapSats?: number;
+  /** A reaction's custom icon (NIP-30 emoji tag), when it used one. */
+  customEmoji?: { shortcode: string; url: string };
   /** Created timestamp */
   createdAt: number;
   /** Whether user has read this mention */

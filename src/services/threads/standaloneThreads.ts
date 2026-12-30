@@ -1,34 +1,32 @@
 /**
- * @fileoverview Threads that stand alone: no project tag, or a project the
- * user is not in.
+ * @fileoverview Private threads: the sealed ones whose key the user holds.
  *
- * The operator ruled (2026-10-13) that a thread is a thread whether or not a
- * project holds it; the project is a reference, not a container. The kit
- * (arbiter thread_daemon.py) writes fleet threads in one of two shapes, and
- * signs neither with the fleet key:
+ * The kit (arbiter thread_daemon.py) writes fleet threads in one of two
+ * shapes, and signs neither with the fleet key:
  *  - wrap mode, the live one: kind 1059 under a one-time key, `t` bucket tag,
  *    content sealed to the thread key, inner {p: envelope, a: role pubkey}.
  *    These arrive through the bucket reader; see acceptWrapped.
  *  - legacy: kind:1111 signed by the sending ROLE's own key, content sealed to
  *    the thread key, clear tags d (thread id), K, thread (thread pubkey), and h
- *    only when the thread names a group. Fetched by `#d`; see acceptStandalone.
+ *    only when the thread names a group. Fetched by `#d` and by group; see
+ *    acceptStandalone.
  * There is no E tag, so a conversation is the set of messages sharing a thread
  * key, not a root and its replies.
  *
- * What may be shown is decided here, before anything is stored:
- *  - sealed: only when the user holds the thread's key AND the content opens
- *    with it. A message for a key the user does not hold is dropped whole, so
- *    not even its tags are stored, shown or counted.
- *  - unsealed: only the user's own messages. Public standalone threads from
- *    people the user follows or trusts are the next step, not this one.
- *  - anything tagged with a project the user IS in is left to the project
- *    path, which already shows it.
+ * What may be shown is decided here, before anything is stored: only when the
+ * user holds the thread's key AND the content opens with it. A message for a
+ * key the user does not hold is dropped whole, so not even its tags are
+ * stored, shown or counted. Unsealed threads are public and belong to
+ * publicThreadList.ts; this module never shows one.
  */
 
 import { THREAD_KIND } from './threadEvents';
 import { decryptThreadContent, type ThreadKeyStore } from './threadKeyStore';
 import { parseFleetEnvelope } from './fleetEnvelope';
+import { parseGateYes, type GateRequest } from './gateRequest';
 import type { UnwrappedHandoff, UnwrappedMessage } from './giftWrap';
+import type { Reaction } from './replyRanking';
+import { MAX_CLOCK_SKEW_S, newerStatus, type ThreadRow, type ThreadStatusMark } from './threadsList';
 import { getPublicKey } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
 
@@ -38,7 +36,7 @@ export interface StandaloneMessage {
   createdAt: number;
   /** True when createdAt is a wrap's randomised time, not the send time; see UnwrappedMessage. */
   approxTime?: boolean;
-  /** Which conversation: `sealed:<thread pubkey>` or `root:<root event id>`. */
+  /** Which conversation: `sealed:<thread pubkey>`. */
   threadKey: string;
   title: string;
   /** The readable text: a fleet envelope's body, or the plaintext itself. */
@@ -46,8 +44,44 @@ export interface StandaloneMessage {
   /** The sender role a fleet envelope names; null otherwise. */
   from: string | null;
   sealed: boolean;
-  /** The project tag, when it names one the user is not in; null when there is none. */
+  /** The project the message is tagged with; null when there is none. */
   projectId: string | null;
+  /** Wrap mode, v2 only: the sealed rumor's id, which replies point at. See UnwrappedMessage. */
+  rumorId?: string;
+  /** Wrap mode, v2 only: the rumor id of the message this one answers. */
+  parentId?: string;
+  /** Wrap mode, v2 only: what a reply to this message must carry. See UnwrappedMessage. */
+  rootId?: string;
+  rootPubkey?: string;
+  rootKind?: number;
+  rumorKind?: number;
+  kitId?: string;
+  /** The sender signed this message; without it `pubkey` is only a claim. */
+  verified?: boolean;
+  /** A kit gate request the envelope carries, only when its id covers its text. */
+  grantRequest?: GateRequest | null;
+  /**
+   * Set when the message's whole text is a signed yes to a gate request: who
+   * signed it, checked, and which request. Never set for a plain typed "yes".
+   */
+  gateYes?: { requestId: string; signer: string } | null;
+}
+
+/** What a message reads as, and the gate facts it carries; see gateRequest.ts. */
+function readable(plaintext: string) {
+  const envelope = parseFleetEnvelope(plaintext);
+  const gateYes = envelope ? null : parseGateYes(plaintext);
+  return {
+    envelope,
+    gateYes,
+    grantRequest: envelope?.grantRequest ?? null,
+    // A signed yes is raw event JSON; say what it is instead of printing it.
+    text: gateYes
+      ? `Signed yes to request ${gateYes.requestId.slice(0, 12)}`
+      : envelope
+        ? envelope.body
+        : plaintext,
+  };
 }
 
 export interface StandaloneThread {
@@ -60,6 +94,13 @@ export interface StandaloneThread {
   lastActivity: number;
   /** The newest message's time is approximate. */
   lastActivityApprox: boolean;
+  /** Sealed reactions to its messages; they order replies and are never shown. */
+  reactions?: Reaction[];
+  /** The opening message and who sealed it, when known. Outlives the message itself. */
+  root?: { id: string; pubkey: string };
+  status?: 'open' | 'archived';
+  /** Messages dated after the archive: hidden, and counted. */
+  hiddenLater?: number;
 }
 
 interface RawEvent {
@@ -73,52 +114,88 @@ interface RawEvent {
 
 const tag = (e: RawEvent, name: string) => e.tags.find((t) => t[0] === name)?.[1];
 
-/** The message, if the user may see it; null drops it entirely. */
-export function acceptStandalone(
-  event: RawEvent,
-  ctx: { keyStore: ThreadKeyStore; me: string | null; memberProjects: Set<string> }
-): StandaloneMessage | null {
+/** The sealed message, if the user may see it; null drops it entirely. */
+export function acceptStandalone(event: RawEvent, ctx: { keyStore: ThreadKeyStore }): StandaloneMessage | null {
   if (event.kind !== THREAD_KIND) return null;
 
-  const h = tag(event, 'h') ?? null;
-  if (h && ctx.memberProjects.has(h)) return null;
-
-  const createdAt = event.created_at ?? 0;
   const threadPk = tag(event, 'thread');
+  if (!threadPk) return null;
+  const sk = ctx.keyStore.get(threadPk);
+  if (!sk) return null;
+  const plaintext = decryptThreadContent(event.content, sk, event.pubkey);
+  if (plaintext === null) return null;
 
-  if (threadPk) {
-    const sk = ctx.keyStore.get(threadPk);
-    if (!sk) return null;
-    const plaintext = decryptThreadContent(event.content, sk, event.pubkey);
-    if (plaintext === null) return null;
-    const envelope = parseFleetEnvelope(plaintext);
-    return {
-      id: event.id,
-      pubkey: event.pubkey,
-      createdAt,
-      threadKey: `sealed:${threadPk}`,
-      title: tag(event, 'd') || envelope?.thread || tag(event, 'subject') || 'Sealed thread',
-      text: envelope ? envelope.body : plaintext,
-      from: envelope?.from ?? null,
-      sealed: true,
-      projectId: h,
-    };
-  }
-
-  // With no one signed in, me is null and no event's pubkey matches it.
-  if (event.pubkey !== ctx.me) return null;
-  const rootId = tag(event, 'E');
+  const { envelope, gateYes, grantRequest, text } = readable(plaintext);
   return {
     id: event.id,
     pubkey: event.pubkey,
-    createdAt,
-    threadKey: `root:${rootId ?? event.id}`,
-    title: tag(event, 'subject') || event.content.slice(0, 80) || 'Untitled thread',
-    text: event.content,
-    from: null,
-    sealed: false,
-    projectId: h,
+    createdAt: event.created_at ?? 0,
+    threadKey: `sealed:${threadPk}`,
+    title: tag(event, 'd') || envelope?.thread || tag(event, 'subject') || 'Sealed thread',
+    text,
+    from: envelope?.from ?? null,
+    sealed: true,
+    projectId: tag(event, 'h') ?? null,
+    grantRequest,
+    gateYes,
   };
+}
+
+function archivedView(thread: StandaloneThread, status: ThreadStatusMark | undefined): StandaloneThread {
+  if (status?.s !== 'archived') return { ...thread, status: status?.s };
+  const messages = thread.messages.filter((m) => m.createdAt <= status.at);
+  return { ...thread, messages, status: 'archived', hiddenLater: thread.messages.length - messages.length };
+}
+
+/** Each thread's newest live label, from the person its row says started it and about its own opening message. */
+export function sealedLabels(
+  messages: UnwrappedMessage[],
+  rows: ThreadRow[],
+  now = Math.floor(Date.now() / 1000),
+): Map<string, ThreadStatusMark> {
+  const byThread = new Map(rows.map((r) => [r.tpk, r]));
+  const out = new Map<string, ThreadStatusMark>();
+  for (const m of messages) {
+    const row = byThread.get(m.threadId);
+    if (m.createdAt > now + MAX_CLOCK_SKEW_S) continue;
+    if (!m.label || !m.verified || !row?.owner || m.authorHex !== row.owner || m.parentId !== row.root) continue;
+    out.set(m.threadId, newerStatus(out.get(m.threadId), { s: m.label, at: m.createdAt })!);
+  }
+  return out;
+}
+
+/**
+ * Threads the user holds but which have no message on the relays right now.
+ * Private messages expire after about two days; the thread must not.
+ */
+export function withQuietThreads(
+  threads: StandaloneThread[],
+  rows: ThreadRow[],
+  labels: ReadonlyMap<string, ThreadStatusMark> = new Map(),
+): StandaloneThread[] {
+  const shown = new Map(threads.map((t) => [t.threadKey, t]));
+  for (const r of rows) {
+    const threadKey = `sealed:${r.tpk}`;
+    const root = r.owner && r.root ? { id: r.root, pubkey: r.owner } : undefined;
+    const live = shown.get(threadKey);
+    shown.set(
+      threadKey,
+      live
+        ? archivedView({ ...live, root }, newerStatus(r.status, labels.get(r.tpk)))
+        : {
+            threadKey,
+            title: r.name || 'Sealed thread',
+            sealed: true,
+            projectId: null,
+            messages: [],
+            lastActivity: r.added,
+            lastActivityApprox: false,
+            root,
+            status: newerStatus(r.status, labels.get(r.tpk))?.s,
+          },
+    );
+  }
+  return [...shown.values()].sort((a, b) => b.lastActivity - a.lastActivity);
 }
 
 /** One conversation per thread: messages oldest first, conversations newest first. */
@@ -133,8 +210,7 @@ export function groupStandalone(messages: StandaloneMessage[]): StandaloneThread
   const threads: StandaloneThread[] = [];
   for (const [threadKey, bucket] of byThread) {
     const msgs = Array.from(bucket.values()).sort((a, b) => a.createdAt - b.createdAt);
-    // A root's own subject names the conversation; replies only fall back to it.
-    const root = msgs.find((m) => threadKey === `root:${m.id}`) ?? msgs[0];
+    const root = msgs[0];
     threads.push({
       threadKey,
       title: root.title,
@@ -148,6 +224,24 @@ export function groupStandalone(messages: StandaloneMessage[]): StandaloneThread
   return threads.sort((a, b) => b.lastActivity - a.lastActivity);
 }
 
+/** Rumor kinds that are text someone wrote: the kit's 14, a thread root, a reply. */
+const MESSAGE_KINDS = new Set([14, 11, THREAD_KIND]);
+
+/** A sealed reaction in a thread the user holds, or null. Only a proven sender's counts. */
+export function acceptWrappedReaction(
+  msg: UnwrappedMessage,
+  ctx: { keyStore: Pick<ThreadKeyStore, 'has'> },
+): (Reaction & { threadKey: string }) | null {
+  if (msg.rumorKind !== 7 || !msg.verified || !msg.parentId || !ctx.keyStore.has(msg.threadId)) return null;
+  return {
+    threadKey: `sealed:${msg.threadId}`,
+    targetId: msg.parentId,
+    pubkey: msg.authorHex,
+    content: msg.plaintext,
+    createdAt: msg.createdAt,
+  };
+}
+
 /**
  * A wrap-mode message (kind 1059), already opened by the bucket reader with a
  * held key. It joins the same conversation as that thread's kind:1111s.
@@ -155,16 +249,19 @@ export function groupStandalone(messages: StandaloneMessage[]): StandaloneThread
  * The key is checked again here because the reader's list outlives a key: one
  * signed out, or replaced by another key's, must take its messages with it.
  *
- * The author is what the sender wrote inside the encryption, not a signature:
- * the wrap is signed by a one-time key. Anyone holding the thread key can name
- * any author, which is the same trust the Sealed box already extends.
+ * The wrap is signed by a one-time key, so the author comes from inside it: a
+ * v2 message's seal proves it (`verified`), a v1 message only claims it, and
+ * anyone holding the thread key can claim to be any author.
  */
 export function acceptWrapped(
   msg: UnwrappedMessage,
   ctx: { keyStore: ThreadKeyStore; threadIds: Map<string, string> }
 ): StandaloneMessage | null {
   if (!ctx.keyStore.has(msg.threadId)) return null;
-  const envelope = parseFleetEnvelope(msg.plaintext);
+  // A sealed rumor can also be a reaction, a status label or a member change
+  // (threads.md 3.1). None of those is something anyone said.
+  if (msg.rumorKind !== undefined && !MESSAGE_KINDS.has(msg.rumorKind)) return null;
+  const { envelope, gateYes, grantRequest, text } = readable(msg.plaintext);
   return {
     id: msg.wrapId,
     pubkey: msg.authorHex,
@@ -172,10 +269,20 @@ export function acceptWrapped(
     approxTime: msg.approxTime,
     threadKey: `sealed:${msg.threadId}`,
     title: ctx.threadIds.get(msg.threadId) || envelope?.thread || 'Sealed thread',
-    text: envelope ? envelope.body : msg.plaintext,
+    text,
     from: envelope?.from ?? null,
     sealed: true,
     projectId: null,
+    rumorId: msg.rumorId,
+    parentId: msg.parentId,
+    rootId: msg.rootId,
+    rootPubkey: msg.rootPubkey,
+    rootKind: msg.rootKind,
+    rumorKind: msg.rumorKind,
+    kitId: msg.kitId,
+    verified: msg.verified,
+    grantRequest,
+    gateYes,
   };
 }
 
