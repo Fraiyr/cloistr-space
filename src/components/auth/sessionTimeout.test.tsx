@@ -23,14 +23,15 @@ describe('the session timeout', () => {
     act(() => void vi.advanceTimersByTime(10));
   };
 
-  // Telling only Space left the signer's session alive, and a reload signed the
-  // person back in.
-  it('ends the session at the signer too when it runs out', () => {
+  it('ends only Space when it runs out: the person may be working in another app', () => {
     at(0);
-    expect(calls.slice(0, 2)).toEqual(['signer https://signer.example', 'space']);
+    expect(calls[0]).toBe('space');
+    expect(calls.join()).not.toContain('signer');
   });
 
-  it('and when the person chooses to log out', () => {
+  // Telling only Space left the signer's session alive, and a reload signed the
+  // person back in.
+  it('ends the session at the signer too when the person chooses to log out', () => {
     at(30_000);
     fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
     expect(calls).toEqual(['signer https://signer.example', 'space']);

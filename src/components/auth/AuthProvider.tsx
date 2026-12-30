@@ -57,6 +57,20 @@ const AuthContext = createContext<AuthContextValue | null>(null);
  */
 const OLD_LOGIN_KEY = 'cloistr-space-session';
 
+/**
+ * Drop what such a login left behind. A bunker address holds the secret that
+ * lets anyone with it ask to connect, so it must not outlive its session.
+ */
+function forgetOldLogin(): void {
+  localStorage.removeItem(OLD_LOGIN_KEY);
+  // Never read; older versions kept the bunker address in it.
+  if (useAuthStore.getState().signerUrl?.startsWith('bunker:')) useAuthStore.setState({ signerUrl: null });
+  const session = getSharedSession();
+  // Both remove the shared bunker cookie, whose name only the library knows.
+  if (!session) clearSharedSession();
+  else if (session.method === 'nip07') saveSharedSession(session);
+}
+
 /** How long a connected shared session may take to reach Space's store. */
 export const MIRROR_WAIT_MS = 5000;
 
@@ -250,7 +264,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        localStorage.removeItem(OLD_LOGIN_KEY);
+        forgetOldLogin();
         const session = getSharedSession();
         if (session?.method === 'nip07' && isNip07Supported()) await restoreExtension(session);
         else if (session) {

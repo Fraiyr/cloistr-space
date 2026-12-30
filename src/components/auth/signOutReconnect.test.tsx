@@ -13,7 +13,7 @@ const ME = 'a1'.repeat(32);
 const NEXT = 'b2'.repeat(32);
 const OLD_KEY = 'cloistr-space-session';
 
-const ui = vi.hoisted(() => ({ marker: false, shared: null as { method: string; pubkey: string } | null, saved: [] as unknown[] }));
+const ui = vi.hoisted(() => ({ marker: false, shared: null as { method: string; pubkey: string; bunkerUrl?: string } | null, cleared: 0, saved: [] as unknown[] }));
 type Pending = { resolve: (s: unknown) => void; reject: (e: unknown) => void };
 const pending: Pending[] = [];
 const disconnect = vi.fn(async () => {});
@@ -33,7 +33,10 @@ vi.mock('@cloistr/ui', async (original) => ({
   ...(await original<object>()),
   getSharedSession: () => ui.shared,
   saveSharedSession: (s: unknown) => void ui.saved.push(s),
-  clearSharedSession: () => void (ui.shared = null),
+  clearSharedSession: () => {
+    ui.shared = null;
+    ui.cleared++;
+  },
   isSignedOut: () => ui.marker,
   useIdentityChange: () => {},
 }));
@@ -60,6 +63,8 @@ async function reload() {
   render(<AuthProvider><Controls /></AuthProvider>);
   await settle();
   expect(pending).toHaveLength(1);
+  // Opening renews the session it found, which drops a stale bunker cookie.
+  expect(ui.saved.splice(0)).toEqual([{ method: 'nip07', pubkey: ME }]);
 }
 function expectSignedOut() {
   expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, pubkey: null, isLoading: false });
@@ -70,7 +75,7 @@ function expectSignedOut() {
 beforeEach(() => {
   localStorage.clear();
   pending.length = 0;
-  Object.assign(ui, { marker: false, shared: { method: 'nip07', pubkey: ME }, saved: [] });
+  Object.assign(ui, { marker: false, shared: { method: 'nip07', pubkey: ME }, saved: [], cleared: 0 });
   disconnect.mockClear();
   useAuthStore.setState(useAuthStore.getInitialState());
 });
@@ -163,6 +168,23 @@ describe('signed out in another Cloistr app while Space was closed', () => {
     expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, isLoading: false });
     expect(ui.saved).toEqual([]);
     expect(localStorage.getItem(OLD_KEY)).toBeNull();
+  });
+
+  it('nor does it keep the bunker address that login left behind', async () => {
+    ui.shared = null;
+    useAuthStore.setState({ pubkey: ME, method: 'nip46', signerUrl: 'bunker://x?secret=s' });
+    render(<AuthProvider><Controls /></AuthProvider>);
+    await settle();
+    expect(useAuthStore.getState().signerUrl).toBeNull();
+    expect(ui.cleared).toBe(1);
+  });
+
+  it('while a shared bunker session in use is left alone', async () => {
+    ui.shared = { method: 'nip46', pubkey: ME, bunkerUrl: 'bunker://x' };
+    render(<AuthProvider><Controls /></AuthProvider>);
+    await settle();
+    expect(ui.cleared).toBe(0);
+    expect(ui.saved).toEqual([]);
   });
 
   it('no login is saved where a sign-out elsewhere cannot reach it', async () => {

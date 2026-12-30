@@ -20,12 +20,6 @@ interface SessionTimeoutWarningProps {
  */
 export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarningProps) {
   const { logout } = useAuth();
-  // As the account menu does: the signer's own session has to end too, or the
-  // next page load signs the person straight back in.
-  const signOut = useCallback(() => {
-    void endSignerSession(config.signerUrl);
-    void logout();
-  }, [logout]);
   const { isAuthenticated, sessionExpiresAt, extendSession } = useAuthStore();
   const [showWarning, setShowWarning] = useState(false);
   const [timeRemaining, setTimeRemaining] = useState<number>(0);
@@ -49,7 +43,9 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
       if (remaining <= 0) {
         // Session expired
         setShowWarning(false);
-        signOut();
+        // Space only. Being idle here says nothing about another Cloistr app the
+        // person is working in, so their session at the signer stays.
+        logout();
         onSessionExpired?.();
       } else if (remaining <= SESSION_WARNING_MS) {
         // Show warning
@@ -71,7 +67,7 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
       clearTimeout(immediateCheck);
       clearInterval(interval);
     };
-  }, [isAuthenticated, sessionExpiresAt, signOut, onSessionExpired]);
+  }, [isAuthenticated, sessionExpiresAt, logout, onSessionExpired]);
 
   // Reset warning state when auth state changes
   useEffect(() => {
@@ -92,8 +88,11 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
 
   const handleLogout = useCallback(() => {
     setShowWarning(false);
-    signOut();
-  }, [signOut]);
+    // Asked for, so everywhere, as in the account menu. Without this a reload
+    // signs the person straight back in.
+    void endSignerSession(config.signerUrl);
+    logout();
+  }, [logout]);
 
   if (!showWarning) {
     return null;
