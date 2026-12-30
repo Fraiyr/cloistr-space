@@ -13,6 +13,7 @@ import { verifyFresh } from '@/services/nostr/verifyFresh';
 import { extractOwnerPrefix, TRANSFER_TAG } from './ownership';
 import {
   authoritativeMembers,
+  authoritativeMetadata,
   parseAdminEntries,
   parseMemberPubkeys,
   resolveTrustedWriters,
@@ -55,7 +56,13 @@ function authorsWhoCount(groupId: string, verified: NDKEvent[], writers: ReturnT
     verified.filter((e) => e.kind === GROUP_METADATA_KIND).flatMap((e) => e.tags.filter((t) => t[0] === TRANSFER_TAG).map((t) => t[1])),
   );
   return (e: NDKEvent) => {
-    if (e.kind === GROUP_METADATA_KIND) return e.pubkey.startsWith(prefix) || successors.has(e.pubkey);
+    if (e.kind === GROUP_METADATA_KIND) {
+      return (
+        e.pubkey.startsWith(prefix) ||
+        successors.has(e.pubkey) ||
+        (writers.status === 'resolved' && writers.metadataWriters.has(e.pubkey))
+      );
+    }
     if (writers.status !== 'resolved') return false;
     // A previous owner's era still counts until the new owner writes a list.
     const ofPastEra = (has: (era: PastEra) => boolean) =>
@@ -252,20 +259,21 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     ownersRef.current.set(groupId, writers.owner);
     adminListsRef.current.set(groupId, new Map(writers.admins.map(toPair)));
     memberListsRef.current.set(groupId, new Set(authoritativeMembers(writers, [...verified.values()])));
+    // The name, picture and marks too, from whoever may write them now. Anyone
+    // can publish a kind:39000 for this id; taking it from the creator alone
+    // showed a handed-over project as it was before.
+    const metadata = authoritativeMetadata(writers, [...verified.values()]);
+    const group = metadata && parseGroupEvent(metadata);
+    if (group) groupMetadataRef.current.set(groupId, group);
   }, []);
 
   /** An event that came back from asking for a group by its id. */
   const onGroupEvent = useCallback((groupId: string, event: NDKEvent) => {
     recordTrustEvent(groupId, event);
 
-    // Author filter: for pubkey-aware identifiers, accept kind:39000 only from
-    // the group's owner. Without this, anyone can publish a kind:39000 with a
-    // matching d-tag and spoof the group's name, description, and picture in
-    // the sidebar. Legacy identifiers (no embedded prefix) are accepted
-    // unconditionally because there is no anchor to verify. Same check as
-    // GroupBrowser.
-    const ownerPrefix = extractOwnerPrefix(groupId);
-    if (event.kind === GROUP_METADATA_KIND && (!ownerPrefix || event.pubkey.startsWith(ownerPrefix))) {
+    // An id from before owners were part of it has nobody to check against, so
+    // its details are taken as they come. recordTrustEvent did the rest.
+    if (event.kind === GROUP_METADATA_KIND && !extractOwnerPrefix(groupId)) {
       const group = parseGroupEvent(event);
       if (group) groupMetadataRef.current.set(groupId, group);
     }

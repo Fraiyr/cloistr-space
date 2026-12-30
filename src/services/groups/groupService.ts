@@ -15,15 +15,17 @@ import {
   GROUP_JOIN_REQUEST_KIND,
   GROUP_LEAVE_REQUEST_KIND,
 } from '@/types/groups';
-import { buildGroupIdentifier, carriedTags } from './ownership';
+import { buildGroupIdentifier, buildTransferTags, carriedTags } from './ownership';
 import { buildAdminTags } from './permissions';
-import { resolveTrustedWriters, authoritativeMembers } from './trustedWriters';
+import { resolveTrustedWriters, authoritativeMembers, authoritativeMetadata } from './trustedWriters';
 import {
   membersAfterAdd,
   membersAfterRemove,
   buildMemberTags,
+  REFUSAL_MESSAGE,
   type MemberRead,
   type EditRefusal,
+  type EditResult as MemberEdit,
 } from './membershipEdits';
 
 export interface CreateGroupOptions {
@@ -186,116 +188,110 @@ async function readForEdit(relay: RelayClient, groupId: string, kinds: number[])
   return events;
 }
 
-export async function readGroupMembers(
-  relay: RelayClient,
-  groupId: string,
-): Promise<MemberRead> {
+type TrustEvents = Parameters<typeof resolveTrustedWriters>[1];
+
+/**
+ * A project as an edit needs it: every event for its id, and who may write
+ * what. Throws when it could not be read. A project being edited always has a
+ * 39000; finding none means the read did not reach it, not that it is empty, and
+ * an edit built on that would replace a whole list (sweep #7).
+ */
+async function loadProject(relay: RelayClient, groupId: string) {
+  const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND]);
+  if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) throw new Error('The project was not found.');
+  // Safe cast: these read only kind, pubkey, tags, created_at and id.
+  const trust = events as unknown as TrustEvents;
+  return { events, trust, writers: resolveTrustedWriters(groupId, trust) };
+}
+type Project = Awaited<ReturnType<typeof loadProject>>;
+
+/** The date an edit must beat to count: the hand-over, and what it replaces. */
+function supersedes({ events, writers }: Project, kind: number): number {
+  if (writers.status !== 'resolved') return 0;
+  const allowed = kind === GROUP_METADATA_KIND ? writers.metadataWriters : writers.memberWriters;
+  const dates = events.filter((e) => e.kind === kind && allowed.has(e.pubkey)).map((e) => e.created_at);
+  return Math.max(writers.since, 0, ...dates);
+}
+
+const newest = (events: Project['events'], kind: number) =>
+  events.filter((e) => e.kind === kind).sort((a, b) => b.created_at - a.created_at)[0];
+
+function membersOf({ events, trust, writers }: Project): MemberRead {
+  // No member list from a trusted writer is "could not tell", not "nobody".
+  // Right after a transfer that is the previous owner's list, still in force.
+  const members =
+    writers.status === 'resolved'
+      ? (authoritativeMembers(writers, trust) ?? [])
+      : (newest(events, GROUP_MEMBERS_KIND)?.tags.filter((t) => t[0] === 'p' && t[1]).map((t) => t[1]) ?? []);
+  return { ok: members.length > 0, members };
+}
+
+export async function readGroupMembers(relay: RelayClient, groupId: string): Promise<MemberRead> {
   try {
-    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND]);
-
-    // A project being edited always has a 39000. Finding none means this read
-    // did not reach it, not that the project is empty: an edit built on it
-    // would replace the whole list (sweep #7).
-    if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) return { ok: false, members: [] };
-
-    // Safe cast: resolveTrustedWriters only reads kind, pubkey, tags,
-    // created_at, id. nostr-tools Event has all of these.
-    const writers = resolveTrustedWriters(groupId, events as any);
-
-    if (writers.status === 'resolved') {
-      // No member list from a trusted writer is "could not tell", not "nobody".
-      // Right after a transfer that is the previous owner's list, still in force.
-      const members = authoritativeMembers(writers, events as any) ?? [];
-      return { ok: members.length > 0, members };
-    }
-
-    const latest = events
-      .filter((e) => e.kind === GROUP_MEMBERS_KIND)
-      .sort((a, b) => b.created_at - a.created_at)[0];
-
-    if (!latest) return { ok: false, members: [] };
-
-    return {
-      ok: true,
-      members: latest.tags.filter((t) => t[0] === 'p' && t[1]).map((t) => t[1]),
-    };
+    return membersOf(await loadProject(relay, groupId));
   } catch {
     return { ok: false, members: [] };
   }
 }
 
-export async function addGroupMember(
+async function editMembers(
   signer: SignerInterface,
   relay: RelayClient,
   groupId: string,
-  pubkey: string,
+  edit: (read: MemberRead) => MemberEdit,
 ): Promise<{ ok: true } | { ok: false; reason: EditRefusal }> {
-  const read = await readGroupMembers(relay, groupId);
-  const result = membersAfterAdd(read, pubkey);
-  if (!result.ok) return result;
-
+  const project = await loadProject(relay, groupId).catch(() => null);
+  const result = edit(project ? membersOf(project) : { ok: false, members: [] });
+  if (!result.ok || !project) return result.ok ? { ok: false, reason: 'read-failed' } : result;
+  // Readers ignore a list by anyone else, so it would only look saved.
+  const { writers } = project;
+  if (writers.status === 'resolved' && !writers.memberWriters.has(await signer.getPublicKey())) {
+    return { ok: false, reason: 'not-allowed' };
+  }
   await signAndPublish(signer, relay, {
     kind: GROUP_MEMBERS_KIND,
     content: '',
     tags: buildMemberTags(groupId, result.members),
+    after: supersedes(project, GROUP_MEMBERS_KIND),
   });
   return { ok: true };
 }
 
-export async function removeGroupMember(
-  signer: SignerInterface,
-  relay: RelayClient,
-  groupId: string,
-  pubkey: string,
-): Promise<{ ok: true } | { ok: false; reason: EditRefusal }> {
-  const read = await readGroupMembers(relay, groupId);
-  const result = membersAfterRemove(read, pubkey);
-  if (!result.ok) return result;
+export const addGroupMember = (signer: SignerInterface, relay: RelayClient, groupId: string, pubkey: string) =>
+  editMembers(signer, relay, groupId, (read) => membersAfterAdd(read, pubkey));
 
-  await signAndPublish(signer, relay, {
-    kind: GROUP_MEMBERS_KIND,
-    content: '',
-    tags: buildMemberTags(groupId, result.members),
-  });
-  return { ok: true };
-}
+export const removeGroupMember = (signer: SignerInterface, relay: RelayClient, groupId: string, pubkey: string) =>
+  editMembers(signer, relay, groupId, (read) => membersAfterRemove(read, pubkey));
 
-export async function readGroupAdmins(
-  relay: RelayClient,
-  groupId: string,
-): Promise<{
+interface AdminRead {
   ok: boolean;
   entries: { pubkey: string; permissions: AdminPermission[] }[];
   ownerPubkey?: string;
-}> {
+}
+
+function adminsOf({ events, writers }: Project): AdminRead {
+  if (writers.status === 'resolved') {
+    // Only the owner writes 39001, and creating a project writes the first one.
+    // A new owner has none yet, and starts as the only admin; seeing the previous
+    // owner's shows that the lists were read.
+    const seen = events.some(
+      (e) => e.kind === GROUP_ADMINS_KIND && (e.pubkey === writers.owner || writers.pastEras.some((era) => era.owner === e.pubkey)),
+    );
+    return seen ? { ok: true, entries: writers.admins, ownerPubkey: writers.owner } : { ok: false, entries: [] };
+  }
+  const latest = newest(events, GROUP_ADMINS_KIND);
+  if (!latest) return { ok: false, entries: [] };
+  return {
+    ok: true,
+    entries: latest.tags
+      .filter((t) => t[0] === 'p' && t[1])
+      .map((t) => ({ pubkey: t[1], permissions: t.slice(2) as AdminPermission[] })),
+  };
+}
+
+export async function readGroupAdmins(relay: RelayClient, groupId: string): Promise<AdminRead> {
   try {
-    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND]);
-
-    // Same rule as readGroupMembers: no 39000 means the read missed the project.
-    if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) return { ok: false, entries: [] };
-
-    const writers = resolveTrustedWriters(groupId, events as any);
-
-    if (writers.status === 'resolved') {
-      // Only the owner writes 39001; without the owner's list there is nothing to edit from.
-      if (!events.some((e) => e.kind === GROUP_ADMINS_KIND && e.pubkey === writers.owner)) {
-        return { ok: false, entries: [] };
-      }
-      return { ok: true, entries: writers.admins, ownerPubkey: writers.owner };
-    }
-
-    const latest = events
-      .filter((e) => e.kind === GROUP_ADMINS_KIND)
-      .sort((a, b) => b.created_at - a.created_at)[0];
-
-    if (!latest) return { ok: false, entries: [] };
-
-    return {
-      ok: true,
-      entries: latest.tags
-        .filter((t) => t[0] === 'p' && t[1])
-        .map((t) => ({ pubkey: t[1], permissions: t.slice(2) as AdminPermission[] })),
-    };
+    return adminsOf(await loadProject(relay, groupId));
   } catch {
     return { ok: false, entries: [] };
   }
@@ -308,21 +304,26 @@ export async function setGroupPermissions(
   pubkey: string,
   permissions: AdminPermission[],
 ): Promise<{ ok: boolean; reason?: string }> {
-  const read = await readGroupAdmins(relay, groupId);
-  if (!read.ok) {
+  const project = await loadProject(relay, groupId).catch(() => null);
+  const read = project && adminsOf(project);
+  if (!project || !read?.ok) {
     return { ok: false, reason: 'Could not read the current permissions, so nothing was changed.' };
+  }
+  if (read.ownerPubkey && read.ownerPubkey !== (await signer.getPublicKey())) {
+    return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
   }
 
   const others = read.entries.filter((e) => e.pubkey !== pubkey);
-  const next = [...others, { pubkey, permissions }];
-
   await signAndPublish(signer, relay, {
     kind: GROUP_ADMINS_KIND,
     content: '',
-    tags: buildAdminTags(groupId, next),
+    tags: buildAdminTags(groupId, [...others, { pubkey, permissions }]),
+    after: supersedes(project, GROUP_ADMINS_KIND),
   });
   return { ok: true };
 }
+
+const UNREAD = { ok: false, reason: 'Could not read the project as it is now, so nothing was changed.' };
 
 export async function updateGroupMetadata(
   signer: SignerInterface,
@@ -338,31 +339,32 @@ export async function updateGroupMetadata(
   // the current one from someone allowed to write it, carrying every tag the
   // edit does not change (private/public, closed/open, ...). No such event
   // read: publish nothing (sweep #7).
-  let current: { tags: string[][] } | undefined;
-  try {
-    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND]);
-    const writers = resolveTrustedWriters(groupId, events as unknown as Parameters<typeof resolveTrustedWriters>[1]);
-    if (writers.status === 'resolved') {
-      const editors = new Set([
-        writers.owner,
-        ...writers.admins.filter((a) => a.permissions.includes('edit-metadata')).map((a) => a.pubkey),
-      ]);
-      const newestBy = (who: (pubkey: string) => boolean) =>
-        events
-          .filter((e) => e.kind === GROUP_METADATA_KIND && who(e.pubkey))
-          .sort((a, b) => b.created_at - a.created_at || (b.id < a.id ? -1 : 1))[0];
-      // A new owner has written none yet: the last word is the previous owner's.
-      current = newestBy((p) => editors.has(p)) ?? newestBy((p) => writers.pastEras.some((era) => era.owner === p));
+  const project = await loadProject(relay, groupId).catch(() => null);
+  if (!project || project.writers.status !== 'resolved') return UNREAD;
+  const { writers, trust } = project;
+  const current = authoritativeMetadata(writers, trust);
+  if (!current) return UNREAD;
+  const me = await signer.getPublicKey();
+  if (!writers.metadataWriters.has(me)) return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
+
+  // A project handed back: this edit replaces the event that first handed it
+  // on, and with it the record of everything since. Without lists of their own
+  // from now, the owner's old ones would come back into force, so write the
+  // current ones first.
+  if (me === writers.owner && writers.pastEras.some((era) => era.owner === me)) {
+    const members = membersOf(project);
+    const admins = adminsOf(project);
+    if (!members.ok || !admins.ok) return UNREAD;
+    for (const [kind, tags] of [
+      [GROUP_MEMBERS_KIND, buildMemberTags(groupId, members.members)],
+      [GROUP_ADMINS_KIND, buildAdminTags(groupId, admins.entries)],
+    ] as const) {
+      await signAndPublish(signer, relay, { kind, content: '', tags, after: supersedes(project, kind) });
     }
-  } catch {
-    current = undefined;
-  }
-  if (!current) {
-    return { ok: false, reason: 'Could not read the project as it is now, so nothing was changed.' };
   }
 
   const tags: string[][] = [['d', groupId], ...carriedTags(current.tags)];
-  if (edit.name?.trim()) tags.push(['name', edit.name.trim()]);
+  tags.push(['name', edit.name.trim()]);
   if (edit.about?.trim()) tags.push(['about', edit.about.trim()]);
   if (edit.picture?.trim()) tags.push(['picture', edit.picture.trim()]);
 
@@ -370,6 +372,41 @@ export async function updateGroupMetadata(
     kind: GROUP_METADATA_KIND,
     content: '',
     tags,
+    after: supersedes(project, GROUP_METADATA_KIND),
+  });
+  return { ok: true };
+}
+
+/** Hand the project to a member. Only its current owner can, and only on a full read. */
+export async function transferGroup(
+  signer: SignerInterface,
+  relay: RelayClient,
+  groupId: string,
+  successor: string,
+): Promise<{ ok: boolean; reason?: string }> {
+  const project = await loadProject(relay, groupId).catch(() => null);
+  if (!project || project.writers.status !== 'resolved') return UNREAD;
+  const { writers, trust } = project;
+  const current = authoritativeMetadata(writers, trust);
+  const members = membersOf(project);
+  if (!current || !members.ok) return UNREAD;
+  if (writers.owner !== (await signer.getPublicKey())) return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
+  if (successor === writers.owner) return { ok: false, reason: 'You already own this project.' };
+  // Space finds a person's projects through the lists that name them.
+  if (!members.members.includes(successor)) {
+    return { ok: false, reason: 'Add them as a member first. Then hand the project over.' };
+  }
+
+  const tag = (name: string) => current.tags.find((t) => t[0] === name)?.[1];
+  await signAndPublish(signer, relay, {
+    kind: GROUP_METADATA_KIND,
+    content: '',
+    tags: [
+      ...buildTransferTags(groupId, successor, { name: tag('name'), about: tag('about'), picture: tag('picture') }),
+      ...carriedTags(current.tags),
+    ],
+    // Later than every list too: the era it ends must include them all.
+    after: Math.max(...[GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND].map((k) => supersedes(project, k))),
   });
   return { ok: true };
 }

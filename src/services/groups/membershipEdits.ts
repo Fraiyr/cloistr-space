@@ -42,7 +42,8 @@ export type EditRefusal =
   | 'would-empty'
   | 'no-change'
   | 'unreadable'
-  | 'secret-key';
+  | 'secret-key'
+  | 'not-allowed';
 
 export type EditResult =
   | { ok: true; members: string[] }
@@ -140,6 +141,8 @@ export function membersAfterRemove(read: MemberRead, pubkey: string): EditResult
 export const REFUSAL_MESSAGE: Record<EditRefusal, string> = {
   'read-failed':
     'Could not read the current member list, so nothing was changed. Publishing now would have removed everyone else.',
+  'not-allowed':
+    'Space could not confirm that you may change this project, so nothing was changed. It may just have been handed over; refresh and try again.',
   'would-empty': 'That would remove the last member. A group needs at least one.',
   'no-change': 'That person is already a member.',
   unreadable:

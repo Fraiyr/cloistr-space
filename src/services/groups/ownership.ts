@@ -129,6 +129,8 @@ export function buildGroupIdentifier(name: string, creatorPubkey: string): strin
 /** The kind:39000 tag that signals an ownership transfer. */
 export const TRANSFER_TAG = 'transfer-to';
 
+const HEX_64 = /^[0-9a-f]{64}$/;
+
 /**
  * What a new kind:39000 must take over from the one it replaces: everything the
  * edit does not set. Leaving a tag out removes it, and a project without
@@ -218,35 +220,32 @@ function walkOwnership(
   // The creator's full pubkey (read from their event, confirmed by the prefix).
   const creatorPubkey = creatorEvents[0].pubkey;
 
-  // Walk the transfer chain from the creator forward.
+  // Walk the transfer chain from the creator forward. Each step is the LATEST
+  // event signed by whoever owns the group at that point, and only if it is
+  // dated after they came to own it: what someone published before is not a
+  // word about a project they had not been given. That also keeps a project that
+  // was handed back, or handed on twice, from following an old step again, and
+  // makes a cycle impossible, since every step is later than the last.
   let currentOwner = creatorPubkey;
+  let since = -1;
   const previous: PreviousOwner[] = [];
-  const visited = new Set<string>();
 
   for (let i = 0; i < MAX_TRANSFER_DEPTH; i++) {
-    if (visited.has(currentOwner)) break; // Cycle detected — stop here
-    visited.add(currentOwner);
-
-    // Among events from the current owner, the LATEST determines whether
-    // they have transferred. Created_at descending; higher event id as tiebreak
-    // (deterministic; the inverse of the genesis tiebreak because this asks
-    // "what is the most recent state?" rather than "what came first?").
-    const ownerEvents = events
-      .filter((e) => e.pubkey === currentOwner)
+    const [latest] = events
+      .filter((e) => e.pubkey === currentOwner && (e.created_at ?? 0) > since)
       .sort((a, b) => {
         const tDiff = (b.created_at ?? 0) - (a.created_at ?? 0);
         if (tDiff !== 0) return tDiff;
         return (b.id ?? '') > (a.id ?? '') ? 1 : -1;
       });
+    const successor = latest?.tags.find((t) => t[0] === TRANSFER_TAG)?.[1];
+    // Older versions published what was typed, an npub included. That names no
+    // key, so the project stays with whoever tried to hand it over.
+    if (!successor || !HEX_64.test(successor) || successor === currentOwner) break;
 
-    if (ownerEvents.length === 0) break;
-
-    const latest = ownerEvents[0];
-    const transferTag = latest.tags.find((t) => t[0] === TRANSFER_TAG && t[1]);
-    if (!transferTag) break;
-
-    previous.unshift({ owner: currentOwner, handedOverAt: latest.created_at ?? 0 });
-    currentOwner = transferTag[1];
+    since = latest.created_at ?? 0;
+    previous.unshift({ owner: currentOwner, handedOverAt: since });
+    currentOwner = successor;
   }
 
   return { owner: currentOwner, previous };

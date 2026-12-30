@@ -1,0 +1,210 @@
+/**
+ * @fileoverview A project handed over is run by its new owner: who that is, what
+ * they may do, and that nothing is lost on the way. One relay is kept as a real
+ * one keeps addressable events: a person's newest replaces their last, and
+ * anyone may write anything.
+ */
+import { describe, it, expect } from 'vitest';
+import type { Event, UnsignedEvent } from 'nostr-tools';
+import type { RelayClient, SignerInterface } from '../headless';
+import { addGroupMember, createGroup, readGroupAdmins, readGroupMembers, removeGroupMember, setGroupPermissions, transferGroup, updateGroupMetadata } from './groupService';
+import { resolveOwnership } from './ownership';
+import { authoritativeMetadata, resolveTrustedWriters } from './trustedWriters';
+import { ALL_PERMISSIONS } from './permissions';
+
+const [ANNA, BEN, CARA, MALLORY, DAN] = ['a1', 'b2', 'c3', 'd4', 'e5'].map((x) => x.repeat(32));
+let clock = 1_800_000_000;
+let n = 0;
+
+function world() {
+  const kept = new Map<string, Event>();
+  const relay: RelayClient = {
+    publish: async (e: Event) => {
+      const key = `${e.kind}:${e.pubkey}:${e.tags.find((t) => t[0] === 'd')?.[1]}`;
+      const old = kept.get(key);
+      if (!old || e.created_at > old.created_at) kept.set(key, e);
+      return 1;
+    },
+    fetch: async (f) => [...kept.values()].filter((e) => (f.kinds as number[]).includes(e.kind)),
+  };
+  const as = (pubkey: string, clockIsOff = 0): SignerInterface => ({
+    getPublicKey: async () => pubkey,
+    signEvent: async (u: UnsignedEvent): Promise<Event> => {
+      const typed = Math.floor(Date.now() / 1000);
+      const at = u.created_at > typed ? u.created_at : 0;
+      return { ...u, pubkey, created_at: Math.max(at, ++clock + clockIsOff), id: (++n).toString(16).padStart(64, '0'), sig: '' };
+    },
+    encrypt: async () => '',
+    decrypt: async () => '',
+  });
+  const events = () => [...kept.values()] as never[];
+  let id = '';
+  return {
+    relay, as, events, kept,
+    make: async () => (id = await createGroup(as(ANNA), relay, { name: 'Boat', description: 'plans', isPublic: false })),
+    id: () => id,
+    owner: () => (resolveOwnership(id, events().filter((e: Event) => e.kind === 39000)) as { ownerPubkey?: string }).ownerPubkey,
+    details: () => authoritativeMetadata(resolveTrustedWriters(id, events()), events())?.tags.filter((t) => t[0] !== 'd').sort(),
+    members: async () => (await readGroupMembers(relay, id)).members.slice().sort(),
+    hand: (from: string, to: string) => transferGroup(as(from), relay, id, to),
+    add: (by: string, who: string) => addGroupMember(as(by), relay, id, who),
+    drop: (by: string, who: string) => removeGroupMember(as(by), relay, id, who),
+    name: (by: string, name: string) => updateGroupMetadata(as(by), relay, id, { name, about: 'plans' }),
+  };
+}
+const handedToBen = async () => {
+  const w = world();
+  await w.make();
+  await w.add(ANNA, BEN);
+  await w.add(ANNA, CARA);
+  expect(await w.hand(ANNA, BEN)).toEqual({ ok: true });
+  return w;
+};
+const marks = [['about', 'plans'], ['closed'], ['private']];
+
+describe('the new owner', () => {
+  it('holds every permission from the hand-over itself', async () => {
+    const w = await handedToBen();
+    expect(w.owner()).toBe(BEN);
+    expect(await readGroupAdmins(w.relay, w.id())).toMatchObject({ ok: true, ownerPubkey: BEN, entries: [{ pubkey: BEN, permissions: ALL_PERMISSIONS }] });
+  });
+
+  it('can rename it, add and remove people and name admins, and it stays private and closed', async () => {
+    const w = await handedToBen();
+    expect(await w.name(BEN, 'Ship')).toEqual({ ok: true });
+    expect(w.details()).toEqual([...marks, ['name', 'Ship']].sort());
+    expect(await w.add(BEN, DAN)).toEqual({ ok: true });
+    expect(await w.drop(BEN, CARA)).toEqual({ ok: true });
+    expect(await w.members()).toEqual([ANNA, BEN, DAN].sort());
+    expect(await setGroupPermissions(w.as(BEN), w.relay, w.id(), DAN, ['add-user'])).toEqual({ ok: true });
+    expect((await readGroupAdmins(w.relay, w.id())).entries.map((e) => e.pubkey)).toEqual([BEN, DAN]);
+    expect(await w.add(DAN, CARA)).toEqual({ ok: true });
+    expect(w.owner()).toBe(BEN);
+  });
+
+  it('can, even with a clock an hour behind', async () => {
+    const w = await handedToBen();
+    const ben = w.as(BEN, -3600);
+    expect(await updateGroupMetadata(ben, w.relay, w.id(), { name: 'Ship' })).toEqual({ ok: true });
+    expect(await addGroupMember(ben, w.relay, w.id(), DAN)).toEqual({ ok: true });
+    expect(w.details()).toContainEqual(['name', 'Ship']);
+    expect(await w.members()).toContain(DAN);
+  });
+
+  it("starts from the previous owner's newest member list, not an older one of their own as an admin", async () => {
+    const w = world();
+    await w.make();
+    await w.add(ANNA, BEN);
+    await setGroupPermissions(w.as(ANNA), w.relay, w.id(), BEN, ['add-user']);
+    await w.add(BEN, CARA);
+    await w.add(ANNA, DAN);
+    await w.hand(ANNA, BEN);
+    expect(await w.members()).toEqual([ANNA, BEN, CARA, DAN].sort());
+  });
+});
+
+describe('who the owner is', () => {
+  it('a claim by anyone else changes nothing', async () => {
+    const w = await handedToBen();
+    const mallory = w.as(MALLORY);
+    const claim = (kind: number, tags: string[][]) =>
+      mallory.signEvent({ kind, content: '', tags: [['d', w.id()], ...tags], created_at: 0, pubkey: MALLORY } as UnsignedEvent).then((e) => w.relay.publish(e as Event));
+    await claim(39000, [['name', 'Mine'], ['public'], ['open'], ['transfer-to', MALLORY]]);
+    await claim(39001, [['p', MALLORY, ...ALL_PERMISSIONS]]);
+    await claim(39002, [['p', MALLORY]]);
+    expect(w.owner()).toBe(BEN);
+    expect(w.details()).toEqual([...marks, ['name', 'Boat'], ['transfer-to', BEN]].sort());
+    expect(await w.members()).toEqual([ANNA, BEN, CARA].sort());
+    expect((await readGroupAdmins(w.relay, w.id())).entries.map((e) => e.pubkey)).toEqual([BEN]);
+  });
+
+  it('nobody but the current owner can hand it over, not a member and not the previous owner', async () => {
+    const w = await handedToBen();
+    for (const who of [ANNA, CARA, MALLORY]) expect((await w.hand(who, CARA)).ok).toBe(false);
+    expect(w.owner()).toBe(BEN);
+  });
+
+  it('and the previous owner cannot edit it either', async () => {
+    const w = await handedToBen();
+    expect((await w.name(ANNA, 'Still mine')).ok).toBe(false);
+    expect(await w.add(ANNA, DAN)).toEqual({ ok: false, reason: 'not-allowed' });
+    expect((await setGroupPermissions(w.as(ANNA), w.relay, w.id(), ANNA, ALL_PERMISSIONS)).ok).toBe(false);
+    expect(w.owner()).toBe(BEN);
+  });
+
+  it('something the new owner published before it was theirs does not count', async () => {
+    const w = world();
+    await w.make();
+    await w.add(ANNA, BEN);
+    const early = await w.as(BEN).signEvent({ kind: 39000, content: '', tags: [['d', w.id()], ['name', 'x'], ['transfer-to', MALLORY]], created_at: 0, pubkey: BEN } as UnsignedEvent);
+    await w.relay.publish(early as Event);
+    await w.hand(ANNA, BEN);
+    expect(w.owner()).toBe(BEN);
+    expect(w.details()).toContainEqual(['name', 'Boat']);
+  });
+
+  it('a hand-over to something that is not a key leaves it with whoever tried', async () => {
+    const w = world();
+    await w.make();
+    const e = await w.as(ANNA).signEvent({ kind: 39000, content: '', tags: [['d', w.id()], ['name', 'Boat'], ['private'], ['closed'], ['transfer-to', 'npub1abc']], created_at: 0, pubkey: ANNA } as UnsignedEvent);
+    await w.relay.publish(e as Event);
+    expect(w.owner()).toBe(ANNA);
+    expect(await w.name(ANNA, 'Mine again')).toEqual({ ok: true });
+  });
+});
+
+describe('handing on again', () => {
+  it('a hand-over of a hand-over', async () => {
+    const w = await handedToBen();
+    await w.name(BEN, 'Ship');
+    await w.add(BEN, DAN);
+    expect(await w.hand(BEN, CARA)).toEqual({ ok: true });
+    expect(w.owner()).toBe(CARA);
+    expect(await w.members()).toEqual([ANNA, BEN, CARA, DAN].sort());
+    expect(await w.name(CARA, 'Liner')).toEqual({ ok: true });
+    expect(w.details()).toEqual([...marks, ['name', 'Liner']].sort());
+    expect((await w.name(BEN, 'Mine')).ok).toBe(false);
+  });
+
+  it('handed back, it keeps what changed meanwhile, also after the first owner renames it', async () => {
+    const w = await handedToBen();
+    await w.drop(BEN, CARA);
+    await w.add(BEN, DAN);
+    await w.name(BEN, 'Ship');
+    expect(await w.hand(BEN, ANNA)).toEqual({ ok: true });
+    const now = [ANNA, BEN, DAN].sort();
+    expect([w.owner(), await w.members()]).toEqual([ANNA, now]);
+    expect(w.details()).toContainEqual(['name', 'Ship']);
+
+    expect(await w.name(ANNA, 'Boat II')).toEqual({ ok: true });
+    expect([w.owner(), await w.members()]).toEqual([ANNA, now]);
+    expect(w.details()).toEqual([...marks, ['name', 'Boat II']].sort());
+    expect((await w.name(BEN, 'Ship II')).ok).toBe(false);
+  });
+
+  it('and over a second time to the same person', async () => {
+    const w = await handedToBen();
+    await w.hand(BEN, ANNA);
+    expect(await w.hand(ANNA, BEN)).toEqual({ ok: true });
+    expect(w.owner()).toBe(BEN);
+    expect(await w.name(BEN, 'Ship')).toEqual({ ok: true });
+    expect(w.details()).toContainEqual(['name', 'Ship']);
+  });
+
+  it('only to a member, and not to oneself', async () => {
+    const w = await handedToBen();
+    expect((await w.hand(BEN, MALLORY)).reason).toMatch(/Add them as a member first/);
+    expect((await w.hand(BEN, BEN)).ok).toBe(false);
+    expect(w.owner()).toBe(BEN);
+  });
+});
+
+it('nothing is changed when the project cannot be read', async () => {
+  const w = await handedToBen();
+  const before = [...w.kept.values()];
+  const silent: RelayClient = { ...w.relay, read: async () => ({ events: [], answeredBy: 0 }) };
+  expect((await updateGroupMetadata(w.as(BEN), silent, w.id(), { name: 'x' })).ok).toBe(false);
+  expect((await transferGroup(w.as(BEN), silent, w.id(), CARA)).ok).toBe(false);
+  expect((await addGroupMember(w.as(BEN), silent, w.id(), DAN)).ok).toBe(false);
+  expect([...w.kept.values()]).toEqual(before);
+});

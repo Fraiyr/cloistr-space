@@ -96,12 +96,14 @@ export async function publishOrThrow(relay: RelayClient, event: Event): Promise<
 export async function signAndPublish(
   signer: SignerInterface,
   relay: RelayClient,
-  template: { kind: number; content: string; tags: string[][] },
+  /** `after`: date it later than this, for an event that must supersede one already seen, whatever this clock says. */
+  template: { kind: number; content: string; tags: string[][]; after?: number },
 ): Promise<PublishOutcome> {
   const pubkey = await signer.getPublicKey();
+  const { after = 0, ...event } = template;
   const signed = await signer.signEvent({
-    ...template,
-    created_at: Math.floor(Date.now() / 1000),
+    ...event,
+    created_at: Math.max(Math.floor(Date.now() / 1000), after + 1),
     pubkey,
   });
   return publishOrThrow(relay, signed);
