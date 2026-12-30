@@ -23,6 +23,7 @@
  * how you delete a group.
  */
 
+import { defaultRelays } from '@/config/environment';
 import { decodeIdentifier, type Identifier } from '@/services/nostr';
 
 /** What a membership read returned, including whether it can be trusted. */
@@ -43,7 +44,8 @@ export type EditRefusal =
   | 'no-change'
   | 'unreadable'
   | 'secret-key'
-  | 'not-allowed';
+  | 'not-allowed'
+  | 'no-first-record';
 
 export type EditResult =
   | { ok: true; members: string[] }
@@ -137,10 +139,14 @@ export function membersAfterRemove(read: MemberRead, pubkey: string): EditResult
   return { ok: true, members: next };
 }
 
+/** Trying again cannot help here, so it says what can. */
+export const NO_FIRST_RECORD = `None of your relays has this project's first record, so it cannot be opened or changed. Add ${defaultRelays[0]} to your relays, or ask the person who created the project to open it and save its details.`;
+
 /** Why an edit was refused, in words a user can act on. */
 export const REFUSAL_MESSAGE: Record<EditRefusal, string> = {
   // Saving on a partial read would remove everyone it missed.
   'read-failed': 'Could not load this project, try again. Nothing was changed.',
+  'no-first-record': NO_FIRST_RECORD,
   'not-allowed':
     'Space could not confirm that you may change this project, so nothing was changed. It may just have been handed over; refresh and try again.',
   'would-empty': 'That would remove the last member. A group needs at least one.',

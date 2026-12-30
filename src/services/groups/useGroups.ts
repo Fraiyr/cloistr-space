@@ -11,6 +11,7 @@ import type { Group, GroupMembership, AdminPermission } from '@/types/groups';
 import { GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND } from '@/types/groups';
 import { verifyFresh } from '@/services/nostr/verifyFresh';
 import { extractOwnerPrefix, TRANSFER_TAG } from './ownership';
+import { hasFirstRecord, withFirstRecordNdk } from './firstRecord';
 import {
   authoritativeMembers,
   authoritativeMetadata,
@@ -143,7 +144,7 @@ interface UseGroupsReturn {
  */
 export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
   const { autoSubscribe = true } = options;
-  const { subscribe, service, isConnected } = useNdk();
+  const { subscribe, service, isConnected, readFromHomeRelay } = useNdk();
   const { pubkey, isAuthenticated } = useAuthStore();
 
   const [groups, setGroups] = useState<GroupMembership[]>([]);
@@ -317,10 +318,20 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     // always in our configured set. Without this, NDK routes to
     // explicitRelayUrls by default (no authors in filter), which happens to
     // be the same relay today but is not guaranteed. See relayRouting.ts.
+    const seen: NDKEvent[] = [];
     subscribeOnce(subscribe, [filter], {
-      onEvent: (event: NDKEvent) => onGroupEvent(groupId, event),
+      onEvent: (event: NDKEvent) => {
+        seen.push(event);
+        onGroupEvent(groupId, event);
+      },
+      // Without its creator's event a project cannot be shown at all, so look
+      // for that on Space's own relay. See firstRecord.ts.
+      onEose: () => {
+        if (hasFirstRecord(groupId, seen)) return;
+        void withFirstRecordNdk(groupId, seen, readFromHomeRelay).then((all) => all.forEach((e) => onGroupEvent(groupId, e)));
+      },
     }, { relaySet: service?.getOwnRelaySet() });
-  }, [subscribe, service, isConnected, onGroupEvent]);
+  }, [subscribe, service, readFromHomeRelay, isConnected, onGroupEvent]);
 
   const startSubscription = useCallback(() => {
     if (!subscribe || !isConnected || !pubkey) {

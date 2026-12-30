@@ -19,6 +19,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { GROUP_METADATA_KIND } from '@/types/groups';
 import { resolveOwnership, type OwnershipResolution } from './ownership';
 import { normalizePubkey, REFUSAL_MESSAGE } from './membershipEdits';
+import { withFirstRecordNdk } from './firstRecord';
 import { takeOverProject, transferGroup } from './groupService';
 
 export type { OwnershipResolution };
@@ -53,7 +54,7 @@ export interface UseGroupOwnerReturn {
 }
 
 export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
-  const { fetchFromOwnRelays, isConnected } = useNdk();
+  const { fetchFromOwnRelays, readFromHomeRelay, isConnected } = useNdk();
   const { pubkey } = useAuthStore();
 
   const [ownership, setOwnership] = useState<OwnershipResolution | null>(null);
@@ -82,17 +83,18 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
           '#d': [groupId],
         })
       )
+      .then((events) => withFirstRecordNdk(groupId, events, readFromHomeRelay))
       .then((events) => {
         // groupId IS the d-tag (identifier). Pass it to resolveOwnership so the
         // pubkey prefix can be extracted without a separate query.
-        setOwnership(resolveOwnership(groupId, Array.from(events)));
+        setOwnership(resolveOwnership(groupId, events.filter((e) => e.kind === GROUP_METADATA_KIND)));
       })
       .catch(() => {
         // Unknown owner is not fatal. isOwner fails closed (false), so nothing
         // owner-gated is offered, which is the safe state.
       })
       .finally(() => setIsLoading(false));
-  }, [fetchFromOwnRelays, isConnected, groupId]);
+  }, [fetchFromOwnRelays, readFromHomeRelay, isConnected, groupId]);
 
   useEffect(() => {
     void loadOwnership();

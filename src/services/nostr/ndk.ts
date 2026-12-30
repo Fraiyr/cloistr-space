@@ -549,8 +549,24 @@ export class NdkService {
    * Rejects if nothing settles within OWN_RELAY_READ_TIMEOUT_MS.
    */
   readFromOwnRelays(filters: NDKFilter | NDKFilter[]): Promise<{ events: NDKEvent[]; answeredBy: number }> {
+    return this.readFrom(this.getOwnRelaySet(), filters);
+  }
+
+  /**
+   * Ask Space's own default relay, for a user whose relay list leaves it out.
+   * Empty, without asking, when it is on the list: they have its answer already.
+   */
+  async readFromHomeRelay(filters: NDKFilter | NDKFilter[]): Promise<NDKEvent[]> {
+    const missing = defaultRelays.map((url) => NdkService.normalizeUrl(url)).filter((url) => !this.configuredRelays.has(url));
+    if (missing.length === 0) return [];
+    return (await this.readFrom(this.getRelaySetFor(missing), filters)).events;
+  }
+
+  private readFrom(
+    relaySet: NDKRelaySet | undefined,
+    filters: NDKFilter | NDKFilter[],
+  ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
-    const relaySet = this.getOwnRelaySet();
     return new Promise((resolve, reject) => {
       const events = new Map<string, NDKEvent>();
       let settled = false;

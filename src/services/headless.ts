@@ -25,6 +25,8 @@ export interface RelayClient {
    * cannot back a replace-the-whole-list edit.
    */
   read?(filter: Record<string, unknown>): Promise<{ events: Event[]; answeredBy: number }>;
+  /** Space's own default relay, when the user's list leaves it out; else nothing. */
+  readHome?(filter: Record<string, unknown>): Promise<Event[]>;
   /** A read of every relay, naming those that did not answer. */
   readEvery?(filter: Record<string, unknown>): Promise<{ events: Event[]; unanswered: string[] }>;
 }

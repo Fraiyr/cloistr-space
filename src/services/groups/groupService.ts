@@ -17,6 +17,7 @@ import {
 } from '@/types/groups';
 import { buildGroupIdentifier, buildTransferTags, carriedTags } from './ownership';
 import { buildAdminTags } from './permissions';
+import { hasFirstRecord, withFirstRecord } from './firstRecord';
 import { resolveTrustedWriters, authoritativeMembers, authoritativeMetadata } from './trustedWriters';
 import {
   membersAfterAdd,
@@ -203,13 +204,38 @@ type TrustEvents = Parameters<typeof resolveTrustedWriters>[1];
  * an edit built on that would replace a whole list (sweep #7).
  */
 async function loadProject(relay: RelayClient, groupId: string, everyRelay = false) {
-  const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND], everyRelay);
-  if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) throw new Error('The project was not found.');
+  const kinds = [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND];
+  const own = await readForEdit(relay, groupId, kinds, everyRelay);
+  const { events, found } = await withFirstRecord(groupId, own, relay.readHome, (e) => e);
   // Safe cast: these read only kind, pubkey, tags, created_at and id.
   const trust = events as unknown as TrustEvents;
   const writers = resolveTrustedWriters(groupId, trust);
-  if (writers.status === 'unread') throw new Error('The details from the person who created this project were not found.');
-  return { events, trust, writers };
+  if (writers.status === 'unread') {
+    // Only when every relay said so is it missing rather than late.
+    const { events: all, unanswered } = relay.readEvery
+      ? await relay.readEvery({ kinds: [GROUP_METADATA_KIND], '#d': [groupId] })
+      : { events: [], unanswered: ['unknown'] };
+    throw new ProjectUnreadable(unanswered.length > 0 || hasFirstRecord(groupId, all) ? 'read-failed' : 'no-first-record');
+  }
+  if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) throw new ProjectUnreadable('read-failed');
+  return { events, trust, writers, found };
+}
+
+class ProjectUnreadable extends Error {
+  constructor(readonly refusal: 'read-failed' | 'no-first-record') {
+    super(REFUSAL_MESSAGE[refusal]);
+  }
+}
+const refusalOf = (e: unknown) => (e instanceof ProjectUnreadable ? e.refusal : 'read-failed');
+
+/**
+ * Put the creator's event on the user's relays when only Space's relay had it,
+ * so that everyone reading there can open the project. It is signed by its
+ * author; anyone may pass it on. Only from an edit, never from looking: this
+ * copies a project's name to more relays, as the edit itself is about to.
+ */
+async function passOnFirstRecord(relay: RelayClient, { found }: Project) {
+  if (found) await relay.publish(found).catch(() => 0);
 }
 type Project = Awaited<ReturnType<typeof loadProject>>;
 
@@ -248,14 +274,20 @@ async function editMembers(
   groupId: string,
   edit: (read: MemberRead) => MemberEdit,
 ): Promise<{ ok: true } | { ok: false; reason: EditRefusal }> {
-  const project = await loadProject(relay, groupId).catch(() => null);
-  const result = edit(project ? membersOf(project) : { ok: false, members: [] });
-  if (!result.ok || !project) return result.ok ? { ok: false, reason: 'read-failed' } : result;
+  let project: Project;
+  try {
+    project = await loadProject(relay, groupId);
+  } catch (e) {
+    return { ok: false, reason: refusalOf(e) };
+  }
+  const result = edit(membersOf(project));
+  if (!result.ok) return result;
   // Readers ignore a list by anyone else, so it would only look saved.
   const { writers } = project;
   if (writers.status === 'resolved' && !writers.memberWriters.has(await signer.getPublicKey())) {
     return { ok: false, reason: 'not-allowed' };
   }
+  await passOnFirstRecord(relay, project);
   await signAndPublish(signer, relay, {
     kind: GROUP_MEMBERS_KIND,
     content: '',
@@ -312,15 +344,17 @@ export async function setGroupPermissions(
   pubkey: string,
   permissions: AdminPermission[],
 ): Promise<{ ok: boolean; reason?: string }> {
-  const project = await loadProject(relay, groupId).catch(() => null);
-  const read = project && adminsOf(project);
-  if (!project || !read?.ok) {
+  const project = await loadProject(relay, groupId).catch(refusalOf);
+  if (typeof project === 'string') return { ok: false, reason: REFUSAL_MESSAGE[project] };
+  const read = adminsOf(project);
+  if (!read.ok) {
     return { ok: false, reason: REFUSAL_MESSAGE['read-failed'] };
   }
   if (read.ownerPubkey && read.ownerPubkey !== (await signer.getPublicKey())) {
     return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
   }
 
+  await passOnFirstRecord(relay, project);
   const others = read.entries.filter((e) => e.pubkey !== pubkey);
   await signAndPublish(signer, relay, {
     kind: GROUP_ADMINS_KIND,
@@ -400,13 +434,16 @@ export async function updateGroupMetadata(
   // the current one from someone allowed to write it, carrying every tag the
   // edit does not change (private/public, closed/open, ...). No such event
   // read: publish nothing (sweep #7).
-  const project = await loadProject(relay, groupId).catch(() => null);
-  if (!project || project.writers.status !== 'resolved') return UNREAD;
+  const project = await loadProject(relay, groupId).catch(refusalOf);
+  if (typeof project === 'string') return { ok: false, reason: REFUSAL_MESSAGE[project] };
+  if (project.writers.status !== 'resolved') return UNREAD;
   const { writers, trust } = project;
   const current = authoritativeMetadata(writers, trust);
   if (!current) return UNREAD;
   const me = await signer.getPublicKey();
   if (!writers.metadataWriters.has(me)) return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
+
+  await passOnFirstRecord(relay, project);
 
   // A project handed back: this edit replaces the event that first handed it on.
   if (wasMineBefore(writers) && (await writeOwnLists(signer, relay, groupId, project)) === null) return UNREAD;
@@ -451,6 +488,7 @@ export async function transferGroup(
     return { ok: false, reason: 'Add them as a member first. Then hand the project over.' };
   }
 
+  await passOnFirstRecord(relay, project);
   const lists = wasMineBefore(writers) ? await writeOwnLists(signer, relay, groupId, project) : 0;
   if (lists === null) return UNREAD;
 
