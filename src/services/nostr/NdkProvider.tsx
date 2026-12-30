@@ -54,6 +54,7 @@ interface NdkContextValue {
   readFromOwnRelays: NdkService['readFromOwnRelays'] | null;
   /** Asks each relay separately and names those that did not answer. */
   readFromEveryOwnRelay: NdkService['readFromEveryOwnRelay'] | null;
+  readFromHomeRelay: NdkService['readFromHomeRelay'] | null;
   /** Create a new event */
   createEvent: () => NDKEvent | null;
   /** Publish an event */
@@ -268,6 +269,11 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
     []
   );
 
+  const readFromHomeRelay = useCallback<NdkService['readFromHomeRelay']>(async (filters) => {
+    if (!serviceRef.current) throw new Error('NDK not initialized');
+    return serviceRef.current.readFromHomeRelay(filters);
+  }, []);
+
   const readFromEveryOwnRelay = useCallback<NdkService['readFromEveryOwnRelay']>(async (filters) => {
     if (!serviceRef.current) throw new Error('NDK not initialized');
     return serviceRef.current.readFromEveryOwnRelay(filters);
@@ -304,10 +310,11 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
       fetchFromOwnRelays: service ? fetchFromOwnRelays : null,
       readFromOwnRelays: service ? readFromOwnRelays : null,
       readFromEveryOwnRelay: service ? readFromEveryOwnRelay : null,
+      readFromHomeRelay: service ? readFromHomeRelay : null,
       createEvent,
       publish: service ? publish : null,
     }),
-    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, createEvent, publish]
+    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, createEvent, publish]
   );
 
   return <NdkContext.Provider value={value}>{children}</NdkContext.Provider>;
