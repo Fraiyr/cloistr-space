@@ -164,6 +164,11 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
           onDismiss={owner.dismiss}
         />
       )}
+      {!owner.isLoading && owner.ownership?.status === 'unread' && (
+        <p role="status" className="text-xs text-cloistr-light/70">
+          Could not load who owns this project, try again.
+        </p>
+      )}
       {!owner.isLoading && owner.ownership?.status === 'legacy' && (
         <div className="border-t border-cloistr-light/10 pt-4">
           <p className="text-xs font-medium text-cloistr-light/60">Ownership</p>

@@ -22,6 +22,7 @@ import {
   membersAfterAdd,
   membersAfterRemove,
   buildMemberTags,
+  REFUSAL_MESSAGE,
   type MemberRead,
   type EditRefusal,
 } from './membershipEdits';
@@ -209,6 +210,9 @@ export async function readGroupMembers(
       return { ok: members.length > 0, members };
     }
 
+    if (writers.status === 'unread') return { ok: false, members: [] };
+
+    // An old id with no owner in it: nobody to check the lists against.
     const latest = events
       .filter((e) => e.kind === GROUP_MEMBERS_KIND)
       .sort((a, b) => b.created_at - a.created_at)[0];
@@ -284,6 +288,9 @@ export async function readGroupAdmins(
       return { ok: true, entries: writers.admins, ownerPubkey: writers.owner };
     }
 
+    if (writers.status === 'unread') return { ok: false, entries: [] };
+
+    // An old id with no owner in it: nobody to check the lists against.
     const latest = events
       .filter((e) => e.kind === GROUP_ADMINS_KIND)
       .sort((a, b) => b.created_at - a.created_at)[0];
@@ -310,7 +317,7 @@ export async function setGroupPermissions(
 ): Promise<{ ok: boolean; reason?: string }> {
   const read = await readGroupAdmins(relay, groupId);
   if (!read.ok) {
-    return { ok: false, reason: 'Could not read the current permissions, so nothing was changed.' };
+    return { ok: false, reason: REFUSAL_MESSAGE['read-failed'] };
   }
 
   const others = read.entries.filter((e) => e.pubkey !== pubkey);
@@ -358,7 +365,7 @@ export async function updateGroupMetadata(
     current = undefined;
   }
   if (!current) {
-    return { ok: false, reason: 'Could not read the project as it is now, so nothing was changed.' };
+    return { ok: false, reason: REFUSAL_MESSAGE['read-failed'] };
   }
 
   const tags: string[][] = [['d', groupId], ...carriedTags(current.tags)];
