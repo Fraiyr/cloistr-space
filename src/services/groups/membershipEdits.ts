@@ -139,8 +139,8 @@ export function membersAfterRemove(read: MemberRead, pubkey: string): EditResult
 
 /** Why an edit was refused, in words a user can act on. */
 export const REFUSAL_MESSAGE: Record<EditRefusal, string> = {
-  'read-failed':
-    'Could not read the current member list, so nothing was changed. Publishing now would have removed everyone else.',
+  // Saving on a partial read would remove everyone it missed.
+  'read-failed': 'Could not load this project, try again. Nothing was changed.',
   'not-allowed':
     'Space could not confirm that you may change this project, so nothing was changed. It may just have been handed over; refresh and try again.',
   'would-empty': 'That would remove the last member. A group needs at least one.',

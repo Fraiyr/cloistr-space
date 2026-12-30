@@ -315,7 +315,7 @@ export async function setGroupPermissions(
   const project = await loadProject(relay, groupId).catch(() => null);
   const read = project && adminsOf(project);
   if (!project || !read?.ok) {
-    return { ok: false, reason: 'Could not read the current permissions, so nothing was changed.' };
+    return { ok: false, reason: REFUSAL_MESSAGE['read-failed'] };
   }
   if (read.ownerPubkey && read.ownerPubkey !== (await signer.getPublicKey())) {
     return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
@@ -384,7 +384,7 @@ export async function takeOverProject(signer: SignerInterface, relay: RelayClien
   return !done && (await writeOwnLists(signer, relay, groupId, project)) !== null;
 }
 
-const UNREAD = { ok: false, reason: 'Could not read the project as it is now, so nothing was changed.' };
+const UNREAD = { ok: false, reason: REFUSAL_MESSAGE['read-failed'] };
 
 export async function updateGroupMetadata(
   signer: SignerInterface,

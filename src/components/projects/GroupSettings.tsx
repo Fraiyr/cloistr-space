@@ -166,7 +166,7 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
       )}
       {!owner.isLoading && owner.ownership?.status === 'unread' && (
         <p role="status" className="text-xs text-cloistr-light/70">
-          Could not read who owns this project, so it cannot be changed for now. Try again later.
+          Could not load who owns this project, try again.
         </p>
       )}
       {!owner.isLoading && owner.ownership?.status === 'legacy' && (

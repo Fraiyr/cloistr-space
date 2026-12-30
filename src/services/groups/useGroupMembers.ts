@@ -87,7 +87,7 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
 
         const all = Array.from(events);
         const writers = resolveTrustedWriters(groupId, all);
-        if (writers.status === 'unread') throw new Error('Could not read this project. Try again.');
+        if (writers.status === 'unread') throw new Error('Could not load this project, try again.');
         const memberMap = new Map<string, GroupMember>();
 
         if (writers.status === 'resolved') {
