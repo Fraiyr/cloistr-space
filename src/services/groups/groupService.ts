@@ -15,7 +15,7 @@ import {
   GROUP_JOIN_REQUEST_KIND,
   GROUP_LEAVE_REQUEST_KIND,
 } from '@/types/groups';
-import { buildGroupIdentifier } from './ownership';
+import { buildGroupIdentifier, carriedTags } from './ownership';
 import { buildAdminTags } from './permissions';
 import { resolveTrustedWriters, authoritativeMembers } from './trustedWriters';
 import {
@@ -131,30 +131,10 @@ export async function createGroup(
   metadataTags.push([isPublic ? 'public' : 'private']);
   metadataTags.push([isOpen ? 'open' : 'closed']);
 
-  const steps: Array<[GroupCreateStep, { kind: number; content: string; tags: string[][] }]> = [
+  const steps: Array<[GroupCreateStep, EventTemplate]> = [
     ['metadata', { kind: GROUP_METADATA_KIND, content: description || '', tags: metadataTags }],
-    [
-      'admins',
-      {
-        kind: GROUP_ADMINS_KIND,
-        content: '',
-        tags: [
-          ['d', identifier],
-          ['p', pubkey, 'add-user', 'remove-user', 'edit-metadata', 'delete-event', 'add-permission', 'remove-permission'],
-        ],
-      },
-    ],
-    [
-      'members',
-      {
-        kind: GROUP_MEMBERS_KIND,
-        content: '',
-        tags: [
-          ['d', identifier],
-          ['p', pubkey],
-        ],
-      },
-    ],
+    ['admins', creationAdminsTemplate(identifier, pubkey)],
+    ['members', creationMembersTemplate(identifier, pubkey)],
   ];
 
   for (const [step, template] of steps) {
@@ -166,31 +146,74 @@ export async function createGroup(
   return identifier;
 }
 
+type EventTemplate = { kind: number; content: string; tags: string[][] };
+
+/** The kind:39001 creation publishes: the creator, with every permission. */
+export function creationAdminsTemplate(identifier: string, owner: string): EventTemplate {
+  return {
+    kind: GROUP_ADMINS_KIND,
+    content: '',
+    tags: [
+      ['d', identifier],
+      ['p', owner, 'add-user', 'remove-user', 'edit-metadata', 'delete-event', 'add-permission', 'remove-permission'],
+    ],
+  };
+}
+
+/** The kind:39002 creation publishes: the creator alone. */
+export function creationMembersTemplate(identifier: string, owner: string): EventTemplate {
+  return {
+    kind: GROUP_MEMBERS_KIND,
+    content: '',
+    tags: [
+      ['d', identifier],
+      ['p', owner],
+    ],
+  };
+}
+
 // --- Read operations ---
+
+/**
+ * The group's events, for an edit. Throws when no relay answered: a plain fetch
+ * comes back empty then too, and an edit built on that replaces a whole list.
+ */
+async function readForEdit(relay: RelayClient, groupId: string, kinds: number[]) {
+  const filter = { kinds, '#d': [groupId] };
+  if (!relay.read) return relay.fetch(filter);
+  const { events, answeredBy } = await relay.read(filter);
+  if (answeredBy === 0) throw new Error('No relay answered.');
+  return events;
+}
 
 export async function readGroupMembers(
   relay: RelayClient,
   groupId: string,
 ): Promise<MemberRead> {
   try {
-    const events = await relay.fetch({
-      kinds: [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND],
-      '#d': [groupId],
-    });
+    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND]);
+
+    // A project being edited always has a 39000. Finding none means this read
+    // did not reach it, not that the project is empty: an edit built on it
+    // would replace the whole list (sweep #7).
+    if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) return { ok: false, members: [] };
 
     // Safe cast: resolveTrustedWriters only reads kind, pubkey, tags,
     // created_at, id. nostr-tools Event has all of these.
     const writers = resolveTrustedWriters(groupId, events as any);
 
     if (writers.status === 'resolved') {
-      return { ok: true, members: authoritativeMembers(writers, events as any) ?? [] };
+      // No member list from a trusted writer is "could not tell", not "nobody".
+      // Right after a transfer that is the previous owner's list, still in force.
+      const members = authoritativeMembers(writers, events as any) ?? [];
+      return { ok: members.length > 0, members };
     }
 
     const latest = events
       .filter((e) => e.kind === GROUP_MEMBERS_KIND)
       .sort((a, b) => b.created_at - a.created_at)[0];
 
-    if (!latest) return { ok: true, members: [] };
+    if (!latest) return { ok: false, members: [] };
 
     return {
       ok: true,
@@ -246,14 +269,18 @@ export async function readGroupAdmins(
   ownerPubkey?: string;
 }> {
   try {
-    const events = await relay.fetch({
-      kinds: [GROUP_METADATA_KIND, GROUP_ADMINS_KIND],
-      '#d': [groupId],
-    });
+    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND]);
+
+    // Same rule as readGroupMembers: no 39000 means the read missed the project.
+    if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) return { ok: false, entries: [] };
 
     const writers = resolveTrustedWriters(groupId, events as any);
 
     if (writers.status === 'resolved') {
+      // Only the owner writes 39001; without the owner's list there is nothing to edit from.
+      if (!events.some((e) => e.kind === GROUP_ADMINS_KIND && e.pubkey === writers.owner)) {
+        return { ok: false, entries: [] };
+      }
       return { ok: true, entries: writers.admins, ownerPubkey: writers.owner };
     }
 
@@ -261,7 +288,7 @@ export async function readGroupAdmins(
       .filter((e) => e.kind === GROUP_ADMINS_KIND)
       .sort((a, b) => b.created_at - a.created_at)[0];
 
-    if (!latest) return { ok: true, entries: [] };
+    if (!latest) return { ok: false, entries: [] };
 
     return {
       ok: true,
@@ -307,7 +334,34 @@ export async function updateGroupMetadata(
     return { ok: false, reason: 'A project needs a name. Nothing was changed.' };
   }
 
-  const tags: string[][] = [['d', groupId]];
+  // 39000 is addressable: this publish replaces the whole event. Build it on
+  // the current one from someone allowed to write it, carrying every tag the
+  // edit does not change (private/public, closed/open, ...). No such event
+  // read: publish nothing (sweep #7).
+  let current: { tags: string[][] } | undefined;
+  try {
+    const events = await readForEdit(relay, groupId, [GROUP_METADATA_KIND, GROUP_ADMINS_KIND]);
+    const writers = resolveTrustedWriters(groupId, events as unknown as Parameters<typeof resolveTrustedWriters>[1]);
+    if (writers.status === 'resolved') {
+      const editors = new Set([
+        writers.owner,
+        ...writers.admins.filter((a) => a.permissions.includes('edit-metadata')).map((a) => a.pubkey),
+      ]);
+      const newestBy = (who: (pubkey: string) => boolean) =>
+        events
+          .filter((e) => e.kind === GROUP_METADATA_KIND && who(e.pubkey))
+          .sort((a, b) => b.created_at - a.created_at || (b.id < a.id ? -1 : 1))[0];
+      // A new owner has written none yet: the last word is the previous owner's.
+      current = newestBy((p) => editors.has(p)) ?? newestBy((p) => writers.pastEras.some((era) => era.owner === p));
+    }
+  } catch {
+    current = undefined;
+  }
+  if (!current) {
+    return { ok: false, reason: 'Could not read the project as it is now, so nothing was changed.' };
+  }
+
+  const tags: string[][] = [['d', groupId], ...carriedTags(current.tags)];
   if (edit.name?.trim()) tags.push(['name', edit.name.trim()]);
   if (edit.about?.trim()) tags.push(['about', edit.about.trim()]);
   if (edit.picture?.trim()) tags.push(['picture', edit.picture.trim()]);

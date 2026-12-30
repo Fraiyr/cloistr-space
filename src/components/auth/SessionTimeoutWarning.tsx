@@ -5,6 +5,8 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useAuthStore, SESSION_TIMEOUT_MS, SESSION_WARNING_MS } from '@/stores/authStore';
+import { endSignerSession } from '@cloistr/ui';
+import { config } from '@/config/environment';
 import { useAuth } from './AuthProvider';
 
 interface SessionTimeoutWarningProps {
@@ -41,6 +43,8 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
       if (remaining <= 0) {
         // Session expired
         setShowWarning(false);
+        // Space only. Being idle here says nothing about another Cloistr app the
+        // person is working in, so their session at the signer stays.
         logout();
         onSessionExpired?.();
       } else if (remaining <= SESSION_WARNING_MS) {
@@ -84,6 +88,9 @@ export function SessionTimeoutWarning({ onSessionExpired }: SessionTimeoutWarnin
 
   const handleLogout = useCallback(() => {
     setShowWarning(false);
+    // Asked for, so everywhere, as in the account menu. Without this a reload
+    // signs the person straight back in.
+    void endSignerSession(config.signerUrl);
     logout();
   }, [logout]);
 

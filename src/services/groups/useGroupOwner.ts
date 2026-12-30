@@ -20,6 +20,7 @@ import { GROUP_METADATA_KIND } from '@/types/groups';
 import {
   resolveOwnership,
   buildTransferTags,
+  carriedTags,
   type OwnershipResolution,
 } from './ownership';
 
@@ -146,6 +147,7 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
           .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
 
         const myLatest = myEvents[0];
+        if (!myLatest) throw new Error('Could not read the project as it is now, so nothing was changed.');
         const metadata = {
           name: myLatest?.tags.find((t) => t[0] === 'name')?.[1],
           about: myLatest?.tags.find((t) => t[0] === 'about')?.[1],
@@ -157,7 +159,7 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
 
         event.kind = GROUP_METADATA_KIND as number;
         event.content = '';
-        event.tags = buildTransferTags(groupId, successorPubkey, metadata);
+        event.tags = [...buildTransferTags(groupId, successorPubkey, metadata), ...carriedTags(myLatest.tags)];
 
         const accepted = await publish(event);
         if (accepted.size === 0) throw new Error('No relay accepted the transfer.');

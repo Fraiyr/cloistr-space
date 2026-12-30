@@ -129,6 +129,14 @@ export function buildGroupIdentifier(name: string, creatorPubkey: string): strin
 /** The kind:39000 tag that signals an ownership transfer. */
 export const TRANSFER_TAG = 'transfer-to';
 
+/**
+ * What a new kind:39000 must take over from the one it replaces: everything the
+ * edit does not set. Leaving a tag out removes it, and a project without
+ * `private` is shown to everyone as public.
+ */
+export const carriedTags = (tags: string[][]): string[][] =>
+  tags.filter((t) => !['d', 'name', 'about', 'picture', TRANSFER_TAG].includes(t[0]));
+
 /** Guard against cycles or absurdly long chains in adversarial data. */
 const MAX_TRANSFER_DEPTH = 20;
 
