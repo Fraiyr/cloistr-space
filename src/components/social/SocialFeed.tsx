@@ -24,6 +24,7 @@ import { QuoteComposer } from './QuoteComposer';
 import { OwnNoteMenu } from './OwnNoteMenu';
 import { RelayAuthOffNotice } from './RelayAuthOffNotice';
 import { NoteContent, OVER_CARD_LINK } from './NoteContent';
+import { Avatar } from './Avatar';
 import { FindPeople } from './FindPeople';
 import { ContactsUnreadNotice } from './ContactsUnreadNotice';
 import { useAuthorProfiles } from '@/services/profile';
@@ -653,18 +654,7 @@ export function NoteCard({
               aria-label={reposterName + "'s profile (boosted this)"}
               className="absolute left-0 top-0"
             >
-              {reposterProfile?.picture ? (
-                <img
-                  src={reposterProfile.picture}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-7 w-7 rounded-full object-cover"
-                />
-              ) : (
-                <div className="flex h-7 w-7 items-center justify-center rounded-full bg-cloistr-primary/20 text-xs font-medium text-cloistr-primary">
-                  {(reposterName || '??').slice(0, 2).toUpperCase()}
-                </div>
-              )}
+              <Avatar pubkey={note.repostBy.pubkey} name={reposterName} picture={reposterProfile?.picture} className="h-7 w-7 text-xs" />
             </Link>
             {/* Author avatar -- lower-right, front. ring-2 separates the circles. */}
             <Link
@@ -672,35 +662,12 @@ export function NoteCard({
               aria-label={displayName + "'s profile"}
               className="absolute bottom-0 right-0 z-10"
             >
-              {author?.picture ? (
-                <img
-                  src={author.picture}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-9 w-9 rounded-full object-cover ring-2 ring-cloistr-dark"
-                />
-              ) : (
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-cloistr-primary/20 text-sm font-medium text-cloistr-primary ring-2 ring-cloistr-dark">
-                  {displayName.slice(0, 2).toUpperCase()}
-                </div>
-              )}
+              <Avatar pubkey={note.pubkey} name={displayName} picture={author?.picture} className="h-9 w-9 text-sm ring-2 ring-cloistr-dark" />
             </Link>
           </div>
         ) : (
           <Link to={profilePath(note.pubkey)} aria-label={displayName + "'s profile"}>
-            {author?.picture ? (
-              <img
-                src={author.picture}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="h-10 w-10 rounded-full object-cover"
-                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-              />
-            ) : (
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-cloistr-primary/20 text-sm font-medium text-cloistr-primary">
-                {displayName.slice(0, 2).toUpperCase()}
-              </div>
-            )}
+            <Avatar pubkey={note.pubkey} name={displayName} picture={author?.picture} className="h-10 w-10 text-sm" />
           </Link>
         )}
 
@@ -734,7 +701,7 @@ export function NoteCard({
           className="absolute inset-0 z-0"
         />
         <div className={OVER_CARD_LINK}>
-          <NoteContent content={note.content} media={note.media} />
+          <NoteContent content={note.content} media={note.media} author={note.pubkey} />
         </div>
       </div>
 

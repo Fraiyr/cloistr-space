@@ -12,6 +12,7 @@ import { Link } from 'react-router-dom';
 import { useQuotedNote } from '@/services/social/useQuotedNote';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
 import { profilePath, notePath, abbreviate } from '@/services/nostr';
+import { Avatar } from './Avatar';
 
 interface Props {
   noteId: string;
@@ -64,13 +65,7 @@ export function QuoteCard({ noteId, relayHints = [], author }: Props) {
       <Link to={notePath(note.id, relayHints, note.pubkey)} aria-label="Open this post" className="absolute inset-0 z-0" />
       <div className="relative z-10 flex items-center gap-2 pointer-events-none [&_a]:pointer-events-auto">
         <Link to={profilePath(note.pubkey)} aria-label={`${name}'s profile`}>
-          {profile?.picture ? (
-            <img src={profile.picture} alt="" referrerPolicy="no-referrer" className="h-6 w-6 rounded-full object-cover" />
-          ) : (
-            <div className="flex h-6 w-6 items-center justify-center rounded-full bg-cloistr-primary/20 text-[10px] font-medium text-cloistr-primary">
-              {name.slice(0, 2).toUpperCase()}
-            </div>
-          )}
+          <Avatar pubkey={note.pubkey} name={name} picture={profile?.picture} className="h-6 w-6 text-[10px]" />
         </Link>
         <Link to={profilePath(note.pubkey)} className="truncate text-sm font-medium text-cloistr-light hover:underline">
           {name}

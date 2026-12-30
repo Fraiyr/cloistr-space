@@ -81,7 +81,7 @@ export function HashtagView() {
                       {new Date(note.createdAt * 1000).toLocaleString()}
                     </span>
                   </div>
-                  <NoteContent content={note.content} media={note.media} />
+                  <NoteContent content={note.content} media={note.media} author={note.pubkey} />
                 </div>
               </article>
             </li>

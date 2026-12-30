@@ -6,6 +6,7 @@ import {
   fetchFollowLists,
   splitAuthorFilters,
   isWotCacheFresh,
+  capDomination,
   WOT_CACHE_TTL_MS, nextPageUntil } from './wotGraph';
 
 /** Deterministic 64-char hex pubkey, sortable by `n`. */
@@ -441,5 +442,64 @@ describe('nextPageUntil', () => {
   it('always moves on, and stays put when nothing came', () => {
     expect(nextPageUntil([chunk(4, 1000)], 4, 1000)).toBe(999);
     expect(nextPageUntil([chunk(0, Infinity)], 4, 1000)).toBe(1000);
+  });
+});
+
+describe('capDomination', () => {
+  /** As it was before it was made quick: counts everything afresh for each entry dropped. */
+  function slowly(extras: string[], lists: string[][], minRequired: number): string[] {
+    if (lists.length < 2) return extras;
+
+    const listSets = lists.map((list) => new Set(list));
+    let current = extras;
+
+    while (current.length > minRequired) {
+      let maxIndex = -1;
+      let maxCount = 0;
+      for (let i = 0; i < listSets.length; i++) {
+        let count = 0;
+        for (const pk of current) if (listSets[i].has(pk)) count++;
+        if (count > maxCount) {
+          maxCount = count;
+          maxIndex = i;
+        }
+      }
+
+      if (maxIndex === -1 || maxCount <= current.length / 2) break;
+
+      const dominant = listSets[maxIndex];
+      let removeAt = -1;
+      for (let i = current.length - 1; i >= 0; i--) {
+        if (dominant.has(current[i])) {
+          removeAt = i;
+          break;
+        }
+      }
+      if (removeAt === -1) break;
+      current = [...current.slice(0, removeAt), ...current.slice(removeAt + 1)];
+    }
+
+    return current;
+  }
+
+  it('drops exactly what the slow way did', () => {
+    let seed = 7;
+    const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    for (let round = 0; round < 200; round++) {
+      const extras = Array.from({ length: random(60) }, (_, i) => `e${i}`);
+      const lists = Array.from({ length: random(8) }, () =>
+        Array.from({ length: random(80) }, () => `e${random(70)}`),
+      );
+      const floor = random(30);
+      expect(capDomination(extras, lists, floor)).toEqual(slowly(extras, lists, floor));
+    }
+  });
+
+  it('is quick with 300 long lists', () => {
+    const extras = Array.from({ length: 2000 }, (_, i) => `e${i}`);
+    const lists = [extras, ...Array.from({ length: 299 }, (_, l) => extras.filter((_, i) => i < 3 && (i + l) % 7 === 0).concat(Array.from({ length: 5000 }, (_, i) => `x${l}-${i}`)))];
+    const began = performance.now();
+    capDomination(extras, lists, 30);
+    expect(performance.now() - began).toBeLessThan(1500);
   });
 });

@@ -7,6 +7,7 @@
  * Operator decision, 2026-08-26.
  */
 
+import { useStrangerMediaPref } from '@/services/social/strangerMedia';
 import { useState, useCallback } from 'react';
 import { useProfile } from '@/services/profile';
 import type { ProfileFields, RelayListEntry } from '@/services/profile';
@@ -51,6 +52,7 @@ export function ProfileView() {
   const authEnabled = useRelayAuthEnabled(pubkey);
   // Set only when the setting will not survive a reload. Kept apart from
   // savedNotice, which is styled as success and hidden while a profile error shows.
+  const { always: strangerMedia, setAlways: setStrangerMedia } = useStrangerMediaPref();
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   // Seed the editable drafts from whatever was last loaded or saved, without
@@ -325,6 +327,24 @@ export function ProfileView() {
             {authNotice}
           </p>
         )}
+
+        <label className="mt-4 flex items-start justify-between gap-4">
+          <span>
+            <span className="block text-sm text-cloistr-light">
+              Always load pictures from people I don&apos;t follow
+            </span>
+            <span className="mt-0.5 block text-xs text-cloistr-light/50">
+              Off, their pictures and videos wait until you tap them. A picture comes from a server
+              its author chose, which sees your internet address when it loads. For this device only.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={strangerMedia}
+            onChange={(e) => setStrangerMedia(e.target.checked)}
+            className="mt-1"
+          />
+        </label>
       </section>
     </div>
   );

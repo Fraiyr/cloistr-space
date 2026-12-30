@@ -84,41 +84,36 @@ function extrasAtThreshold(
  *
  * Trims the lowest-ranked (least-mentioned, so least informative) extra
  * attributable to whichever follow currently supplies the most, repeating
- * until no follow dominates or the floor is reached.
+ * until no follow dominates or the floor is reached. Exported for its test.
  */
-function capDomination(extras: string[], lists: string[][], minRequired: number): string[] {
+export function capDomination(extras: string[], lists: string[][], minRequired: number): string[] {
   if (lists.length < 2) return extras;
 
-  const listSets = lists.map((list) => new Set(list));
-  let current = extras;
+  // Kept up to date as entries go, instead of counted afresh each time: with
+  // 300 long lists that took seconds.
+  const place = new Map(extras.map((pk, i) => [pk, i]));
+  const suppliers: number[][] = extras.map(() => []);
+  const supplied = lists.map((list, l) => {
+    const at = [...new Set(list)].flatMap((pk) => place.get(pk) ?? []).sort((a, b) => a - b);
+    for (const i of at) suppliers[i].push(l);
+    return at;
+  });
+  const counts = supplied.map((at) => at.length);
+  const gone = new Set<number>();
 
-  while (current.length > minRequired) {
-    let maxIndex = -1;
-    let maxCount = 0;
-    for (let i = 0; i < listSets.length; i++) {
-      let count = 0;
-      for (const pk of current) if (listSets[i].has(pk)) count++;
-      if (count > maxCount) {
-        maxCount = count;
-        maxIndex = i;
-      }
-    }
+  while (extras.length - gone.size > minRequired) {
+    let most = 0;
+    for (let l = 1; l < counts.length; l++) if (counts[l] > counts[most]) most = l;
+    if (counts[most] <= (extras.length - gone.size) / 2) break;
 
-    if (maxIndex === -1 || maxCount <= current.length / 2) break;
-
-    const dominant = listSets[maxIndex];
-    let removeAt = -1;
-    for (let i = current.length - 1; i >= 0; i--) {
-      if (dominant.has(current[i])) {
-        removeAt = i;
-        break;
-      }
-    }
-    if (removeAt === -1) break;
-    current = [...current.slice(0, removeAt), ...current.slice(removeAt + 1)];
+    // The lowest-ranked one still there. Whatever another list lost stays gone.
+    let last = supplied[most].pop()!;
+    while (gone.has(last)) last = supplied[most].pop()!;
+    gone.add(last);
+    for (const l of suppliers[last]) counts[l]--;
   }
 
-  return current;
+  return extras.filter((_, i) => !gone.has(i));
 }
 
 /** Fill `extras` up to `need` more entries from `seed`, skipping anything already present. */
