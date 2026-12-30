@@ -44,6 +44,11 @@ const publish = vi.fn().mockResolvedValue(undefined);
 
 let connected = true;
 
+vi.mock('./useProjectAuthors', () => ({
+  useProjectAuthors: () => ({ authorsKey: 'a'.repeat(64), isLoading: false, unknown: false, refresh: noRefresh }),
+}));
+const noRefresh = vi.hoisted(() => () => {});
+
 vi.mock('@/services/nostr', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@/services/nostr');
   return {
@@ -163,7 +168,7 @@ describe('useGroupChat message handling', () => {
     act(() => {
       onEvent!({
         id: 'evt-1',
-        pubkey: 'b'.repeat(64),
+        pubkey: 'a'.repeat(64),
         content: 'hello',
         tags: [['h', 'other-group']],
         created_at: 1000,
@@ -176,7 +181,7 @@ describe('useGroupChat message handling', () => {
     act(() => {
       onEvent!({
         id: 'evt-2',
-        pubkey: 'b'.repeat(64),
+        pubkey: 'a'.repeat(64),
         content: 'world',
         tags: [['h', 'my-group']],
         created_at: 1001,
