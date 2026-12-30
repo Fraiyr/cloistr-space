@@ -26,16 +26,22 @@ export function hasFirstRecord(groupId: string, events: Iterable<{ kind?: number
 /**
  * The project's events, with those on Space's relay added when the creator's is
  * missing. `found` is the creator's event if that is where it was. A relay may
- * send anything, so ids and signatures are checked.
+ * send anything, so ids and signatures are checked. `homeSilent`: that relay did
+ * not answer, so nothing is known about what it has.
  */
 export async function withFirstRecord<T extends Shape>(
   groupId: string,
   events: T[],
   readHome: ((filter: { kinds: number[]; '#d': string[] }) => Promise<T[]>) | null | undefined,
   raw: (event: T) => Event,
-): Promise<{ events: T[]; found?: T }> {
+): Promise<{ events: T[]; found?: T; homeSilent?: boolean }> {
   if (!readHome || hasFirstRecord(groupId, events)) return { events };
-  const home = await readHome({ kinds: [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND], '#d': [groupId] }).catch(() => []);
+  let home: T[];
+  try {
+    home = await readHome({ kinds: [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND], '#d': [groupId] });
+  } catch {
+    return { events, homeSilent: true };
+  }
   const seen = new Set(events.map((e) => e.id));
   const more = home.filter((e) => !seen.has(e.id) && e.tags.find((t) => t[0] === 'd')?.[1] === groupId && verifyFresh(raw(e)));
   const [found] = more

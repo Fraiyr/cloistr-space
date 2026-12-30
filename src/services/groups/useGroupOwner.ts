@@ -14,6 +14,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
+import { create } from 'zustand';
 import { useHeadlessAdapters, useNdk } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
 import { GROUP_METADATA_KIND } from '@/types/groups';
@@ -159,25 +160,44 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
   };
 }
 
-/** Tried once per project until the page is reloaded, not at every visit to a tab. */
+/** Done or under way, per person and project. A failed try is taken out, so the next opening tries again. */
 const takenOver = new Set<string>();
+
+/** Why the last try failed, for Settings to say. */
+const useTakeOverStore = create<{ failed: Record<string, string> }>(() => ({ failed: {} }));
+const setFailed = (key: string, reason?: string) =>
+  useTakeOverStore.setState(({ failed: { [key]: _, ...rest } }) => ({ failed: reason ? { ...rest, [key]: reason } : rest }));
+
+/** What to tell a new owner whose lists are not theirs yet, or null. */
+export function useTakeOverFailure(groupId: string): string | null {
+  const pubkey = useAuthStore((s) => s.pubkey);
+  return useTakeOverStore((s) => s.failed[`${pubkey}:${groupId}`] ?? null);
+}
 
 /**
  * Makes the project's lists the new owner's when they first open it; see
- * takeOverProject. `onDone` runs only if something was written. A failure is
- * left for the next time: the lists in force are still the right ones.
+ * takeOverProject. `onDone` runs only if something was written. Until it works
+ * the lists in force are still the right ones.
  */
 export function useTakeOver(groupId: string, onDone: () => void) {
   const { ownership, isOwner } = useGroupOwner(groupId);
   const { signer, relay } = useHeadlessAdapters();
+  const pubkey = useAuthStore((s) => s.pubkey);
   const due = isOwner && ownership?.status === 'owner' && ownership.fromTransfer;
 
   useEffect(() => {
-    if (!due || !signer || !relay || takenOver.has(groupId)) return;
-    takenOver.add(groupId);
+    const key = `${pubkey}:${groupId}`;
+    if (!due || !signer || !relay || takenOver.has(key)) return;
+    takenOver.add(key);
     takeOverProject(signer, relay, groupId).then(
-      (wrote) => wrote && onDone(),
-      () => takenOver.delete(groupId),
+      (wrote) => {
+        setFailed(key);
+        if (wrote) onDone();
+      },
+      (e: unknown) => {
+        takenOver.delete(key);
+        setFailed(key, e instanceof Error ? e.message : 'It could not be saved.');
+      },
     );
-  }, [due, signer, relay, groupId, onDone]);
+  }, [due, signer, relay, pubkey, groupId, onDone]);
 }

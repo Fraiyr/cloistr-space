@@ -177,6 +177,15 @@ export function creationMembersTemplate(identifier: string, owner: string): Even
 
 // --- Read operations ---
 
+/** Some of the user's own relays gave no answer. Names each, and what to do. */
+export class RelaysSilent extends Error {
+  constructor(readonly relays: string[]) {
+    super(
+      `No answer from ${relays.join(', ')}. Try again later, or remove ${relays.length > 1 ? 'them' : 'it'} from your relay list in your profile if ${relays.length > 1 ? 'they are' : 'it is'} gone.`,
+    );
+  }
+}
+
 /**
  * The group's events, for an edit. Throws when no relay answered: a plain fetch
  * comes back empty then too, and an edit built on that replaces a whole list.
@@ -186,7 +195,7 @@ async function readForEdit(relay: RelayClient, groupId: string, kinds: number[],
   const filter = { kinds, '#d': [groupId] };
   if (everyRelay && relay.readEvery) {
     const { events, unanswered } = await relay.readEvery(filter);
-    if (unanswered.length > 0) throw new Error(`No answer from ${unanswered.join(', ')}.`);
+    if (unanswered.length > 0) throw new RelaysSilent(unanswered);
     return events;
   }
   if (!relay.read) return relay.fetch(filter);
@@ -206,12 +215,13 @@ type TrustEvents = Parameters<typeof resolveTrustedWriters>[1];
 async function loadProject(relay: RelayClient, groupId: string, everyRelay = false) {
   const kinds = [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND];
   const own = await readForEdit(relay, groupId, kinds, everyRelay);
-  const { events, found } = await withFirstRecord(groupId, own, relay.readHome, (e) => e);
+  const { events, found, homeSilent } = await withFirstRecord(groupId, own, relay.readHome, (e) => e);
   // Safe cast: these read only kind, pubkey, tags, created_at and id.
   const trust = events as unknown as TrustEvents;
   const writers = resolveTrustedWriters(groupId, trust);
   if (writers.status === 'unread') {
     // Only when every relay said so is it missing rather than late.
+    if (homeSilent) throw new ProjectUnreadable('home-silent');
     const { events: all, unanswered } = relay.readEvery
       ? await relay.readEvery({ kinds: [GROUP_METADATA_KIND], '#d': [groupId] })
       : { events: [], unanswered: ['unknown'] };
@@ -222,7 +232,7 @@ async function loadProject(relay: RelayClient, groupId: string, everyRelay = fal
 }
 
 class ProjectUnreadable extends Error {
-  constructor(readonly refusal: 'read-failed' | 'no-first-record') {
+  constructor(readonly refusal: 'read-failed' | 'no-first-record' | 'home-silent') {
     super(REFUSAL_MESSAGE[refusal]);
   }
 }
@@ -407,15 +417,18 @@ async function writeOwnLists(signer: SignerInterface, relay: RelayClient, groupI
  * still slip in one dated just before the hand-over. Does nothing for anyone
  * else, or when it is already done. Reads every relay, since nobody is there to
  * notice a list built on half an answer.
+ * Throws when it could not be done, so that it is said and tried again.
  */
 export async function takeOverProject(signer: SignerInterface, relay: RelayClient, groupId: string): Promise<boolean> {
-  const project = await loadProject(relay, groupId, true).catch(() => null);
-  if (project?.writers.status !== 'resolved' || project.writers.pastEras.length === 0) return false;
+  const project = await loadProject(relay, groupId, true);
+  if (project.writers.status !== 'resolved' || project.writers.pastEras.length === 0) return false;
   if (project.writers.owner !== (await signer.getPublicKey())) return false;
   const { events, writers } = project;
   const done = [GROUP_MEMBERS_KIND, GROUP_ADMINS_KIND].every((kind) =>
     events.some((e) => e.kind === kind && e.pubkey === writers.owner && e.created_at > writers.since));
-  return !done && (await writeOwnLists(signer, relay, groupId, project)) !== null;
+  if (done) return false;
+  if ((await writeOwnLists(signer, relay, groupId, project)) === null) throw new ProjectUnreadable('read-failed');
+  return true;
 }
 
 const UNREAD = { ok: false, reason: REFUSAL_MESSAGE['read-failed'] };
@@ -442,6 +455,11 @@ export async function updateGroupMetadata(
   if (!current) return UNREAD;
   const me = await signer.getPublicKey();
   if (!writers.metadataWriters.has(me)) return { ok: false, reason: REFUSAL_MESSAGE['not-allowed'] };
+  // A person has one kind:39000 per project, and an earlier owner's is the one
+  // that handed it over: replacing it would make them the owner again.
+  if (me !== writers.owner && writers.pastEras.some((era) => era.owner === me)) {
+    return { ok: false, reason: 'You handed this project over. Ask its owner to change its details.' };
+  }
 
   await passOnFirstRecord(relay, project);
 

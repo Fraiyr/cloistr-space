@@ -48,7 +48,7 @@ describe("the creator's event is missing from the read", () => {
     expect((await setGroupPermissions(anna, relay, ID, DAN, ['add-user'])).reason).toMatch(says);
     expect((await updateGroupMetadata(anna, relay, ID, { name: 'Ship' })).reason).toMatch(says);
     expect((await transferGroup(anna, relay, ID, BEN)).reason).toMatch(says);
-    expect(await takeOverProject(anna, relay, ID)).toBe(false);
+    await expect(takeOverProject(anna, relay, ID)).rejects.toThrow(says);
     expect(published).toEqual([]);
   });
 

@@ -559,7 +559,9 @@ export class NdkService {
   async readFromHomeRelay(filters: NDKFilter | NDKFilter[]): Promise<NDKEvent[]> {
     const missing = defaultRelays.map((url) => NdkService.normalizeUrl(url)).filter((url) => !this.configuredRelays.has(url));
     if (missing.length === 0) return [];
-    return (await this.readFrom(this.getRelaySetFor(missing), filters)).events;
+    const { events, answeredBy } = await this.readFrom(this.getRelaySetFor(missing), filters);
+    if (answeredBy === 0) throw new Error('No answer from the default relay.');
+    return events;
   }
 
   private readFrom(

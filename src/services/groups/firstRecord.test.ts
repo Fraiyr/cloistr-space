@@ -78,6 +78,13 @@ describe('found nowhere', () => {
     expect(published).toEqual([]);
   });
 
+  it("and does not call it missing when Space's own relay gave no answer", async () => {
+    const { relay, published } = relayWith(null);
+    expect(await addGroupMember(signer(benSk), relay, ID, DAN)).toEqual({ ok: false, reason: 'home-silent' });
+    expect(REFUSAL_MESSAGE['home-silent']).toMatch(/could not be reached/);
+    expect(published).toEqual([]);
+  });
+
   it('but only "try again" while one of the relays has not answered', async () => {
     const { relay } = relayWith([], ['wss://slow.example']);
     expect(await addGroupMember(signer(benSk), relay, ID, DAN)).toEqual({ ok: false, reason: 'read-failed' });

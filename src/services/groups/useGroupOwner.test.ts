@@ -28,8 +28,10 @@ const adapters = {
   },
 };
 vi.mock('@/services/nostr', async (original) => ({ ...(await original<object>()), useNdk: () => api, useHeadlessAdapters: () => adapters }));
-vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: ME }) }));
-const { useGroupOwner } = await import('./useGroupOwner');
+vi.mock('@/stores/authStore', () => ({
+  useAuthStore: (pick?: (s: { pubkey: string }) => unknown) => (pick ? pick({ pubkey: ME }) : { pubkey: ME }),
+}));
+const { useGroupOwner, useTakeOver, useTakeOverFailure } = await import('./useGroupOwner');
 
 const transfer = async (to = NEXT) => {
   const { result } = renderHook(() => useGroupOwner(GROUP));
@@ -69,5 +71,30 @@ describe('when the project cannot be read', () => {
     await act(async () => result.current.transferOwnership(NEXT));
     expect(ndk.published).toEqual([]);
     expect(result.current.notice).toMatch(/nothing was changed/);
+  });
+});
+
+describe('the new owner opens a project handed to them', () => {
+  const FROM = 'fedcba9876543210'.repeat(4);
+  const ID = `other-${FROM.slice(0, 16)}-0a0b0c0d`;
+  const by = (kind: number, tags: string[][]) => ({ ...stored, id: `h${kind}`, pubkey: FROM, kind, tags: [['d', ID], ...tags] });
+  const open = () =>
+    renderHook(() => {
+      useTakeOver(ID, () => {});
+      return useTakeOverFailure(ID);
+    });
+
+  it('says why its lists could not be saved in their name, and does it at the next opening', async () => {
+    ndk.found = [by(39000, [['name', 'P'], ['transfer-to', ME]]), by(39001, [['p', FROM, 'add-user']]), by(39002, [['p', FROM], ['p', ME]])];
+    Object.assign(adapters.relay, { readEvery: async () => ({ events: ndk.found, unanswered: ['wss://gone.example'] }) });
+    const first = open();
+    await waitFor(() => expect(first.result.current).toMatch(/gone\.example/));
+    expect(ndk.published).toEqual([]);
+    first.unmount();
+
+    Object.assign(adapters.relay, { readEvery: async () => ({ events: ndk.found, unanswered: [] }) });
+    const second = open();
+    await waitFor(() => expect(second.result.current).toBeNull());
+    expect(ndk.published).toHaveLength(2);
   });
 });

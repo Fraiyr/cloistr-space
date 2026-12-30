@@ -259,7 +259,7 @@ describe("when the creator's own event was not among those read", () => {
     expect((await setGroupPermissions(ben, partial, w.id(), DAN, ['add-user'])).ok).toBe(false);
     expect((await updateGroupMetadata(ben, partial, w.id(), { name: 'x' })).ok).toBe(false);
     expect((await transferGroup(ben, partial, w.id(), CARA)).ok).toBe(false);
-    expect(await takeOverProject(ben, partial, w.id())).toBe(false);
+    await expect(takeOverProject(ben, partial, w.id())).rejects.toThrow();
     expect([...w.kept.values()]).toEqual(before);
   });
 });
@@ -292,4 +292,32 @@ describe('the new owner opens the project', () => {
     await own.make();
     expect(await takeOverProject(own.as(ANNA), own.relay, own.id())).toBe(false);
   });
+});
+
+describe('a previous owner who is made an admin', () => {
+  it('renaming the project does not make them the owner again', async () => {
+    const w = await handedToBen();
+    await w.name(BEN, 'Ship');
+    await w.drop(BEN, CARA);
+    expect(await setGroupPermissions(w.as(BEN), w.relay, w.id(), ANNA, ['edit-metadata'])).toEqual({ ok: true });
+    const res = await w.name(ANNA, 'Ship II');
+    expect(res.reason).toMatch(/You handed this project over/);
+    expect(w.owner()).toBe(BEN);
+    expect(await w.members()).not.toContain(CARA);
+  });
+  it('control: an admin who never owned it can rename it', async () => {
+    const w = await handedToBen();
+    await setGroupPermissions(w.as(BEN), w.relay, w.id(), CARA, ['edit-metadata']);
+    expect(await w.name(CARA, 'Ship II')).toEqual({ ok: true });
+    expect(w.owner()).toBe(BEN);
+  });
+});
+
+it('with a relay that never answers: no hand-over and no take over, each naming every silent relay; other edits work', async () => {
+  const w = await handedToBen();
+  const relay: RelayClient = { ...w.relay, readEvery: async (f) => ({ events: await w.relay.fetch(f), unanswered: ['wss://gone.example', 'wss://slow.example'] }) };
+  const says = /gone\.example, wss:\/\/slow\.example\. Try again later, or remove them from your relay list in your profile/;
+  await expect(takeOverProject(w.as(BEN), relay, w.id())).rejects.toThrow(says);
+  expect((await transferGroup(w.as(BEN), relay, w.id(), CARA)).reason).toMatch(says);
+  expect((await addGroupMember(w.as(BEN), relay, w.id(), DAN)).ok).toBe(true);
 });
