@@ -15,7 +15,7 @@ const world = vi.hoisted(() => ({ project: [] as unknown[], events: [] as unknow
 const OWN = { own: true };
 const ndk = {
   isConnected: true,
-  service: { getOwnRelaySet: () => OWN },
+  service: { getOwnRelaySet: () => OWN, getKnownRelaySet: () => OWN },
   subscribe: () => ({ stop: () => {} }),
   fetchFromOwnRelays: async () => new Set(world.project),
   publish: async () => {},
@@ -25,12 +25,12 @@ vi.mock('@/services/nostr', async (original) => ({
   ...(await original<object>()),
   useNdk: () => ndk,
   // A relay that ignores the authors asked for.
-  subscribeStream: (_: unknown, filters: { authors?: string[] }[], h: { onEvent: (e: unknown) => void; onEose: () => void }, opts: unknown) => {
+  subscribeStream: (_: unknown, filters: { authors?: string[] }[], h: { onEvent: (e: unknown) => void; onEose?: () => void }, opts: unknown) => {
     world.filters.push(...filters);
     world.opts.push(opts);
     queueMicrotask(() => {
       world.events.forEach((e) => h.onEvent(e));
-      h.onEose();
+      h.onEose?.();
     });
     return { stop: () => {} };
   },
@@ -40,6 +40,8 @@ vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: BEN }) }))
 
 const { GroupFiles } = await import('@/components/projects/GroupFiles');
 const { useGroupChat } = await import('./useGroupChat');
+const { GroupChat } = await import('@/components/projects/GroupChat');
+const { useGroupMembers } = await import('./useGroupMembers');
 
 let n = 0;
 const event = (kind: number, pubkey: string, tags: string[][], content = ''): Sent => ({ id: `e${++n}`, kind, pubkey, content, created_at: 100 + n, tags });
@@ -48,6 +50,7 @@ const file = (by: string, name: string, url: string, thumb?: string, group = ID)
 const OURS = `${config.blossomApiUrl.replace(/\/$/, '')}/`;
 
 beforeEach(() => {
+  Element.prototype.scrollIntoView = () => {};
   world.project = [
     event(39000, ANNA, [['d', ID], ['name', 'Boat']]),
     event(39001, ANNA, [['d', ID], ['p', ANNA, 'add-user']]),
@@ -66,8 +69,9 @@ describe('files', () => {
     render(<GroupFiles groupId={ID} />);
     expect(await screen.findByText('plan.png')).toBeTruthy();
     expect(screen.queryByText('invoice.png')).toBeNull();
-    expect(world.filters.map((f) => f.authors)).toEqual([[ANNA, BEN]]);
-    expect(world.opts).toEqual([{ relaySet: OWN }]);
+    // The second question is for the one line about everyone else.
+    expect(world.filters.map((f) => f.authors)).toEqual([[ANNA, BEN], undefined]);
+    expect(world.opts).toEqual([{ relaySet: OWN }, { closeOnEose: false, relaySet: OWN }]);
   });
 
   it('draws a thumbnail only from our file server', async () => {
@@ -111,7 +115,8 @@ describe('chat', () => {
     world.events = [says(ANNA, 'hello'), says(STRANGER, 'click here'), says(BEN, 'hi')];
     const { result } = renderHook(() => useGroupChat(ID));
     await waitFor(() => expect(result.current.messages.map((m) => m.content)).toEqual(['hello', 'hi']));
-    expect(world.filters.map((f) => f.authors)).toEqual([[ANNA, BEN]]);
+    expect(world.filters.map((f) => f.authors)).toContainEqual([ANNA, BEN]);
+    expect(result.current.outsiders.map((m) => m.content)).toEqual(['click here']);
   });
 
   it('and leaves out someone removed since, once the members are read again', async () => {
@@ -122,4 +127,52 @@ describe('chat', () => {
     act(() => result.current.refresh());
     await waitFor(() => expect(result.current.messages.map((m) => m.content)).toEqual(['hello']));
   });
+});
+
+describe('what is not from a member', () => {
+  it('is one closed line; opened, each is marked, and it has no thumbnail', async () => {
+    world.events = [file(ANNA, 'plan.png', `${OURS}aa.png`), file(STRANGER, 'invoice.png', `${OURS}x.png`, `${OURS}t.png`)];
+    const { container } = render(<GroupFiles groupId={ID} />);
+    expect((await screen.findByText(/1 file from people who are not members \(any more\)/)).textContent).toMatch(/Show/);
+    expect(screen.queryByText('invoice.png')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.getByRole('link', { name: /invoice\.png.*not a member/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /plan\.png/ }).textContent).not.toMatch(/not a member/);
+    expect(container.querySelectorAll('img')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    expect(screen.queryByText('invoice.png')).toBeNull();
+  });
+
+  it('in the chat too, in its place in time', async () => {
+    const at = (by: string, text: string) => event(9, by, [['h', ID]], text);
+    world.events = [at(ANNA, 'first'), at(STRANGER, 'second'), at(BEN, 'third')];
+    const { container } = render(<GroupChat groupId={ID} groupName="Boat" />);
+    await screen.findByText('third');
+    expect(screen.queryByText('second')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(container.textContent).toMatch(/first.*not a member.*second.*third/);
+    expect(screen.getAllByText('not a member')).toHaveLength(1);
+  });
+});
+
+it('says so where the member list could be anybody’s', async () => {
+  world.project = [event(39000, ANNA, [['d', 'old-project'], ['name', 'Old']]), event(39002, STRANGER, [['d', 'old-project'], ['p', STRANGER]])];
+  render(<GroupFiles groupId="old-project" />);
+  expect(await screen.findByText(/member list of this project cannot be verified/)).toBeTruthy();
+});
+
+it("another project does not start with the last one's members", async () => {
+  const seen: string[] = [];
+  const { result, rerender } = renderHook(({ id }) => {
+    const r = useGroupMembers(id);
+    seen.push(`${id}:${r.members.length}:${r.isLoading}`);
+    return r;
+  }, { initialProps: { id: ID } });
+  await waitFor(() => expect(result.current.members).toHaveLength(2));
+  seen.length = 0;
+  world.project = [];
+  rerender({ id: 'other-project' });
+  expect(seen[0]).toBe('other-project:0:true');
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+  expect(seen.some((x) => x.startsWith('other-project:2'))).toBe(false);
 });

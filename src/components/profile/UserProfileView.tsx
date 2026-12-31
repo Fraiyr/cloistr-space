@@ -28,17 +28,6 @@ import { Avatar } from '@/components/social/Avatar';
 import { useIsChosen } from '@/services/social/strangerMedia';
 
 /**
- * Return src only when it has a safe absolute URL scheme (http or https).
- * A scheme-less value resolves relative to the current page.
- */
-function safeImageUrl(src: string | undefined): string | null {
-  if (!src) return null;
-  const t = src.trim();
-  if (!t.startsWith('https://') && !t.startsWith('http://')) return null;
-  return t;
-}
-
-/**
  * Verification badge for a NIP-05 address. Three distinguishable states:
  *   VERIFIED   - green check
  *   UNVERIFIED - amber cross (said they are X; confirmed they are not)
@@ -132,7 +121,7 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
   return (
     <div className="mx-auto max-w-2xl space-y-6 p-4">
       <header className="flex items-start gap-4">
-        <Avatar pubkey={pubkey} name={name} picture={safeImageUrl(profile?.picture) ?? undefined} className="h-16 w-16 shrink-0 text-lg" />
+        <Avatar pubkey={pubkey} name={name} picture={profile?.picture} className="h-16 w-16 shrink-0 text-lg" />
 
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-xl font-medium text-cloistr-light">{name}</h1>

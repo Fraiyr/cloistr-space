@@ -12,7 +12,11 @@ import {
   withSignerRetry,
   classifySignerError,
   useIdentityChange,
-  isSignedOut,
+  beginRestore,
+  checkSharedSave,
+  onSignedOutElsewhere,
+  watchForSignOut,
+  type RestoreToken,
   type SharedSession,
 } from '@cloistr/ui';
 import { useSharedSessionMaybe } from '@cloistr/ui/components';
@@ -61,32 +65,21 @@ const OLD_LOGIN_KEY = 'cloistr-space-session';
  * Drop what such a login left behind. A bunker address holds the secret that
  * lets anyone with it ask to connect, so it must not outlive its session.
  */
-function forgetOldLogin(): void {
+function forgetOldLogin(restore: RestoreToken): void {
   localStorage.removeItem(OLD_LOGIN_KEY);
   // Never read; older versions kept the bunker address in it.
   if (useAuthStore.getState().signerUrl?.startsWith('bunker:')) useAuthStore.setState({ signerUrl: null });
   const session = getSharedSession();
   // Both remove the shared bunker cookie, whose name only the library knows.
   if (!session) clearSharedSession();
-  else if (session.method === 'nip07') saveSharedSession(session);
+  else if (session.method === 'nip07') saveSharedSession(session, { restore });
 }
+
+/** The shared session is no longer the one a restore set out to bring back. */
+const OVERTAKEN = ['signed-out', 'given-up', 'moved', 'gone'];
 
 /** How long a connected shared session may take to reach Space's store. */
 export const MIRROR_WAIT_MS = 5000;
-
-/**
- * Watch for a sign-out while an extension is being asked. The returned check is
- * false once there has been one, here or in another Cloistr app.
- *
- * It asks what CHANGED since, because isSignedOut alone cannot answer: that
- * marker is removed the moment the signer confirms, which can be before a slow
- * extension answers, and it stays after a later sign-in by extension, whose
- * restores must still work.
- */
-function watchForSignOut(began: SharedSession): () => boolean {
-  const marked = isSignedOut();
-  return () => (marked || !isSignedOut()) && getSharedSession()?.pubkey === began.pubkey;
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   // Select specific state values to avoid re-render on every state change
@@ -107,6 +100,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [signer, setSigner] = useState<SignerInterface | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nip07Available, setNip07Available] = useState(false);
+  /** When the extension login this page restored itself began, if it has one. */
+  const [extensionSince, setExtensionSince] = useState<number | null>(null);
   /**
    * Signer connectivity error — distinct from session validity.
    *
@@ -229,16 +224,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * relay, and the bridge above brings that here.
    */
   const restoreExtension = useCallback(
-    async (began: SharedSession) => {
-      const stillSignedIn = watchForSignOut(began);
+    async (began: SharedSession, restore: RestoreToken = beginRestore()) => {
+      // Nobody has signed out since, or in as someone else, in any Cloistr app.
+      const notSignedOut = watchForSignOut();
+      const stillSignedIn = () => notSignedOut() && getSharedSession()?.pubkey === began.pubkey;
       let late: SignerInterface | undefined;
       try {
         late = await connectNip07();
         const extensionPubkey = await late.getPublicKey();
-        if (stillSignedIn()) {
+        const session: SharedSession = { method: 'nip07', pubkey: extensionPubkey };
+        if (stillSignedIn() && !OVERTAKEN.includes(checkSharedSave(session, { restore }))) {
+          saveSharedSession(session, { restore });
           setSigner(late);
           storeLogin(extensionPubkey, 'nip07');
-          saveSharedSession({ method: 'nip07', pubkey: extensionPubkey });
+          setExtensionSince(restore.at);
           return;
         }
       } catch (err) {
@@ -248,6 +247,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // they were, with a way to try again, rather than at the sign-in page.
           if (classifySignerError(err) !== 'terminal' && useAuthStore.getState().pubkey === began.pubkey) {
             storeLogin(began.pubkey, 'nip07');
+            setExtensionSince(restore.at);
             setSignerError(err);
           }
           return;
@@ -264,9 +264,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        forgetOldLogin();
+        const restore = beginRestore();
+        forgetOldLogin(restore);
         const session = getSharedSession();
-        if (session?.method === 'nip07' && isNip07Supported()) await restoreExtension(session);
+        if (session?.method === 'nip07' && isNip07Supported()) await restoreExtension(session, restore);
         else if (session) {
           // Seen only if the shared provider cannot restore it either. The shared
           // session stays: a signer that is locked or slow comes back.
@@ -286,18 +287,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const { disconnect: disconnectShared, signer: sharedSigner } = shared;
   /**
-   * Signed out means now. Nothing here waits for the network: the next person
-   * at this screen must not see this one's projects while a signer is slow.
+   * Forget who was signed in, in this page only. The shared session is not
+   * touched: after a sign-in elsewhere it is the next person's.
    */
-  const logoutHandler = useCallback(async () => {
-    localStorage.removeItem(OLD_LOGIN_KEY);
-    // The shared session too, in memory as well as the cookie: the SSO bridge
-    // above signs Space back in while it still says connected. It clears its
-    // state first and tells its own signers in the background.
-    clearSharedSession();
-    void disconnectShared().catch((err) => console.warn('Error during shared sign-out:', err));
+  const forgetHere = useCallback(() => {
     storeLogout();
     setSigner(null);
+    setExtensionSince(null);
     setError(null);
     setSignerError(null);
     // Clear IndexedDB cache so the next user does not inherit this one's feed.
@@ -312,7 +308,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (signer?.disconnect && signer !== sharedSigner) {
       Promise.resolve(signer.disconnect()).catch((err) => console.warn('Error during signer disconnect:', err));
     }
-  }, [signer, sharedSigner, disconnectShared, storeLogout]);
+  }, [signer, sharedSigner, storeLogout]);
+
+  /**
+   * Signed out means now. Nothing here waits for the network: the next person
+   * at this screen must not see this one's projects while a signer is slow.
+   */
+  const logoutHandler = useCallback(async () => {
+    localStorage.removeItem(OLD_LOGIN_KEY);
+    // The shared session too, in memory as well as the cookie: the SSO bridge
+    // above signs Space back in while it still says connected. It clears its
+    // state first and tells its own signers in the background.
+    clearSharedSession();
+    void disconnectShared().catch((err) => console.warn('Error during shared sign-out:', err));
+    forgetHere();
+  }, [disconnectShared, forgetHere]);
+
+  // Signed out, or someone else signed in, in another Cloistr app or tab while
+  // this page is open. The shared provider notices and drops its connection;
+  // Space keeps its own login and has to follow.
+  const { isConnected: sharedConnected, isSwitching } = shared.authState;
+  const wasSharedRef = useRef(false);
+  useEffect(() => {
+    const was = wasSharedRef.current;
+    if (!isSwitching) wasSharedRef.current = sharedConnected;
+    if (was && !sharedConnected && !isSwitching && useAuthStore.getState().isAuthenticated) queueMicrotask(forgetHere);
+  }, [sharedConnected, isSwitching, forgetHere]);
+
+  // An extension login restored above is Space's alone: the shared provider
+  // does not know it, so nobody else looks.
+  useEffect(() => {
+    if (!isAuthenticated || sharedConnected || extensionSince === null) return;
+    return onSignedOutElsewhere(() => {
+      const now = getSharedSession()?.pubkey;
+      if (!now || now === useAuthStore.getState().pubkey) return extensionSince;
+      queueMicrotask(forgetHere);
+      return null;
+    }, forgetHere);
+  }, [isAuthenticated, sharedConnected, extensionSince, forgetHere]);
 
   const retrySignerConnection = useCallback(async () => {
     setSignerError(null);

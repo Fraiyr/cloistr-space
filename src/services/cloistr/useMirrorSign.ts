@@ -72,7 +72,8 @@ export type MirrorMap = Map<string, MirrorStatus>;
 interface SignedItem {
   source: string;
   url: string;
-  expires_at: number;
+  /** Missing or 0: the copy's address never runs out. */
+  expires_at?: number;
 }
 
 interface RejectedItem {
@@ -244,7 +245,7 @@ async function signBatch(pending: string[], createEvent: CreateEvent): Promise<v
         state: "ok",
         // The server returns a relative path; prefix with our blossom base.
         url: item.url.startsWith("http") ? item.url : `${baseUrl}${item.url}`,
-        expiresAt: item.expires_at,
+        expiresAt: item.expires_at || Infinity,
       });
     }
     for (const item of body.rejected) {

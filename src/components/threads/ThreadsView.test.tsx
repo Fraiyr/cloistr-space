@@ -146,18 +146,15 @@ function pub(opts: {
     replies: [],
     depth: 1,
   }));
-  return {
-    thread: {
+  const thread = {
       root: { id: opts.id, pubkey: author, groupId: groupId ?? '', content: `body of ${opts.title}`, createdAt: opts.at, subject: opts.title },
       replies,
       replyCount: replies.length,
       lastActivity: opts.at,
       status: opts.archived ? 'archived' : 'open',
       hiddenLaterReplies: opts.hidden ?? 0,
-    },
-    groupId,
-    rootKind: 11,
-  } as PublicThreadItem;
+  } as PublicThreadItem['thread'];
+  return { thread, full: thread, outsiders: new Set(), foldedReplies: 0, folded: false, groupId, rootKind: 11 };
 }
 
 function priv(opts: { title: string; at: number; text?: string; approx?: boolean; projectId?: string | null }): StandaloneThread {
@@ -876,5 +873,39 @@ describe('archiving a private thread', () => {
     expect(screen.getByText(/2 later replies hidden/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Sealed reply…')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
+  });
+});
+
+describe('what is not from a member of the project', () => {
+  const PROJECT = `devs-${'d'.repeat(16)}-0a0b0c0d`;
+  beforeEach(() => {
+    groupFixtures = [{ id: PROJECT, name: 'Developers' }];
+  });
+
+  it('a thread is folded away behind a count; shown, it is marked', () => {
+    publicFixtures = [
+      pub({ id: 'm', title: 'Release plan', at: 1, groupId: PROJECT }),
+      { ...pub({ id: 's', title: 'Free coins', at: 9, groupId: PROJECT }), folded: true, outsiders: new Set(['s']) },
+    ];
+    render(<ThreadsView groupId={PROJECT} />);
+    expect(rowTitles()).toHaveLength(1);
+    expect(screen.getByText(/1 thread from people who are not members \(any more\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(rowTitles()[0]).toMatch(/Free coins.*not a member/);
+    expect(rowTitles()[1]).not.toMatch(/not a member/);
+    expect(screen.queryByText(/member list of this project cannot be verified/)).toBeNull();
+  });
+
+  it('so is a reply, inside the thread', () => {
+    const full = pub({ id: 'm', title: 'Release plan', at: 1, groupId: PROJECT, replies: [{ id: 'r1', content: 'looks good', at: 2 }, { id: 'r2', content: 'click here', at: 3 }] });
+    const thread = { ...full.thread, replies: full.thread.replies.slice(0, 1), replyCount: 1 };
+    publicFixtures = [{ ...full, thread, foldedReplies: 1, outsiders: new Set(['r2']) }];
+    render(<ThreadsView groupId={PROJECT} />);
+    fireEvent.click(screen.getByRole('button', { name: /Release plan/ }));
+    expect(screen.getByText('looks good')).toBeInTheDocument();
+    expect(screen.queryByText('click here')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.getByText('click here')).toBeInTheDocument();
+    expect(screen.getAllByText('not a member')).toHaveLength(1);
   });
 });

@@ -46,19 +46,21 @@ interface UseGroupMembersReturn {
   refresh: () => void;
 }
 
+const NOBODY: GroupMember[] = [];
+
 /**
  * Hook for fetching members of a group
  */
 export function useGroupMembers(groupId: string): UseGroupMembersReturn {
   const { fetchFromOwnRelays, readFromHomeRelay, isConnected } = useNdk();
-  const [members, setMembers] = useState<GroupMember[]>([]);
+  // With the project they are of: until another one's arrive, it has none.
+  const [loaded, setLoaded] = useState<{ groupId: string; members: GroupMember[]; unverifiable: boolean } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [unverifiable, setUnverifiable] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const refresh = useCallback(() => {
-    setMembers([]);
+    setLoaded(null);
     setIsLoading(true);
     setError(null);
     setRefreshKey((k) => k + 1);
@@ -92,8 +94,6 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
         const memberMap = new Map<string, GroupMember>();
 
         if (writers.status === 'resolved') {
-          setUnverifiable(false);
-
           // authoritativeMembers returns [] for a group with no member event
           // and null only when unverifiable, which cannot happen here.
           for (const pubkey of authoritativeMembers(writers, all) ?? []) {
@@ -117,8 +117,6 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
           // Legacy identifier: no owner prefix, so no author check exists. Show
           // what was published and mark it, rather than hiding the only groups
           // that currently exist or passing forgeable data off as verified.
-          setUnverifiable(true);
-
           const sortedEvents = all.sort(
             (a, b) => (a.created_at ?? 0) - (b.created_at ?? 0)
           );
@@ -154,7 +152,7 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
           return 0;
         });
 
-        setMembers(memberList);
+        setLoaded({ groupId, members: memberList, unverifiable: writers.status === 'unverifiable' });
 
         // TODO: Fetch profiles for members
         // This would require additional fetches for kind:0 events
@@ -176,11 +174,12 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
     };
   }, [fetchFromOwnRelays, readFromHomeRelay, isConnected, groupId, refreshKey]);
 
+  const mine = loaded?.groupId === groupId ? loaded : null;
   return {
-    members,
-    isLoading,
+    members: mine?.members ?? NOBODY,
+    isLoading: isLoading || (loaded !== null && mine === null && !error),
     error,
-    unverifiable,
+    unverifiable: mine?.unverifiable ?? false,
     refresh,
   };
 }

@@ -165,10 +165,11 @@ export function openThreadsList(signer: ListSigner, relay: RelayClient): LoadThe
         if (accepted > 0) newestSeen = Math.max(newestSeen, event.created_at);
         return accepted;
       },
-      fetch: async (filter) => {
+      read: async (filter) => {
+        // Throws unless the list was read, so what comes back was answered.
         const events = await readWholeList(relay, filter);
         for (const e of events) newestSeen = Math.max(newestSeen, e.created_at);
-        return events;
+        return { events, answeredBy: 1 };
       },
     },
     empty: EMPTY_LIST,

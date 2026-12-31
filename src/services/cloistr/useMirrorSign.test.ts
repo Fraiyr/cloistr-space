@@ -232,3 +232,20 @@ describe('useMirrorSign', () => {
     expect([...result.current.mirrorMap.keys()]).toEqual([B]);
   });
 });
+
+it.each([[undefined], [0]])('a copy with expires_at %s never runs out: it is not signed again at the next draw', async (expires_at) => {
+  resetMirrorCache();
+  const sent: string[][] = [];
+  vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+    if (!init?.body) return new Response(JSON.stringify({ features: { media_mirror: true } }), { status: 200 });
+    const { urls } = JSON.parse(String(init.body)) as { urls: string[] };
+    sent.push(urls);
+    return new Response(JSON.stringify({ signed: urls.map((u) => ({ source: u, url: '/m', expires_at })), rejected: [] }), { status: 200 });
+  });
+  const { result } = renderHook(() => useMirrorSign());
+  const picture = `https://img.example/${expires_at}.png`;
+  await act(async () => void (await result.current.sign([picture])));
+  await waitFor(() => expect(result.current.mirrorMap.get(picture)?.state).toBe('ok'));
+  await act(async () => void (await result.current.sign([picture])));
+  expect(sent).toHaveLength(1);
+});

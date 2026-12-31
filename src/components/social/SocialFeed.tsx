@@ -3,6 +3,7 @@
  * Displays notes from following/WoT/global with compose and actions
  */
 
+import { Avatar } from './Avatar';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { profilePath, notePath } from '@/services/nostr';
@@ -24,7 +25,6 @@ import { QuoteComposer } from './QuoteComposer';
 import { OwnNoteMenu } from './OwnNoteMenu';
 import { RelayAuthOffNotice } from './RelayAuthOffNotice';
 import { NoteContent, OVER_CARD_LINK } from './NoteContent';
-import { Avatar } from './Avatar';
 import { FindPeople } from './FindPeople';
 import { ContactsUnreadNotice } from './ContactsUnreadNotice';
 import { useAuthorProfiles } from '@/services/profile';
@@ -654,7 +654,7 @@ export function NoteCard({
               aria-label={reposterName + "'s profile (boosted this)"}
               className="absolute left-0 top-0"
             >
-              <Avatar pubkey={note.repostBy.pubkey} name={reposterName} picture={reposterProfile?.picture} className="h-7 w-7 text-xs" />
+              <Avatar pubkey={note.repostBy.pubkey} name={reposterName ?? ''} picture={reposterProfile?.picture} className="h-7 w-7 text-xs" />
             </Link>
             {/* Author avatar -- lower-right, front. ring-2 separates the circles. */}
             <Link

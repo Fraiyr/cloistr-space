@@ -10,6 +10,7 @@
  * elements, so a hostile note is at worst ugly.
  */
 
+import { isPublicHttps } from '@/services/social/publicUrl';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { parseNoteContent, displayUrl, type Segment } from '@/services/social/noteContent';
@@ -207,14 +208,14 @@ function MediaOf({ author, segments }: { author: string; segments: Segment[] }) 
 function Media({ segments, held = false }: { segments: Segment[]; held?: boolean }) {
   // Each file once, even when the text links it twice.
   const images = new Map(segments.flatMap((s) => (s.type === 'image' ? [[s.src, s.guessed === true] as const] : [])));
-  const videos = [...new Set(segments.flatMap((s) => (s.type === 'video' ? [s.src] : [])))];
+  const videos = [...new Set(segments.flatMap((s) => (s.type === 'video' && isPublicHttps(s.src) ? [s.src] : [])))];
 
   if (images.size === 0 && videos.length === 0) return null;
 
   return (
     <div className={`grid gap-2 ${images.size > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
       {[...images].map(([src, guessed]) => (
-        <Held key={src} src={src} kind="picture" held={held}>
+        <Held key={src} src={src} kind="picture" held={held && isPublicHttps(src)}>
           <RemoteImage src={src} guessed={guessed} />
         </Held>
       ))}
@@ -300,7 +301,7 @@ function RemoteImage({ src, guessed }: { src: string; guessed: boolean }) {
   // console tonight -- and a broken-image glyph with no explanation reads as
   // our bug. Say what happened and leave the URL reachable. When only the URL's
   // shape suggested a picture, it may never have been one: show a plain link.
-  if (failed) {
+  if (failed || !isPublicHttps(src)) {
     return (
       <a
         href={src}
@@ -308,7 +309,7 @@ function RemoteImage({ src, guessed }: { src: string; guessed: boolean }) {
         rel="noopener noreferrer nofollow"
         className="block rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-xs text-cloistr-light/50 hover:text-cloistr-light/80"
       >
-        {guessed ? displayUrl(src) : 'Image could not be loaded — open it directly'}
+        {guessed || !failed ? displayUrl(src) : 'Image could not be loaded — open it directly'}
       </a>
     );
   }

@@ -8,11 +8,11 @@
  * (design.md, Rejected).
  */
 
+import { Avatar } from './Avatar';
 import { Link } from 'react-router-dom';
 import { useQuotedNote } from '@/services/social/useQuotedNote';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
 import { profilePath, notePath, abbreviate } from '@/services/nostr';
-import { Avatar } from './Avatar';
 
 interface Props {
   noteId: string;
