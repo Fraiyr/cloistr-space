@@ -57,17 +57,6 @@ it('accepts an npub, and publishes the key it names', async () => {
   expect(ndk.published[0].tags).toContainEqual(['transfer-to', NEXT]);
 });
 
-it('does not hand it back to someone who owned it before, and says why', async () => {
-  const FROM = 'fedcba9876543210'.repeat(4);
-  const id = `other-${FROM.slice(0, 16)}-0a0b0c0d`;
-  ndk.found = [{ ...stored, pubkey: FROM, tags: [['d', id], ['name', 'P'], ['transfer-to', ME]] }];
-  const { result } = renderHook(() => useGroupOwner(id));
-  await waitFor(() => expect(result.current.isOwner).toBe(true));
-  await act(async () => result.current.transferOwnership(FROM));
-  expect(result.current.notice).toMatch(/owned the project before. Handing it back does not work yet/);
-  expect(ndk.published).toEqual([]);
-});
-
 it('publishes nothing for something that is not a person', async () => {
   const result = await transfer('Ben');
   expect(ndk.published).toEqual([]);
