@@ -17,6 +17,8 @@
  * non-admins keeps honest users from doing damage by accident; it stops nobody.
  */
 
+import { extractOwnerPrefix } from '@/services/groups/ownership';
+import { OlderProject } from './ProjectNotices';
 import { useMemo, useState } from 'react';
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
 import { useGroupOwner, useTakeOverFailure } from '@/services/groups/useGroupOwner';
@@ -26,6 +28,8 @@ import { FinishProjectSetup } from './FinishProjectSetup';
 interface Props {
   groupId: string;
   canAdmin: boolean;
+  /** Open the form for a new project, with this name in it. */
+  onCreateNew?: (name: string) => void;
 }
 
 interface Edits {
@@ -34,7 +38,7 @@ interface Edits {
   picture?: string;
 }
 
-export function GroupSettings({ groupId, canAdmin }: Props) {
+export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
   const admin = useGroupAdmin(groupId);
   const owner = useGroupOwner(groupId);
   const takeOverFailure = useTakeOverFailure(groupId);
@@ -74,6 +78,14 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
   const setName = (v: string) => setEdits((e) => ({ ...e, name: v }));
   const setAbout = (v: string) => setEdits((e) => ({ ...e, about: v }));
   const setPicture = (v: string) => setEdits((e) => ({ ...e, picture: v }));
+
+  if (!extractOwnerPrefix(groupId)) {
+    return (
+      <div className="max-w-lg p-4">
+        <OlderProject onCreate={onCreateNew && (() => onCreateNew(group?.name ?? ''))} />
+      </div>
+    );
+  }
 
   // The setup panel sits before the admin gate too: an owner whose project has
   // no admin list yet may not be recognised as an admin until it is finished.
@@ -264,7 +276,7 @@ function OwnershipTransfer({
             Once transferred, reversing this requires the new owner's cooperation.
           </p>
           <p className="text-xs text-cloistr-light/70">
-            Until the next update, the previous owner could still take the project back.
+            They need to be a member. Members, name and privacy stay as they are.
           </p>
           <Field
             label="New owner (npub or hex pubkey)"

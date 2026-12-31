@@ -51,19 +51,17 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
     [members, pubkey]
   );
 
-  const canAddMember = can(myPermissions, 'add-user');
-  const canRemoveMember = can(myPermissions, 'remove-user');
+  // An id that names no owner: the relay refuses every change (OlderProject).
+  const older = unverifiable;
+  const canAddMember = !older && can(myPermissions, 'add-user');
+  const canRemoveMember = !older && can(myPermissions, 'remove-user');
   // For pubkey-aware groups (ownerPubkey is resolved), only the owner can edit
   // permissions. The read path (trustedWriters.ts) accepts only owner-signed
   // kind:39001, so a delegated admin's edit would be published and silently
   // ignored by every reader. Showing the button to someone whose change will
   // not stick is the bug this fixes.
   //
-  // For legacy groups (ownerPubkey undefined), keep the permission-based gate:
-  // the read path accepts any signer, so delegated edits actually work.
-  const canSetPermissions = ownerPubkey
-    ? pubkey === ownerPubkey
-    : can(myPermissions, 'add-permission') || can(myPermissions, 'remove-permission');
+  const canSetPermissions = !older && ownerPubkey !== undefined && pubkey === ownerPubkey;
 
   const [editing, setEditing] = useState<string | null>(null);
 
@@ -115,8 +113,8 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
           <p className="font-medium">This list cannot be verified.</p>
           <p className="mt-1 text-amber-200/80">
             This project was created before group identifiers carried their owner, so there is no
-            way to tell which of these entries were published by someone entitled to. Anyone can
-            add themselves to a list like this. Create the project again to get a verifiable one.
+            way to tell which of these entries were published by someone entitled to. It is
+            read-only now: create a new project to go on.
           </p>
         </div>
       )}
