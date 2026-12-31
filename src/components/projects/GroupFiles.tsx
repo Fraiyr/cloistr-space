@@ -3,16 +3,21 @@
  * Displays files shared with a NIP-29 group
  */
 
+import { OwnServerImage } from '@/components/common/OwnServerImage';
 import { useState, useCallback } from 'react';
 import { useGroupFiles, type GroupFile } from '@/services/groups/useGroupFiles';
 import { useFileUpload } from '@/services/cloistr/useFileUpload';
+import { NotAMember, OutsidersLine, UnverifiableMembers } from './ProjectNotices';
 
 interface GroupFilesProps {
   groupId: string;
 }
 
 export function GroupFiles({ groupId }: GroupFilesProps) {
-  const { files, isLoading, error, refresh } = useGroupFiles(groupId);
+  const { files, outsiders, unverifiable, isLoading, error, refresh } = useGroupFiles(groupId);
+  const [showOutsiders, setShowOutsiders] = useState(false);
+  const listed = showOutsiders ? [...files, ...outsiders].sort((a, b) => b.createdAt - a.createdAt) : files;
+  const outside = new Set(outsiders.map((f) => f.id));
   const { upload, isUploading } = useFileUpload();
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -59,8 +64,13 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
         </div>
       )}
 
+      {unverifiable && <UnverifiableMembers />}
+
       {/* Files list */}
       <div className="flex-1 overflow-y-auto p-4">
+        {!isLoading && !error && (
+          <OutsidersLine count={outsiders.length} what="file" open={showOutsiders} onToggle={() => setShowOutsiders((v) => !v)} />
+        )}
         {isLoading ? (
           <div className="space-y-3">
             {Array.from({ length: 4 }).map((_, i) => (
@@ -85,7 +95,7 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
               </button>
             </div>
           </div>
-        ) : files.length === 0 ? (
+        ) : listed.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             <div className="text-center">
               <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-cloistr-light/10">
@@ -99,8 +109,8 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
           </div>
         ) : (
           <div className="space-y-2">
-            {files.map((file) => (
-              <FileRow key={file.id} file={file} />
+            {listed.map((file) => (
+              <FileRow key={file.id} file={file} notAMember={outside.has(file.id)} />
             ))}
           </div>
         )}
@@ -109,30 +119,28 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
   );
 }
 
-function FileRow({ file }: { file: GroupFile }) {
+const ROW =
+  'flex w-full items-center gap-3 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-left transition-colors hover:bg-cloistr-light/10';
+
+function FileRow({ file, notAMember }: { file: GroupFile; notAMember: boolean }) {
+  const [asking, setAsking] = useState(false);
   const isImage = file.mimeType?.startsWith('image/');
   const sizeStr = file.size ? formatFileSize(file.size) : undefined;
   const dateStr = new Date(file.createdAt * 1000).toLocaleDateString();
 
-  return (
-    <a
-      href={file.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="flex items-center gap-3 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 transition-colors hover:bg-cloistr-light/10"
-    >
+  const contents = (
+    <>
       {/* Thumbnail or icon */}
-      {isImage && file.thumbnail ? (
-        <img
-          src={file.thumbnail}
-          alt=""
-          className="h-10 w-10 rounded object-cover"
-        />
-      ) : (
+      <OwnServerImage
+        src={isImage && !notAMember ? file.thumbnail : undefined}
+        alt=""
+        className="h-10 w-10 shrink-0 rounded object-cover"
+        otherwise={
         <div className="flex h-10 w-10 items-center justify-center rounded bg-cloistr-primary/10 text-cloistr-primary">
           <FileIcon mimeType={file.mimeType} />
         </div>
-      )}
+        }
+      />
 
       {/* File info */}
       <div className="flex-1 min-w-0">
@@ -143,6 +151,8 @@ function FileRow({ file }: { file: GroupFile }) {
           {sizeStr && <span>{sizeStr}</span>}
           {sizeStr && <span>-</span>}
           <span>{dateStr}</span>
+          {notAMember && <NotAMember />}
+          {file.elsewhere && <span className="truncate">- on {file.elsewhere}</span>}
         </div>
       </div>
 
@@ -150,7 +160,39 @@ function FileRow({ file }: { file: GroupFile }) {
       <svg className="h-5 w-5 text-cloistr-light/40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
       </svg>
-    </a>
+    </>
+  );
+
+  if (!file.elsewhere) {
+    return (
+      <a href={file.url} target="_blank" rel="noopener noreferrer" className={ROW}>
+        {contents}
+      </a>
+    );
+  }
+  // On somebody else's server: say whose before going there.
+  return (
+    <div>
+      <button onClick={() => setAsking((a) => !a)} aria-expanded={asking} className={ROW}>
+        {contents}
+      </button>
+      {asking && (
+        <div className="px-3 py-2 text-xs text-cloistr-light/70">
+          <p>
+            This file is on <strong className="break-all">{file.elsewhere}</strong>, not on Cloistr. Opening it shows that
+            site your network address.
+          </p>
+          <a
+            href={file.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-1 inline-flex min-h-[44px] items-center break-all text-cloistr-primary underline hover:no-underline"
+          >
+            Open on {file.elsewhere}
+          </a>
+        </div>
+      )}
+    </div>
   );
 }
 

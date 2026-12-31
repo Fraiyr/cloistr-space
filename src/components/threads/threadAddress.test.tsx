@@ -36,10 +36,10 @@ vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: ME }) }));
 const { ThreadsView } = await import('./ThreadsView');
 const { ACCESS_WAIT_MS } = await import('./UnlistedThread');
 
-const pub = (title: string): PublicThreadItem => ({
-  thread: { root: { id: 'e'.repeat(64), pubkey: OTHER, groupId: '', content: `body of ${title}`, createdAt: 5, subject: title }, replies: [], replyCount: 0, lastActivity: 5, status: 'open', hiddenLaterReplies: 0 },
-  groupId: null, rootKind: 11,
-}) as unknown as PublicThreadItem;
+const pub = (title: string): PublicThreadItem => {
+  const thread = { root: { id: 'e'.repeat(64), pubkey: OTHER, groupId: '', content: `body of ${title}`, createdAt: 5, subject: title }, replies: [], replyCount: 0, lastActivity: 5, status: 'open', hiddenLaterReplies: 0 };
+  return { thread, full: thread, outsiders: new Set(), foldedReplies: 0, folded: false, groupId: null, rootKind: 11 } as unknown as PublicThreadItem;
+};
 const priv = (title: string): StandaloneThread => ({
   threadKey: `sealed:${TPK}`, title, sealed: true, projectId: null, lastActivity: 9, lastActivityApprox: false,
   messages: [{ id: 'm', pubkey: OTHER, createdAt: 9, threadKey: `sealed:${TPK}`, title, text: 'secret words', from: null, sealed: true, projectId: null, verified: true, rumorId: 'f'.repeat(64) }],

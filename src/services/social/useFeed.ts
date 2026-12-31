@@ -489,19 +489,13 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
 
       switch (mode) {
         case 'following':
-          if (following.length === 0) {
-            // No contacts, return empty
-            return [];
-          }
-          return [{ ...baseFilter, authors: following }];
-
-        case 'wot':
-          // For now, WoT is same as following
-          // TODO: Implement 2nd degree follows
-          if (following.length === 0) {
-            return [];
-          }
-          return [{ ...baseFilter, authors: following }];
+        case 'wot': {
+          // The reader's own posts too: without them a post just sent showed
+          // nowhere but in Global and looked as if it had failed.
+          // TODO: wot is the same as following until the graph lands.
+          const authors = pubkey && !following.includes(pubkey) ? [...following, pubkey] : following;
+          return authors.length === 0 ? [] : [{ ...baseFilter, authors }];
+        }
 
         case 'global':
           return [baseFilter];
@@ -647,7 +641,7 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
     // the relay set widens. That is what stops an explicit relaySet freezing
     // the feed to whatever happened to be connected at mount, and it is inert
     // for every other mode because the ref never grows for them.
-  }, [subscribe, isConnected, mode, following, hashtag, pageSize, refreshKey, globalRelays, service]);
+  }, [subscribe, isConnected, mode, following, pubkey, hashtag, pageSize, refreshKey, globalRelays, service]);
 
   // The engagement subscription's id set, settled on a trailing edge.
   //

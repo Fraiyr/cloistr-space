@@ -29,6 +29,8 @@ import { useThreadRows } from '@/services/threads/useThreadsList';
 import { parseThreadId, privateThreadId, publicThreadId, threadPath } from '@/services/threads/threadAddress';
 import { UnlistedThread } from './UnlistedThread';
 import { useCreatePrivateThread } from '@/services/threads/useCreatePrivateThread';
+import { NotAMember, OutsidersLine, UnverifiableMembers } from '@/components/projects/ProjectNotices';
+import { extractOwnerPrefix } from '@/services/groups/ownership';
 import { PublicThreadDetail, PrivateThreadDetail, SentAt } from './ThreadDetail';
 
 const NO_PROJECT = '__none__';
@@ -64,6 +66,7 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
   const [openHere, setOpenHere] = useState<string | null>(null);
   const keyStore = useThreadKeyStore();
   const [composing, setComposing] = useState(false);
+  const [showOutsiders, setShowOutsiders] = useState(false);
 
   const projectFilter = groupId ?? filter;
   const groupName = useMemo(() => new Map(groups.map((g) => [g.id, g.name])), [groups]);
@@ -94,7 +97,7 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
 
   // A search covers archived threads too: archived means out of the active
   // list, not out of reach.
-  const shown = rows.filter(
+  const matching = rows.filter(
     (r) =>
       inProject(r) &&
       (searching
@@ -103,7 +106,10 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
           : privateMatches(r.thread, query)
         : isArchived(r) === archivedView),
   );
-  const scoped = rows.filter(inProject);
+  const isFolded = (r: Row) => r.kind === 'public' && r.item.folded;
+  const foldedCount = matching.filter(isFolded).length;
+  const shown = showOutsiders ? matching : matching.filter((r) => !isFolded(r));
+  const scoped = rows.filter((r) => inProject(r) && !isFolded(r));
   const archivedCount = scoped.filter(isArchived).length;
 
   const chips = useMemo(() => {
@@ -185,6 +191,7 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
         )}
       </div>
 
+      {groupId && !extractOwnerPrefix(groupId) && <UnverifiableMembers />}
       <KeyOffers reader={sealedReader} />
 
       {/* Without this, a reader that never looked renders exactly like a user
@@ -269,6 +276,10 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
 
       {isLoading && <p className="text-sm text-cloistr-light/50">Loading threads…</p>}
 
+      {!isLoading && (
+        <OutsidersLine count={foldedCount} what="thread" open={showOutsiders} onToggle={() => setShowOutsiders((v) => !v)} />
+      )}
+
       {/* Each empty says which empty it is: a blank panel is how Threads read
           as not-shipped once already. */}
       {!isLoading && shown.length === 0 && (
@@ -337,6 +348,7 @@ function ThreadRow({ row, projectLabel, onOpen }: { row: Row; projectLabel: stri
             </span>
           )}
           <span className="min-w-0 truncate text-sm text-cloistr-light">{title}</span>
+          {row.kind === 'public' && row.item.outsiders.has(row.item.thread.root.id) && <NotAMember />}
           {archived && <span className="shrink-0 text-xs text-cloistr-warning">Archived</span>}
         </div>
         <div className="mt-1 text-xs text-cloistr-light/50">
@@ -510,7 +522,7 @@ function NewThreadForm({
           Public:{' '}
           {whereName
             ? `members of ${whereName} can read it, and anyone the relay serves it to.`
-            : 'anyone can read it.'}{' '}
+            : 'anyone who has its link can read it. It is not listed for others.'}{' '}
           This cannot be changed later.
         </p>
       )}

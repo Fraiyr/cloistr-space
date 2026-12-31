@@ -172,3 +172,10 @@ describe('useFeed excludes replies from the main feed', () => {
     await waitFor(() => expect(result.current.notes.map((n) => n.id)).toContain(QUOTE_ID));
   });
 });
+
+it("Following asks for the reader's own posts too, or one just sent looks lost", async () => {
+  subscribe.mockClear();
+  renderHook(() => useFeed({ mode: 'following' }));
+  await waitFor(() => expect(subscribe).toHaveBeenCalled());
+  expect((subscribe.mock.calls[0][0] as { authors: string[] }[])[0].authors).toEqual([AUTHOR, ME]);
+});

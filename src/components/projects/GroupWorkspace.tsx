@@ -10,6 +10,7 @@ import { GroupMembers } from './GroupMembers';
 import { GroupSettings } from './GroupSettings';
 import { ThreadsView } from '@/components/threads/ThreadsView';
 import { useGroupMembers } from '@/services/groups/useGroupMembers';
+import { useTakeOver } from '@/services/groups/useGroupOwner';
 import { useAuthStore } from '@/stores/authStore';
 import { can } from '@/services/groups/permissions';
 import { useGroupActions } from '@/services/groups/useGroupActions';
@@ -20,9 +21,10 @@ interface GroupWorkspaceProps {
   groupId: string;
   groupName: string;
   onLeaveGroup?: () => void;
+  onCreateNew?: (name: string) => void;
 }
 
-export function GroupWorkspace({ groupId, groupName, onLeaveGroup }: GroupWorkspaceProps) {
+export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew }: GroupWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<Tab>('chat');
 
   // Gated on the permission this tab actually needs, not on a derived isAdmin.
@@ -32,7 +34,8 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup }: GroupWorksp
   //
   // Fails CLOSED: a failed or still-loading read yields no permissions.
   const { pubkey } = useAuthStore();
-  const { members } = useGroupMembers(groupId);
+  const { members, refresh } = useGroupMembers(groupId);
+  useTakeOver(groupId, refresh);
   const canAdmin = Boolean(
     pubkey && can(members.find((m) => m.pubkey === pubkey)?.permissions ?? [], 'edit-metadata')
   );
@@ -159,7 +162,7 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup }: GroupWorksp
           <GroupFiles groupId={groupId} />
         )}
         {activeTab === 'settings' && (
-          <GroupSettings groupId={groupId} canAdmin={canAdmin} />
+          <GroupSettings groupId={groupId} canAdmin={canAdmin} onCreateNew={onCreateNew} />
         )}
         {activeTab === 'members' && (
           <GroupMembers groupId={groupId} />

@@ -98,7 +98,10 @@ export function MainLayout() {
             />
           </SpaceNotificationProvider>
           <main id="main-content" className="flex-1 overflow-auto p-6">
-            <Outlet />
+            {/* The page belongs to one account. Switching to another in the header
+                starts it afresh; otherwise what the first person had typed and not
+                sent stayed on the second person's screen, private threads too. */}
+            <Outlet key={pubkey ?? 'signed-out'} />
           </main>
           <Footer />
         </div>

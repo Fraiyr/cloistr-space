@@ -35,11 +35,9 @@ export class AuthHelper {
         getRelays: async () => ({}),
       };
 
-      // Mock AuthProvider session state (cloistr-space-session)
-      const sessionState = {
-        method: 'nip07',
-      };
-      localStorage.setItem('cloistr-space-session', JSON.stringify(sessionState));
+      // The shared session is the only thing Space restores from.
+      document.cookie = 'cloistr_auth_method=nip07; path=/';
+      document.cookie = `cloistr_auth_pubkey=${pubkey}; path=/`;
 
       // Pre-populate Zustand auth store state (cloistr-space-auth)
       const zustandState = {
@@ -63,7 +61,8 @@ export class AuthHelper {
   async mockUnauthenticatedState() {
     await this.page.addInitScript(() => {
       localStorage.removeItem('cloistr-space-auth');
-      localStorage.removeItem('cloistr-space-session');
+      document.cookie = 'cloistr_auth_method=; path=/; max-age=0';
+      document.cookie = 'cloistr_auth_pubkey=; path=/; max-age=0';
       localStorage.removeItem('cloistr-space-client-id');
       delete window.nostr;
     });
