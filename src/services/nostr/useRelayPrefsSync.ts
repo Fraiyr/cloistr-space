@@ -12,6 +12,9 @@ import { useNdk } from './NdkProvider';
 import { useAuthStore } from '@/stores/authStore';
 import { resolveAndApplyRelays, type ResolveResult } from './relayPrefs';
 
+/** After a read that failed. The person's own relays may hold what the default ones lack. */
+export const RETRY_MS = 60_000;
+
 export interface UseRelayPrefsSyncReturn {
   result: ResolveResult | null;
   error: string | null;
@@ -23,6 +26,7 @@ export function useRelayPrefsSync(): UseRelayPrefsSyncReturn {
 
   const [result, setResult] = useState<ResolveResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   // Keyed by pubkey rather than a boolean: relay preferences follow the signing
   // pubkey, so switching identity has to re-resolve rather than keep the
@@ -35,13 +39,16 @@ export function useRelayPrefsSync(): UseRelayPrefsSyncReturn {
 
     resolvedForRef.current = pubkey;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
 
     // Deferred so the resolve, and the setConfiguredRelays it performs, do not
     // run synchronously inside the effect body.
     const timeoutId = setTimeout(() => {
       resolveAndApplyRelays(service, pubkey)
         .then((r) => {
-          if (!cancelled) setResult(r);
+          if (cancelled) return;
+          setResult(r);
+          setError(null);
         })
         .catch((err: unknown) => {
           if (cancelled) return;
@@ -49,16 +56,17 @@ export function useRelayPrefsSync(): UseRelayPrefsSyncReturn {
           // existing relays, which is degraded but usable; tearing the session
           // down over it would be worse than the problem.
           setError(err instanceof Error ? err.message : 'Could not resolve your relays');
-          // Allow a retry on the next mount or key change.
           resolvedForRef.current = null;
+          retry = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
         });
     }, 0);
 
     return () => {
       cancelled = true;
       clearTimeout(timeoutId);
+      clearTimeout(retry);
     };
-  }, [service, isConnected, pubkey]);
+  }, [service, isConnected, pubkey, attempt]);
 
   return { result, error };
 }

@@ -64,7 +64,7 @@ const oneGroupReturn = {
       isMember: true,
       isAdmin: false,
       permissions: [],
-      adminPubkeys: [],
+      adminPubkeys: [], memberPubkeys: [],
     },
   ],
   refresh: vi.fn(),

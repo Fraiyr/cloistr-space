@@ -13,7 +13,7 @@ const ME = 'a1'.repeat(32);
 const NEXT = 'b2'.repeat(32);
 const OLD_KEY = 'cloistr-space-session';
 
-const ui = vi.hoisted(() => ({ marker: false, shared: null as { method: string; pubkey: string; bunkerUrl?: string } | null, cleared: 0, saved: [] as unknown[] }));
+const ui = vi.hoisted(() => ({ marker: false, shared: null as { method: string; pubkey: string; bunkerUrl?: string } | null, cleared: 0, saved: [] as unknown[], look: () => {}, signedOutAt: 0 }));
 type Pending = { resolve: (s: unknown) => void; reject: (e: unknown) => void };
 const pending: Pending[] = [];
 const disconnect = vi.fn(async () => {});
@@ -25,7 +25,7 @@ vi.mock('@cloistr/auth', () => ({
   useNostrAuth: () => sharedAuth,
 }));
 const sharedAuth = {
-  authState: { isConnected: false, isConnecting: false, isSwitching: false, pubkey: null, activePubkey: null, method: null },
+  authState: { isConnected: false, isConnecting: false, isSwitching: false, pubkey: null as string | null, activePubkey: null as string | null, method: null as string | null },
   signer: null,
   disconnect: async () => {},
 };
@@ -37,7 +37,19 @@ vi.mock('@cloistr/ui', async (original) => ({
     ui.shared = null;
     ui.cleared++;
   },
-  isSignedOut: () => ui.marker,
+  // The library's rule, over this file's marker instead of a cookie.
+  watchForSignOut: () => {
+    const marked = ui.marker;
+    return () => marked || !ui.marker;
+  },
+  checkSharedSave: () => 'ok',
+  onSignedOutElsewhere: (savedAt: () => number | null, signOutHere: () => void) => {
+    ui.look = () => {
+      const at = savedAt();
+      if (at !== null && ui.signedOutAt > at) signOutHere();
+    };
+    return () => (ui.look = () => {});
+  },
   useIdentityChange: () => {},
 }));
 vi.mock('@/services/cache', () => ({ clearAll: vi.fn(async () => {}) }));
@@ -75,7 +87,8 @@ function expectSignedOut() {
 beforeEach(() => {
   localStorage.clear();
   pending.length = 0;
-  Object.assign(ui, { marker: false, shared: { method: 'nip07', pubkey: ME }, saved: [], cleared: 0 });
+  Object.assign(ui, { marker: false, shared: { method: 'nip07', pubkey: ME }, saved: [], cleared: 0, look: () => {}, signedOutAt: 0 });
+  Object.assign(sharedAuth.authState, { isConnected: false, pubkey: null, activePubkey: null, method: null });
   disconnect.mockClear();
   useAuthStore.setState(useAuthStore.getInitialState());
 });
@@ -192,5 +205,54 @@ describe('signed out in another Cloistr app while Space was closed', () => {
     await act(async () => pending[0].resolve(signer));
     await settle();
     expect(localStorage.getItem(OLD_KEY)).toBeNull();
+  });
+});
+
+describe('the page is open while, in another Cloistr app,', () => {
+  const signedInByExtension = async () => {
+    await reload();
+    await act(async () => pending[0].resolve(signer));
+    await settle();
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    ui.saved = [];
+  };
+  const look = async () => {
+    await act(async () => ui.look());
+    await settle();
+  };
+
+  it('the person signs out: an extension login here ends too', async () => {
+    await signedInByExtension();
+    await look();
+    expect(useAuthStore.getState().isAuthenticated).toBe(true); // nothing has happened yet
+    ui.shared = null;
+    ui.signedOutAt = Date.now() + 1000;
+    await look();
+    expectSignedOut();
+    expect(ui.cleared).toBe(0);
+  });
+
+  it("someone else signs in: this page lets go, and leaves the new person's session alone", async () => {
+    await signedInByExtension();
+    ui.shared = { method: 'nip46', pubkey: NEXT };
+    await look();
+    expectSignedOut();
+    expect(ui.cleared).toBe(0);
+    expect(ui.shared).toEqual({ method: 'nip46', pubkey: NEXT });
+  });
+
+  it('either happens and the shared provider drops its connection: so does Space', async () => {
+    ui.shared = { method: 'nip46', pubkey: ME };
+    Object.assign(sharedAuth.authState, { isConnected: true, pubkey: ME, activePubkey: ME, method: 'nip46' });
+    const { rerender } = render(<AuthProvider><Controls /></AuthProvider>);
+    await settle();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, pubkey: ME });
+
+    ui.shared = { method: 'nip46', pubkey: NEXT };
+    sharedAuth.authState = { ...sharedAuth.authState, isConnected: false, pubkey: null, activePubkey: null };
+    rerender(<AuthProvider><Controls /></AuthProvider>);
+    await settle();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, pubkey: null });
+    expect(ui.cleared).toBe(0);
   });
 });

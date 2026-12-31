@@ -34,7 +34,7 @@ function ndkPoolAdapter(service: NdkService) {
     subscribe(
       filters: NostrFilter[],
       onEvent: (event: NostrEvent) => void,
-      options?: { oneose?: () => void }
+      options?: { oneose?: () => void; onclose?: () => void }
     ) {
       // Handlers go IN to subscribe rather than being attached after it. NDK
       // auto-starts inside the call, and collab-common's queryForEvent resolves
@@ -50,7 +50,11 @@ function ndkPoolAdapter(service: NdkService) {
           onEvent: (event: { rawEvent: () => unknown }) => {
             onEvent(event.rawEvent() as NostrEvent);
           },
-          onEose: options?.oneose,
+          // NDK ends a query also when every relay refused, dropped or stayed
+          // silent. Then nothing was learned: "could not be read", not "this
+          // person has no relay list", which would be kept for an hour.
+          onEose: (s: { eosesSeen?: Set<unknown> }) =>
+            s?.eosesSeen?.size ? options?.oneose?.() : options?.onclose?.(),
         } as never
       );
 

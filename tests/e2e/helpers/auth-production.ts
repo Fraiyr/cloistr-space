@@ -83,8 +83,6 @@ export async function seedAuthState(page: Page, session: SessionFixture): Promis
             isAuthenticated: true,
             isLoading:       false,
             signerUrl:       'https://signer.cloistr.xyz',
-            lastActivity:    Date.now(),
-            sessionExpiresAt: Date.now() + 30 * 60 * 1000,
           },
           version: 0,
         }),

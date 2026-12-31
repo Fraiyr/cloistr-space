@@ -1,21 +1,19 @@
 /**
- * @fileoverview Session manager component
- * Combines activity tracking, timeout warnings, and relay reconnection.
+ * @fileoverview Keeps the relay connections of an open page alive.
+ *
+ * Space has no idle sign-out. It had one, after 30 minutes, and it protected
+ * nobody: opening Space again signed the person straight back in from their
+ * session at the signer, and only what they had been writing was lost. On a
+ * shared computer, sign out. (Measured 2026-12-31.)
  */
 
-import { useCallback, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useActivityTracker } from '@/hooks/useActivityTracker';
+import { useEffect } from 'react';
 import { useNdk } from '@/services/nostr';
-import { SessionTimeoutWarning } from './SessionTimeoutWarning';
 
 /**
- * Manages session lifecycle: activity tracking, timeout warnings, and relay
- * reconnection on tab visibility change.
+ * Relay reconnection when the tab becomes visible again.
  *
- * Must be rendered inside AuthProvider, NdkProvider, and Router.
- *
- * PART 4 — visibilitychange reconnect
+ * Must be rendered inside NdkProvider.
  *
  * When a mobile browser comes back from the background every open tab wakes at
  * the same moment, and sockets that were idle during the suspension are often
@@ -29,16 +27,8 @@ import { SessionTimeoutWarning } from './SessionTimeoutWarning';
  * relay round-trip and nothing else.
  */
 export function SessionManager() {
-  const navigate = useNavigate();
   const { reconnect } = useNdk();
 
-  // Track user activity to keep session alive
-  useActivityTracker();
-
-  // Part 4: reconnect relay sockets when the tab becomes visible again.
-  // Note: useActivityTracker already listens to visibilitychange for activity
-  // tracking; that listener calls updateActivity, which is orthogonal to this
-  // one which calls reconnect. Two listeners on the same event is correct here.
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -52,10 +42,5 @@ export function SessionManager() {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [reconnect]);
 
-  // Redirect to login when session genuinely expires
-  const handleSessionExpired = useCallback(() => {
-    navigate('/login', { replace: true });
-  }, [navigate]);
-
-  return <SessionTimeoutWarning onSessionExpired={handleSessionExpired} />;
+  return null;
 }
