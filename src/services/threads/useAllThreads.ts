@@ -105,7 +105,7 @@ function signatureHolds(event: NDKEvent): boolean {
 const sortedKey = (values: Iterable<string>) => [...new Set(values)].sort().join(',');
 
 export function useAllThreads(): UseAllThreadsReturn {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const { groups: memberships, isLoading: groupsLoading } = useGroups();
   const keyStore = useThreadKeyStore();
   const me = useAuthStore((s) => s.pubkey) ?? null;
@@ -229,7 +229,9 @@ export function useAllThreads(): UseAllThreadsReturn {
         });
       },
       onEose: () => setSettled(scopeKey),
-    });
+      // These name every member, chosen by the reader or not. Without a relay set
+      // NDK would connect to relays each of them picked.
+    }, { closeOnEose: false, relaySet: service?.getKnownRelaySet() });
     // A subscription that throws on creation would otherwise leave the view
     // spinning forever with nothing to explain it.
     if (!sub) {
@@ -241,7 +243,7 @@ export function useAllThreads(): UseAllThreadsReturn {
     // keyStore and me are read through meKey and the closure; a key held later
     // arrives with its hand-off, which changes threadIdsKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subscribe, isConnected, scopeKey]);
+  }, [subscribe, service, isConnected, scopeKey]);
 
   const comments = useMemo(
     () => (publicState.me === meKey ? [...publicState.comments.values()] : []),
@@ -286,7 +288,8 @@ export function useAllThreads(): UseAllThreadsReturn {
         );
       },
       onEose: () => setReplies({ key: repliesKey, state: 'ready' }),
-    });
+      // Names whoever started a thread; see above.
+    }, { closeOnEose: false, relaySet: service?.getKnownRelaySet() });
     if (!sub) {
       setReplies({ key: repliesKey, state: 'unreachable' });
       return;
@@ -301,7 +304,7 @@ export function useAllThreads(): UseAllThreadsReturn {
     };
     // me is read through meKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subscribe, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
+  }, [subscribe, service, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
 
   const publicThreads = useMemo(
     () => foldPublicThreads(comments, publicState.me === meKey ? [...publicState.labels.values()] : [], membersOf),

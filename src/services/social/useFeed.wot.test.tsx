@@ -47,8 +47,9 @@ beforeEach(() => {
 describe('the WoT tab', () => {
   it('asks for everyone in the set, at most 100 per filter and 5 filters per request', () => {
     renderHook(() => useFeed());
-    expect(feedSubs().map((s) => s.filters.map((f) => f.authors!.length))).toEqual([[100, 100, 100, 100, 100], [100, 50]]);
-    expect(feedSubs().flatMap((s) => s.filters.flatMap((f) => f.authors!))).toEqual(wotSet.authors);
+    expect(feedSubs().map((s) => s.filters.map((f) => f.authors!.length))).toEqual([[100, 100, 100, 100, 100], [100, 51]]);
+    // The reader first: a post just sent must show, also in a full thousand.
+    expect(feedSubs().flatMap((s) => s.filters.flatMap((f) => f.authors!))).toEqual([pk(1), ...wotSet.authors]);
     expect(feedSubs()[0].opts.relaySet).toBeTruthy();
   });
 
@@ -61,7 +62,7 @@ describe('the WoT tab', () => {
   });
 
   it('pages from the newest edge of a full chunk, so a busy chunk loses nothing', () => {
-    wotSet.authors = Array.from({ length: 200 }, (_, n) => pk(100 + n));
+    wotSet.authors = Array.from({ length: 199 }, (_, n) => pk(100 + n)); // and the reader
     const { result } = renderHook(() => useFeed({ pageSize: 2 }));
     const [first] = feedSubs();
     expect(first.filters.map((f) => f.limit)).toEqual([2, 2]);

@@ -233,19 +233,48 @@ describe('useMirrorSign', () => {
   });
 });
 
-it.each([[undefined], [0]])('a copy with expires_at %s never runs out: it is not signed again at the next draw', async (expires_at) => {
-  resetMirrorCache();
-  const sent: string[][] = [];
-  vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
-    if (!init?.body) return new Response(JSON.stringify({ features: { media_mirror: true } }), { status: 200 });
-    const { urls } = JSON.parse(String(init.body)) as { urls: string[] };
-    sent.push(urls);
-    return new Response(JSON.stringify({ signed: urls.map((u) => ({ source: u, url: '/m', expires_at })), rejected: [] }), { status: 200 });
+describe('asking the signer', () => {
+  it('one signature serves every batch until it runs out', async () => {
+    const start = 1_800_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start * 1000);
+    const { signCalls } = mockServer(true, allSigned);
+    const { result } = renderHook(() => useMirrorSign());
+    createEvent.mockClear();
+    for (const u of [A, B, 'https://x.test/c.png', 'https://x.test/d.png']) await act(() => result.current.sign([u]));
+    expect(signCalls).toHaveLength(4);
+    expect(createEvent).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue((start + 3000) * 1000);
+    await act(() => result.current.sign(['https://x.test/e.png']));
+    expect(createEvent).toHaveBeenCalledTimes(2);
+    clock.mockRestore();
   });
-  const { result } = renderHook(() => useMirrorSign());
-  const picture = `https://img.example/${expires_at}.png`;
-  await act(async () => void (await result.current.sign([picture])));
-  await waitFor(() => expect(result.current.mirrorMap.get(picture)?.state).toBe('ok'));
-  await act(async () => void (await result.current.sign([picture])));
-  expect(sent).toHaveLength(1);
+
+  it('does not ask at all while the mirror is off', async () => {
+    const { signCalls } = mockServer(false, allSigned);
+    createEvent.mockClear();
+    const { result } = renderHook(() => useMirrorSign());
+    await act(() => result.current.sign([A]));
+    await act(() => result.current.sign([B]));
+    expect(createEvent).not.toHaveBeenCalled();
+    expect(signCalls).toEqual([]);
+  });
+
+  it('after a refusal, leaves the person alone for the next pictures', async () => {
+    mockServer(true, allSigned);
+    createEvent.mockClear();
+    createEvent.mockImplementationOnce(() => ({ sign: async () => { throw new Error('denied'); }, rawEvent: () => ({}) }) as never);
+    const { result } = renderHook(() => useMirrorSign());
+    await act(() => result.current.sign([A]));
+    await act(() => result.current.sign([B]));
+    expect(createEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[undefined], [0]])('a link with expires_at %s never runs out', async (expires_at) => {
+    const { signCalls } = mockServer(true, (urls) => ({ status: 200, body: { signed: urls.map((u) => ({ source: u, url: '/m', expires_at })), rejected: [] } }));
+    const { result } = renderHook(() => useMirrorSign());
+    await act(() => result.current.sign([A]));
+    await act(() => result.current.sign([A]));
+    expect(result.current.mirrorMap.get(A)?.state).toBe('ok');
+    expect(signCalls).toHaveLength(1);
+  });
 });

@@ -53,8 +53,14 @@ import { config } from "@/config/environment";
 import type { NDKEvent } from "@nostr-dev-kit/ndk";
 
 const MIRROR_SIGN_PATH = "/media/mirror/sign";
-/** Links are minted with 5-minute leeway so we do not re-sign mid-session. */
-const EXPIRY_SECONDS = 300;
+/**
+ * How long one signed permission is used. A signature can be a prompt in the
+ * person's face, so one serves every picture until it runs out. The server takes
+ * at most an hour.
+ */
+const EXPIRY_SECONDS = 3000;
+/** After the person said no, leave them alone this long. */
+export const ASK_AGAIN_SECONDS = 1800;
 /** A signer that has not answered by now is treated as not answering. */
 export const SIGN_TIMEOUT_MS = 30_000;
 /** Most links in one request. */
@@ -72,7 +78,7 @@ export type MirrorMap = Map<string, MirrorStatus>;
 interface SignedItem {
   source: string;
   url: string;
-  /** Missing or 0: the copy's address never runs out. */
+  /** Missing or 0: the link never runs out. */
   expires_at?: number;
 }
 
@@ -152,14 +158,18 @@ const queued = new Set<string>();
 const inFlight = new Set<string>();
 let flushing: Promise<void> | null = null;
 let latestCreateEvent: CreateEvent | null = null;
+let permission: { header: string; expiresAt: number } | null = null;
+let askAgainAt = 0;
 /** Goes up on every reset, so work begun for the previous account stops. */
 let generation = 0;
+
+class SignerSilent extends Error {}
 
 /** Reject when the signer never answers, or every later icon would wait on it. */
 function signInTime(event: NDKEvent): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('The signer did not answer in time.')), SIGN_TIMEOUT_MS);
+    timer = setTimeout(() => reject(new SignerSilent('The signer did not answer in time.')), SIGN_TIMEOUT_MS);
   });
   return Promise.race([event.sign(), late]).finally(() => clearTimeout(timer));
 }
@@ -175,28 +185,46 @@ function needsSigning(url: string, now: number): boolean {
   return true; // retry window passed, or ok but expiring
 }
 
+/** The permission in hand, or a newly signed one; null while the signer is left alone. */
+async function permit(createEvent: CreateEvent, now: number): Promise<string | null> {
+  if (permission && permission.expiresAt > now + 30) return permission.header;
+  if (now < askAgainAt) return null;
+  const mine = generation;
+  const event = createEvent();
+  if (!event) return null;
+  const expiresAt = now + EXPIRY_SECONDS;
+  // kind:24242, t=mirror, expiration (BUD-06).
+  event.kind = 24242;
+  event.content = "Mirror media";
+  event.tags = [
+    ["t", "mirror"],
+    ["expiration", String(expiresAt)],
+  ];
+  try {
+    await signInTime(event);
+  } catch (err) {
+    // A signer that did not answer in time may be back for the next picture.
+    if (mine === generation && !(err instanceof SignerSilent)) askAgainAt = Math.floor(Date.now() / 1000) + ASK_AGAIN_SECONDS;
+    throw err;
+  }
+  // Signed as someone who has since signed out: do not use it.
+  if (mine !== generation) return null;
+  permission = { header: `Nostr ${btoa(JSON.stringify(event.rawEvent()))}`, expiresAt };
+  return permission.header;
+}
+
 async function signBatch(pending: string[], createEvent: CreateEvent): Promise<void> {
   const mine = generation;
   const now = Math.floor(Date.now() / 1000);
   useMirrorStore.setState({ isSigning: true });
   try {
-    // Build auth: kind:24242, t=mirror, expiration.
-    const event = createEvent();
-    if (!event) return;
-
-    event.kind = 24242;
-    event.content = "Mirror media";
-    event.tags = [
-      ["t", "mirror"],
-      ["expiration", String(now + EXPIRY_SECONDS)],
-    ];
-
-    await signInTime(event);
-    // Signed as someone who has since signed out: do not use it.
+    const authHeader = await permit(createEvent, now);
     if (mine !== generation) return;
+    if (!authHeader) {
+      if (now < askAgainAt) setEntries(pending, () => ({ state: "unreachable", retryAfter: askAgainAt }));
+      return;
+    }
 
-    const rawEvent = event.rawEvent();
-    const authHeader = `Nostr ${btoa(JSON.stringify(rawEvent))}`;
     const baseUrl = config.blossomApiUrl.replace(/\/$/, "");
 
     const res = await fetch(`${baseUrl}${MIRROR_SIGN_PATH}`, {
@@ -218,7 +246,8 @@ async function signBatch(pending: string[], createEvent: CreateEvent): Promise<v
       return;
     }
 
-    if (res.status === 403) {
+    if (res.status === 401 || res.status === 403) {
+      permission = null;
       // Our auth event was rejected -- re-signing next call will fix it.
       // Do not update the map so the next sign() attempt will retry.
       return;
@@ -322,6 +351,8 @@ export function resetMirrorCache(): void {
   inFlight.clear();
   flushing = null;
   latestCreateEvent = null;
+  permission = null;
+  askAgainAt = 0;
   useMirrorStore.setState({ map: new Map(), isSigning: false });
 }
 

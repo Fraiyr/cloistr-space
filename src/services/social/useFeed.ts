@@ -525,7 +525,12 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
           wotUntilRef.current ??= Math.floor(Date.now() / 1000);
           // No follows and no starter list: everyone, rather than nothing.
           if (wotAuthors.length === 0) return [[{ ...baseFilter, until: wotUntilRef.current }]];
-          return splitAuthorFilters(wotAuthors, { ...baseFilter, until: wotUntilRef.current }, pageSize);
+          // The reader's own too, as in Following.
+          return splitAuthorFilters(
+            pubkey && !wotAuthors.includes(pubkey) ? [pubkey, ...wotAuthors] : wotAuthors,
+            { ...baseFilter, until: wotUntilRef.current },
+            pageSize,
+          );
 
         case 'global':
           return [[baseFilter]];
