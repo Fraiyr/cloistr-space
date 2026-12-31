@@ -13,7 +13,7 @@ import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
 import type { Event } from 'nostr-tools';
 import { GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND, GROUP_METADATA_KIND } from '@/types/groups';
 import { verifyFresh } from '@/services/nostr/verifyFresh';
-import { extractOwnerPrefix } from './ownership';
+import { extractOwnerPrefix, isAboutProject } from './ownership';
 
 type Shape = Partial<Pick<Event, 'kind' | 'created_at'>> & Pick<Event, 'pubkey' | 'id' | 'tags'>;
 
@@ -26,15 +26,16 @@ export function hasFirstRecord(groupId: string, events: Iterable<{ kind?: number
 /**
  * The project's events, with those on Space's relay added when the creator's is
  * missing. `found` is the creator's event if that is where it was. A relay may
- * send anything, so ids and signatures are checked. `homeSilent`: that relay did
+ * send anything, so events that are not about this project alone are dropped, and ids and signatures are checked. `homeSilent`: that relay did
  * not answer, so nothing is known about what it has.
  */
 export async function withFirstRecord<T extends Shape>(
   groupId: string,
-  events: T[],
+  received: T[],
   readHome: ((filter: { kinds: number[]; '#d': string[] }) => Promise<T[]>) | null | undefined,
   raw: (event: T) => Event,
 ): Promise<{ events: T[]; found?: T; homeSilent?: boolean }> {
+  const events = received.filter((e) => isAboutProject(groupId, e));
   if (!readHome || hasFirstRecord(groupId, events)) return { events };
   let home: T[];
   try {
@@ -43,7 +44,7 @@ export async function withFirstRecord<T extends Shape>(
     return { events, homeSilent: true };
   }
   const seen = new Set(events.map((e) => e.id));
-  const more = home.filter((e) => !seen.has(e.id) && e.tags.find((t) => t[0] === 'd')?.[1] === groupId && verifyFresh(raw(e)));
+  const more = home.filter((e) => !seen.has(e.id) && isAboutProject(groupId, e) && verifyFresh(raw(e)));
   const [found] = more
     .filter((e) => hasFirstRecord(groupId, [e]))
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));

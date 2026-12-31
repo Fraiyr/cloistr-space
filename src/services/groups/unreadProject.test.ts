@@ -65,3 +65,14 @@ it('with it, an edit keeps the real members and admins and leaves the stranger o
   expect((await setGroupPermissions(anna, relay, ID, DAN, ['add-user'])).ok).toBe(true);
   expect(published.map((e) => e.tags.filter((t) => t[0] === 'p').map((t) => t[1]))).toEqual([[ANNA, BEN, DAN], [ANNA, DAN]]);
 });
+
+it('an event that names two projects counts for neither', async () => {
+  // Anna's own lists for another project of hers, filed under this one as well.
+  const other = `other-${ANNA.slice(0, 16)}-01020304`;
+  const both = { ...event(39002, ANNA, 9, [['p', ANNA], ['p', MALLORY]]), id: 'f'.repeat(64) };
+  for (const ids of [[ID, other], [other, ID]]) {
+    const { relay } = relayWith([...project, { ...both, tags: [...ids.map((d) => ['d', d]), ...both.tags.slice(1)] }]);
+    expect((await readGroupMembers(relay, ID)).members).toEqual([ANNA, BEN]);
+    expect(await readGroupMembers(relay, other)).toEqual({ ok: false, members: [] });
+  }
+});

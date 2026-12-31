@@ -8,6 +8,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNdk, subscribeStream } from '@/services/nostr';
 import { config } from '@/config/environment';
 import { useProjectAuthors } from './useProjectAuthors';
+import { useOutsiders } from './useOutsiders';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
 
 const FILE_METADATA_KIND = 1063;
@@ -31,6 +32,10 @@ export interface GroupFile {
 
 interface UseGroupFilesReturn {
   files: GroupFile[];
+  /** From people who are not members, or not any more. */
+  outsiders: GroupFile[];
+  /** The project's id names no owner, so its member list can be anybody's. */
+  unverifiable: boolean;
   isLoading: boolean;
   error: string | null;
   refresh: () => void;
@@ -156,6 +161,8 @@ export function useGroupFiles(groupId: string): UseGroupFilesReturn {
     };
   }, [canSubscribe, subscribe, service, groupId, authorsKey, refreshKey]);
 
+  const outsiders = useOutsiders(groupId, FILE_METADATA_KIND, authorsKey, parseGroupFile);
+
   // Also here: a relay may send what was not asked for, and someone may have
   // been removed since.
   const theirs = useMemo(() => {
@@ -165,6 +172,8 @@ export function useGroupFiles(groupId: string): UseGroupFilesReturn {
 
   return {
     files: theirs,
+    outsiders,
+    unverifiable: people.unverifiable,
     isLoading: people.isLoading || (!people.unknown && isLoading),
     error: people.unknown ? 'Could not tell who is in this project, so its files are not shown.' : error,
     refresh,

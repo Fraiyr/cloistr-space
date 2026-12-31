@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/authStore';
 import type { GroupMessage } from '@/types/groups';
 import { GROUP_CHAT_KIND } from '@/types/groups';
 import { useProjectAuthors } from './useProjectAuthors';
+import { useOutsiders } from './useOutsiders';
 
 /** Maximum messages to keep in memory */
 const MAX_MESSAGES = 100;
@@ -49,6 +50,10 @@ interface UseGroupChatOptions {
 
 interface UseGroupChatReturn {
   messages: GroupMessage[];
+  /** From people who are not members, or not any more. */
+  outsiders: GroupMessage[];
+  /** The project's id names no owner, so its member list can be anybody's. */
+  unverifiable: boolean;
   isLoading: boolean;
   error: string | null;
   sendMessage: (content: string, replyTo?: string) => Promise<void>;
@@ -198,6 +203,9 @@ export function useGroupChat(groupId: string, options: UseGroupChatOptions = {})
     };
   }, [autoSubscribe, groupId, startSubscription]);
 
+  const parse = useCallback((event: NDKEvent) => parseMessageEvent(event, groupId), [groupId]);
+  const outsiders = useOutsiders(groupId, GROUP_CHAT_KIND, authorsKey, parse);
+
   // Also here: a relay may send what was not asked for, and someone may have
   // been removed since.
   const theirs = useMemo(() => {
@@ -212,6 +220,8 @@ export function useGroupChat(groupId: string, options: UseGroupChatOptions = {})
 
   return {
     messages: theirs,
+    outsiders,
+    unverifiable: people.unverifiable,
     isLoading: people.isLoading || (!people.unknown && isLoading),
     error: people.unknown ? 'Could not tell who is in this project, so its messages are not shown.' : error,
     sendMessage,
