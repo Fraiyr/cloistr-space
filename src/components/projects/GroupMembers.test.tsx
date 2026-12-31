@@ -757,9 +757,7 @@ describe('GroupMembers', () => {
       expect(screen.queryByText('share-private-thread-panel')).not.toBeInTheDocument();
     });
 
-    it('shows Permissions button to a delegated admin on a legacy group', () => {
-      // Legacy groups have no owner anchor, so the read path accepts any
-      // signer. Delegated edits work there. The button should stay visible.
+    it('shows no Permissions button on a legacy group: the relay refuses every change there', () => {
       mockUseGroupOwner.mockReturnValue({
         ...ownerReturn,
         ownership: null,
@@ -779,12 +777,12 @@ describe('GroupMembers', () => {
       mockUseGroupMembers.mockReturnValue({
         ...defaultHookReturn,
         members: [meAsAdmin, mockRegularMember],
+        unverifiable: true,
       });
 
       render(<GroupMembers groupId="legacy-group" />);
 
-      const permButtons = screen.getAllByText('Permissions');
-      expect(permButtons.length).toBeGreaterThan(0);
+      expect(screen.queryByText('Permissions')).not.toBeInTheDocument();
     });
 
     afterEach(() => {
