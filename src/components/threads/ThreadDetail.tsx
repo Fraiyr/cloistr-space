@@ -18,6 +18,7 @@
  * signed-in key marks the request answered.
  */
 
+import { NotAMember, OutsidersLine } from '@/components/projects/ProjectNotices';
 import { useState, useCallback, useMemo, type ReactNode } from 'react';
 import { useAuthStore } from '@/stores/authStore';
 import { useHeadlessAdapters } from '@/services/nostr';
@@ -63,7 +64,9 @@ export function PublicThreadDetail({
   onBack: () => void;
   repliesState?: 'loading' | 'ready' | 'unreachable';
 }) {
-  const { thread, groupId, rootKind } = item;
+  const { groupId, rootKind, outsiders } = item;
+  const [showOutsiders, setShowOutsiders] = useState(false);
+  const thread = showOutsiders ? item.full : item.thread;
   const { root } = thread;
   const { pubkey } = useAuthStore();
   const { signer, relay } = useHeadlessAdapters();
@@ -122,7 +125,8 @@ export function PublicThreadDetail({
       {isOwner && !archived && <ArchiveControl onArchive={archive} disabled={!signer || !relay} />}
 
       <div className="space-y-2">
-        <Message author={shortNpub(root.pubkey)} createdAt={root.createdAt} text={root.content} />
+        <Message author={<Author pubkey={root.pubkey} outsider={outsiders.has(root.id)} />} createdAt={root.createdAt} text={root.content} />
+        <OutsidersLine count={item.foldedReplies} what="reply" open={showOutsiders} onToggle={() => setShowOutsiders((v) => !v)} />
         {thread.replies.length > 1 && <SortControl mode={tree.mode} setMode={tree.setMode} />}
         {thread.replies.length === 0 && (
           <p className="text-xs text-cloistr-light/50">
@@ -138,6 +142,7 @@ export function PublicThreadDetail({
             key={node.id}
             node={node}
             tree={tree}
+            outsiders={outsiders}
             onSelect={archived ? undefined : (n) => setReplyTo({ id: n.id, pubkey: n.pubkey })}
           />
         ))}
@@ -377,27 +382,40 @@ function indentStep(depth: number): string {
   return depth >= 1 && depth <= 4 ? '16px' : '0px';
 }
 
+/** Who wrote it; marked when they are not in the project. */
+function Author({ pubkey, outsider }: { pubkey: string; outsider: boolean }) {
+  return (
+    <>
+      {shortNpub(pubkey)} {outsider && <NotAMember />}
+    </>
+  );
+}
+
 function ReplyTree({
   node,
   tree,
+  outsiders,
   onSelect,
 }: {
   node: Node;
   tree: TreeControls<Node>;
+  outsiders: ReadonlySet<string>;
   onSelect?: (n: Node) => void;
 }) {
   const collapsed = tree.isCollapsed(node.id);
   return (
     <div style={{ marginLeft: indentStep(node.depth) }} className="space-y-2">
       <Message
-        author={shortNpub(node.pubkey)}
+        author={<Author pubkey={node.pubkey} outsider={outsiders.has(node.id)} />}
         createdAt={node.createdAt}
         text={node.content}
         onReply={onSelect && (() => onSelect(node))}
         actions={<BranchToggle node={node} collapsed={collapsed} onToggle={() => tree.toggle(node.id)} />}
       />
       {!collapsed &&
-        tree.order(node.replies).map((child) => <ReplyTree key={child.id} node={child} tree={tree} onSelect={onSelect} />)}
+        tree.order(node.replies).map((child) => (
+          <ReplyTree key={child.id} node={child} tree={tree} outsiders={outsiders} onSelect={onSelect} />
+        ))}
     </div>
   );
 }

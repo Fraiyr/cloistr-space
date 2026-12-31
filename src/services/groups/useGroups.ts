@@ -192,6 +192,7 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
           permissions,
           // The owner counts even when their own list leaves them out.
           adminPubkeys: [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? [])])],
+          memberPubkeys: [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? []), ...(memberList ?? [])])].sort(),
         });
       }
     }

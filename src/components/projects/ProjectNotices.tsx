@@ -13,12 +13,11 @@ export function UnverifiableMembers() {
 }
 
 /** One line for what is not from members; closed until asked for. */
-export function OutsidersLine({ count, what, open, onToggle }: { count: number; what: 'message' | 'file'; open: boolean; onToggle: () => void }) {
+export function OutsidersLine({ count, what, open, onToggle }: { count: number; what: 'message' | 'file' | 'thread' | 'reply'; open: boolean; onToggle: () => void }) {
   if (count === 0) return null;
   return (
     <p className="mb-3 text-xs text-cloistr-light/60">
-      {count} {what}
-      {count === 1 ? '' : 's'} from people who are not members (any more).{' '}
+      {count} {count === 1 ? what : what === 'reply' ? 'replies' : `${what}s`} from people who are not members (any more).{' '}
       <button onClick={onToggle} aria-expanded={open} className="min-h-[44px] px-1 text-cloistr-primary underline hover:no-underline">
         {open ? 'Hide' : 'Show'}
       </button>
