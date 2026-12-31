@@ -102,12 +102,11 @@ describe('useGroupChat relay routing', () => {
       vi.advanceTimersByTime(0);
     });
 
-    expect(subscribe).toHaveBeenCalledTimes(1);
+    // Members' messages, and apart from them everyone else's.
+    expect(subscribe).toHaveBeenCalledTimes(2);
 
     // subscribe(filters, opts, handlers): the second arg carries relaySet.
-    const opts = subscribe.mock.calls[0][1] as Record<string, unknown>;
-    expect(opts).toBeDefined();
-    expect(opts.relaySet).toBe(fakeRelaySet);
+    for (const [, opts] of subscribe.mock.calls) expect((opts as Record<string, unknown>).relaySet).toBe(fakeRelaySet);
   });
 
   it('calls getOwnRelaySet to build the relay set', async () => {

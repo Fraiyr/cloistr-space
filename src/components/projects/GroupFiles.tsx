@@ -6,13 +6,17 @@
 import { useState, useCallback } from 'react';
 import { useGroupFiles, type GroupFile } from '@/services/groups/useGroupFiles';
 import { useFileUpload } from '@/services/cloistr/useFileUpload';
+import { NotAMember, OutsidersLine, UnverifiableMembers } from './ProjectNotices';
 
 interface GroupFilesProps {
   groupId: string;
 }
 
 export function GroupFiles({ groupId }: GroupFilesProps) {
-  const { files, isLoading, error, refresh } = useGroupFiles(groupId);
+  const { files, outsiders, unverifiable, isLoading, error, refresh } = useGroupFiles(groupId);
+  const [showOutsiders, setShowOutsiders] = useState(false);
+  const listed = showOutsiders ? [...files, ...outsiders].sort((a, b) => b.createdAt - a.createdAt) : files;
+  const outside = new Set(outsiders.map((f) => f.id));
   const { upload, isUploading } = useFileUpload();
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -59,8 +63,13 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
         </div>
       )}
 
+      {unverifiable && <UnverifiableMembers />}
+
       {/* Files list */}
       <div className="flex-1 overflow-y-auto p-4">
+        {!isLoading && !error && (
+          <OutsidersLine count={outsiders.length} what="file" open={showOutsiders} onToggle={() => setShowOutsiders((v) => !v)} />
+        )}
         {isLoading ? (
           <div className="space-y-3">
             {Array.from({ length: 4 }).map((_, i) => (
@@ -85,7 +94,7 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
               </button>
             </div>
           </div>
-        ) : files.length === 0 ? (
+        ) : listed.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             <div className="text-center">
               <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-cloistr-light/10">
@@ -99,8 +108,8 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
           </div>
         ) : (
           <div className="space-y-2">
-            {files.map((file) => (
-              <FileRow key={file.id} file={file} />
+            {listed.map((file) => (
+              <FileRow key={file.id} file={file} notAMember={outside.has(file.id)} />
             ))}
           </div>
         )}
@@ -112,7 +121,7 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
 const ROW =
   'flex w-full items-center gap-3 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-left transition-colors hover:bg-cloistr-light/10';
 
-function FileRow({ file }: { file: GroupFile }) {
+function FileRow({ file, notAMember }: { file: GroupFile; notAMember: boolean }) {
   const [asking, setAsking] = useState(false);
   const isImage = file.mimeType?.startsWith('image/');
   const sizeStr = file.size ? formatFileSize(file.size) : undefined;
@@ -121,7 +130,7 @@ function FileRow({ file }: { file: GroupFile }) {
   const contents = (
     <>
       {/* Thumbnail or icon */}
-      {isImage && file.thumbnail ? (
+      {isImage && file.thumbnail && !notAMember ? (
         <img
           src={file.thumbnail}
           alt=""
@@ -142,6 +151,7 @@ function FileRow({ file }: { file: GroupFile }) {
           {sizeStr && <span>{sizeStr}</span>}
           {sizeStr && <span>-</span>}
           <span>{dateStr}</span>
+          {notAMember && <NotAMember />}
           {file.elsewhere && <span className="truncate">- on {file.elsewhere}</span>}
         </div>
       </div>
