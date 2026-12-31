@@ -18,7 +18,7 @@ import { create } from 'zustand';
 import { useHeadlessAdapters, useNdk } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
 import { GROUP_METADATA_KIND } from '@/types/groups';
-import { resolveOwnership, type OwnershipResolution } from './ownership';
+import { previousOwners, resolveOwnership, type OwnershipResolution } from './ownership';
 import { normalizePubkey, REFUSAL_MESSAGE } from './membershipEdits';
 import { withFirstRecordNdk } from './firstRecord';
 import { takeOverProject, transferGroup } from './groupService';
@@ -59,6 +59,7 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
   const { pubkey } = useAuthStore();
 
   const [ownership, setOwnership] = useState<OwnershipResolution | null>(null);
+  const [earlier, setEarlier] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,7 +89,9 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
       .then((events) => {
         // groupId IS the d-tag (identifier). Pass it to resolveOwnership so the
         // pubkey prefix can be extracted without a separate query.
-        setOwnership(resolveOwnership(groupId, events.filter((e) => e.kind === GROUP_METADATA_KIND)));
+        const metadata = events.filter((e) => e.kind === GROUP_METADATA_KIND);
+        setOwnership(resolveOwnership(groupId, metadata));
+        setEarlier(previousOwners(groupId, metadata).map((p) => p.owner));
       })
       .catch(() => {
         // Unknown owner is not fatal. isOwner fails closed (false), so nothing
@@ -117,6 +120,13 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
         setNotice(REFUSAL_MESSAGE[successor.reason]);
         return;
       }
+      // Measured on relay.cloistr.xyz, 2026-12-30: after A -> B -> A it keeps B as
+      // the owner and refuses everything A writes, so nobody could run the
+      // project. transferGroup itself handles it; take this out when the relay does.
+      if (earlier.includes(successor.pubkey)) {
+        setNotice('This person owned the project before. Handing it back does not work yet, so nothing was changed. You can make them an admin instead.');
+        return;
+      }
       if (!signer || !relay || !isConnected) {
         setError('Not connected');
         return;
@@ -142,7 +152,7 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
         setIsBusy(false);
       }
     },
-    [signer, relay, isConnected, groupId, loadOwnership]
+    [signer, relay, isConnected, groupId, earlier, loadOwnership]
   );
 
   return {

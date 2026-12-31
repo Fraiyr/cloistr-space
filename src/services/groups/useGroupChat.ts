@@ -1,14 +1,15 @@
 /**
  * @fileoverview Group chat hook using NDK subscriptions
- * Subscribes to kind:9 messages for a specific group
+ * Subscribes to kind:9 messages for a specific group, from its members
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
 import type { GroupMessage } from '@/types/groups';
 import { GROUP_CHAT_KIND } from '@/types/groups';
+import { useProjectAuthors } from './useProjectAuthors';
 
 /** Maximum messages to keep in memory */
 const MAX_MESSAGES = 100;
@@ -62,6 +63,8 @@ export function useGroupChat(groupId: string, options: UseGroupChatOptions = {})
   const { limit = MAX_MESSAGES, autoSubscribe = true } = options;
   const { subscribe, service, publish, createEvent, isConnected } = useNdk();
   const { pubkey } = useAuthStore();
+  const people = useProjectAuthors(groupId);
+  const { authorsKey, refresh: refreshPeople } = people;
 
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -71,7 +74,7 @@ export function useGroupChat(groupId: string, options: UseGroupChatOptions = {})
   const messagesMapRef = useRef<Map<string, GroupMessage>>(new Map());
 
   const startSubscription = useCallback(() => {
-    if (!subscribe || !isConnected || !groupId) {
+    if (!subscribe || !isConnected || !groupId || !authorsKey) {
       setIsLoading(false);
       return;
     }
@@ -87,6 +90,7 @@ export function useGroupChat(groupId: string, options: UseGroupChatOptions = {})
     const filter: NDKFilter = {
       kinds: [GROUP_CHAT_KIND as number],
       '#h': [groupId],
+      authors: authorsKey.split(','),
       limit: limit * 2,
     };
 
@@ -128,7 +132,7 @@ export function useGroupChat(groupId: string, options: UseGroupChatOptions = {})
       setError(err instanceof Error ? err.message : 'Failed to fetch messages');
       setIsLoading(false);
     }
-  }, [subscribe, service, isConnected, groupId, limit]);
+  }, [subscribe, service, isConnected, groupId, authorsKey, limit]);
 
   // Send a message to the group
   const sendMessage = useCallback(async (content: string, replyTo?: string) => {
@@ -194,11 +198,23 @@ export function useGroupChat(groupId: string, options: UseGroupChatOptions = {})
     };
   }, [autoSubscribe, groupId, startSubscription]);
 
+  // Also here: a relay may send what was not asked for, and someone may have
+  // been removed since.
+  const theirs = useMemo(() => {
+    const authors = new Set(authorsKey.split(','));
+    return messages.filter((m) => authors.has(m.pubkey));
+  }, [messages, authorsKey]);
+
+  const refresh = useCallback(() => {
+    refreshPeople();
+    startSubscription();
+  }, [refreshPeople, startSubscription]);
+
   return {
-    messages,
-    isLoading,
-    error,
+    messages: theirs,
+    isLoading: people.isLoading || (!people.unknown && isLoading),
+    error: people.unknown ? 'Could not tell who is in this project, so its messages are not shown.' : error,
     sendMessage,
-    refresh: startSubscription,
+    refresh,
   };
 }
