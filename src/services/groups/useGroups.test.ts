@@ -476,3 +476,21 @@ describe('useGroups membership follows the current owner and admins', () => {
     expect(project()).toMatchObject({ isMember: true });
   });
 });
+
+it('does not say who is in a project before its member list has arrived', () => {
+  // Taken from the admins alone, every plain member would pass for a stranger.
+  const { result } = renderHook(() => useGroups());
+  act(() => void vi.advanceTimersByTime(0));
+  const member = 'c'.repeat(64);
+  const admins = finalizeEvent(
+    { kind: 39001, content: '', created_at: 1000, tags: [['d', OWNED_ID], ['p', OWNER_PUBKEY, 'add-user']] },
+    OWNER_SK,
+  );
+  act(() => capturedStream!.handlers.onEvent(admins));
+  act(() => capturedOnce[0].handlers.onEvent(metadataEvent(OWNED_ID, OWNER_PUBKEY, 'My project')));
+  expect(result.current.groups).toHaveLength(1);
+  expect(result.current.groups[0].memberPubkeys).toBeUndefined();
+
+  act(() => capturedOnce[0].handlers.onEvent(memberEvent(OWNED_ID, member, OWNER_PUBKEY)));
+  expect(result.current.groups[0].memberPubkeys).toEqual([OWNER_PUBKEY, member].sort());
+});

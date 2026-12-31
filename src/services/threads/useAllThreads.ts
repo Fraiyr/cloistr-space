@@ -129,6 +129,11 @@ export function useAllThreads(): UseAllThreadsReturn {
   // every engagement-style update, and re-subscribing on each one would be
   // constant churn.
   const groupIdsKey = sortedKey(groups.map((g) => g.id));
+  const membersKey = sortedKey(memberships.flatMap((m) => m.memberPubkeys ?? []));
+  const membersOf = useMemo(
+    () => new Map(memberships.flatMap((m) => (m.memberPubkeys ? [[m.group.identifier, new Set(m.memberPubkeys)] as const] : []))),
+    [memberships],
+  );
 
   const membershipRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -186,11 +191,16 @@ export function useAllThreads(): UseAllThreadsReturn {
   // the sealed threads they hold a key for. Thread roots are HISTORICAL --
   // written once and read forever -- so the opening burst is the whole answer;
   // the subscription stays open so a thread started meanwhile appears.
-  const scopeKey = `${groupIdsKey}|${meKey}|${threadIdsKey}`;
+  const scopeKey = `${groupIdsKey}|${meKey}|${threadIdsKey}|${membersKey}`;
   useEffect(() => {
     if (!subscribe || !isConnected) return;
     const filters: NDKFilter[] = [];
     if (groupIdsKey) filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], '#h': groupIdsKey.split(',') });
+    // Members' own once more by author: a relay caps what one question returns,
+    // and a stranger's flood must not use that up.
+    if (groupIdsKey && membersKey) {
+      filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], '#h': groupIdsKey.split(','), authors: membersKey.split(',') });
+    }
     if (meKey) filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], authors: [meKey] });
     if (threadIdsKey) filters.push({ kinds: [THREAD_KIND], '#d': threadIdsKey.split(',') });
     if (filters.length === 0) return;
@@ -294,8 +304,8 @@ export function useAllThreads(): UseAllThreadsReturn {
   }, [subscribe, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
 
   const publicThreads = useMemo(
-    () => foldPublicThreads(comments, publicState.me === meKey ? [...publicState.labels.values()] : []),
-    [comments, publicState, meKey],
+    () => foldPublicThreads(comments, publicState.me === meKey ? [...publicState.labels.values()] : [], membersOf),
+    [comments, publicState, meKey, membersOf],
   );
 
   const labels = useMemo(() => sealedLabels(sealedReader.messages, rows), [sealedReader.messages, rows]);
