@@ -514,12 +514,12 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
       }
 
       switch (mode) {
-        case 'following':
-          if (following.length === 0) {
-            // No contacts, return empty
-            return [];
-          }
-          return [[{ ...baseFilter, authors: following }]];
+        case 'following': {
+          // The reader's own posts too: without them a post just sent showed
+          // nowhere but in Global and looked as if it had failed.
+          const authors = pubkey && !following.includes(pubkey) ? [...following, pubkey] : following;
+          return authors.length === 0 ? [] : [[{ ...baseFilter, authors }]];
+        }
 
         case 'wot':
           wotUntilRef.current ??= Math.floor(Date.now() / 1000);
@@ -690,7 +690,7 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
     // the relay set widens. That is what stops an explicit relaySet freezing
     // the feed to whatever happened to be connected at mount, and it is inert
     // for every other mode because the ref never grows for them.
-  }, [subscribe, isConnected, mode, following, wotAuthors, wotStatus, hashtag, pageSize, refreshKey, globalRelays, service]);
+  }, [subscribe, isConnected, mode, following, pubkey, wotAuthors, wotStatus, hashtag, pageSize, refreshKey, globalRelays, service]);
 
   // The engagement subscription's id set, settled on a trailing edge.
   //

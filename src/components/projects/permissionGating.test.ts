@@ -39,7 +39,8 @@ describe('permission gating', () => {
 
     expect(members).toMatch(/can\(myPermissions, 'add-user'\)/);
     expect(members).toMatch(/can\(myPermissions, 'remove-user'\)/);
-    expect(members).toMatch(/'add-permission'|'remove-permission'/);
+    // Permissions are the owner's alone: readers ignore anyone else's list.
+    expect(members).toMatch(/canSetPermissions = .*pubkey === ownerPubkey/);
   });
 
   it('the settings tab gates on edit-metadata', () => {

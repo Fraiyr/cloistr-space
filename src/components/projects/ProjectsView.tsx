@@ -27,7 +27,13 @@ export function ProjectsView() {
     setMobileShowList(false); // switch to workspace on mobile
   }, []);
 
+  const [newName, setNewName] = useState('');
   const handleOpenCreateModal = useCallback(() => {
+    setNewName('');
+    setIsCreateModalOpen(true);
+  }, []);
+  const handleCreateNamed = useCallback((name: string) => {
+    setNewName(name);
     setIsCreateModalOpen(true);
   }, []);
 
@@ -136,6 +142,7 @@ export function ProjectsView() {
             <GroupWorkspace
               groupId={selectedGroup.group.identifier}
               groupName={selectedGroup.group.name}
+              onCreateNew={handleCreateNamed}
               onLeaveGroup={handleLeaveGroup}
             />
           ) : (
@@ -158,6 +165,8 @@ export function ProjectsView() {
 
       {/* Create group modal */}
       <CreateGroupModal
+        key={newName}
+        initialName={newName}
         isOpen={isCreateModalOpen}
         onClose={handleCloseCreateModal}
         onGroupCreated={handleGroupCreated}
