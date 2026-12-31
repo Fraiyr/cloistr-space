@@ -55,8 +55,6 @@ vi.mock('@/components/auth/AuthProvider', () => ({
     error: null,
     signer: null,
     nip07Available: false,
-    loginNip07: vi.fn(),
-    loginNip46: vi.fn(),
     logout: vi.fn(),
     signEvent: vi.fn(),
   }),

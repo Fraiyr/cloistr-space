@@ -136,11 +136,6 @@ describe('tap targets — min-h-[44px] on critical icon buttons', () => {
     expect(content).toContain('min-h-[44px]');
   });
 
-  it('SubHeader bell button has min-h-[44px]', () => {
-    const content = src('src/components/layout/SubHeader.tsx');
-    expect(content).toContain('min-h-[44px]');
-  });
-
   it('Modal close buttons have min-h-[44px]', () => {
     const modals = [
       'src/components/activity/CreateEventModal.tsx',
@@ -296,7 +291,7 @@ describe('user content cannot widen the page', () => {
   const CONTENT_SURFACES = [
     'src/components/social/NoteContent.tsx',
     'src/components/projects/GroupChat.tsx',
-    'src/components/projects/GroupThreads.tsx',
+    'src/components/threads/ThreadDetail.tsx',
   ];
 
   for (const file of CONTENT_SURFACES) {

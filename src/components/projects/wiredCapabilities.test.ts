@@ -65,3 +65,79 @@ describe('project admin capabilities are reachable', () => {
     ).toBeGreaterThan(0);
   });
 });
+
+/**
+ * Same check, for the kind:10030 emoji list editor (added alongside this
+ * test). The capability and the UI to reach it were built in the same
+ * change, but that is exactly the situation that produced the ORIGINAL
+ * instance of this bug (updateMetadata) -- "I just wrote the caller" is not
+ * evidence that the caller ships, only that this test catches it if it doesn't.
+ */
+describe('emoji list capabilities are reachable', () => {
+  for (const capability of ['addUnicodeEmoji', 'addCustomEmoji', 'removeEmojiEntry', 'moveEmojiEntry']) {
+    it(`${capability} has a caller outside emojiListService`, () => {
+      const callers = callersOf(capability, 'emojiListService.ts');
+
+      expect(
+        callers.length,
+        `${capability} is exported and nothing calls it — an operator cannot reach it`
+      ).toBeGreaterThan(0);
+    });
+  }
+
+  it('the emoji list editor is rendered, not merely defined', () => {
+    const callers = callersOf('EmojiListEditor', 'EmojiListEditor.tsx');
+
+    expect(callers.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * Saved private-thread keys are restored only by useThreadKeyLoader. The P3
+ * screens (2026-10-26) removed its one caller, and for two weeks every key a
+ * user had accepted was saved on each hand-off and never read back: a private
+ * thread lasted as long as its hand-off stayed on the relays.
+ */
+describe('saved thread keys are restored', () => {
+  it('useThreadKeyLoader has a caller outside the threads service', () => {
+    const callers = files.filter(
+      (f) => !f.path.includes(join('services', 'threads')) && f.text.includes('useThreadKeyLoader()')
+    );
+
+    expect(
+      callers.length,
+      'useThreadKeyLoader is exported and nothing mounts it: saved keys are never restored'
+    ).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * Card #522: the grant hook existed, published a kind nothing stores, and had
+ * no caller, so no admin could hand anyone a private thread's key.
+ */
+describe('private-thread hand-off is reachable', () => {
+  for (const hook of ['useThreadKeyGrant()', 'useHandoffResender()']) {
+    it(`${hook} has a caller outside the threads service`, () => {
+      const callers = files.filter(
+        (f) => !f.path.includes(join('services', 'threads')) && f.text.includes(hook)
+      );
+
+      expect(callers.length, `${hook} is exported and nothing calls it`).toBeGreaterThan(0);
+    });
+  }
+
+  it('the share panel is rendered, not merely defined', () => {
+    expect(callersOf('<SharePrivateThread', 'SharePrivateThread.tsx').length).toBeGreaterThan(0);
+  });
+});
+
+describe('a kit gate request can be answered', () => {
+  // The first version of this button lived in a screen that was later deleted,
+  // and the yes went with it. The send must stay reachable from a screen.
+  it('sendGateYes has a caller outside the threads service', () => {
+    const callers = files.filter(
+      (f) => !f.path.includes(join('services', 'threads')) && !f.path.includes('.test.') && f.text.includes('sendGateYes(')
+    );
+    expect(callers.length, 'sendGateYes exists and no screen calls it: nobody can answer a gate request').toBeGreaterThan(0);
+  });
+});

@@ -57,6 +57,12 @@ export function loadSessionFixture(): SessionFixture {
  * Seed the space app's auth state into localStorage before the page loads.
  * Must be called before page.goto().
  */
+/*
+ * NO LONGER ENOUGH TO SIGN IN (2026-12-29). Space stopped reading a login of its
+ * own from localStorage, because it undid sign-outs made in other apps. A bunker
+ * session now needs a real sign-in through the page; until this helper does that,
+ * the authenticated-production tests land on the sign-in page.
+ */
 export async function seedAuthState(page: Page, session: SessionFixture): Promise<void> {
   await page.addInitScript(
     ({ bunkerUrl, clientSecretKey, pubkey }) => {
@@ -77,8 +83,6 @@ export async function seedAuthState(page: Page, session: SessionFixture): Promis
             isAuthenticated: true,
             isLoading:       false,
             signerUrl:       'https://signer.cloistr.xyz',
-            lastActivity:    Date.now(),
-            sessionExpiresAt: Date.now() + 30 * 60 * 1000,
           },
           version: 0,
         }),

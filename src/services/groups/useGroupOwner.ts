@@ -14,14 +14,14 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
-import { useNdk } from '@/services/nostr';
+import { create } from 'zustand';
+import { useHeadlessAdapters, useNdk } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
 import { GROUP_METADATA_KIND } from '@/types/groups';
-import {
-  resolveOwnership,
-  buildTransferTags,
-  type OwnershipResolution,
-} from './ownership';
+import { resolveOwnership, type OwnershipResolution } from './ownership';
+import { normalizePubkey, REFUSAL_MESSAGE } from './membershipEdits';
+import { withFirstRecordNdk } from './firstRecord';
+import { takeOverProject, transferGroup } from './groupService';
 
 export type { OwnershipResolution };
 
@@ -55,7 +55,7 @@ export interface UseGroupOwnerReturn {
 }
 
 export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
-  const { fetchFromOwnRelays, createEvent, publish, isConnected } = useNdk();
+  const { fetchFromOwnRelays, readFromHomeRelay, isConnected } = useNdk();
   const { pubkey } = useAuthStore();
 
   const [ownership, setOwnership] = useState<OwnershipResolution | null>(null);
@@ -84,21 +84,24 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
           '#d': [groupId],
         })
       )
+      .then((events) => withFirstRecordNdk(groupId, events, readFromHomeRelay))
       .then((events) => {
         // groupId IS the d-tag (identifier). Pass it to resolveOwnership so the
         // pubkey prefix can be extracted without a separate query.
-        setOwnership(resolveOwnership(groupId, Array.from(events)));
+        setOwnership(resolveOwnership(groupId, events.filter((e) => e.kind === GROUP_METADATA_KIND)));
       })
       .catch(() => {
         // Unknown owner is not fatal. isOwner fails closed (false), so nothing
         // owner-gated is offered, which is the safe state.
       })
       .finally(() => setIsLoading(false));
-  }, [fetchFromOwnRelays, isConnected, groupId]);
+  }, [fetchFromOwnRelays, readFromHomeRelay, isConnected, groupId]);
 
   useEffect(() => {
     void loadOwnership();
   }, [loadOwnership]);
+
+  const { signer, relay } = useHeadlessAdapters();
 
   // Fails CLOSED: false while loading, for legacy groups, and on error.
   const isOwner =
@@ -108,8 +111,13 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
     ownership.ownerPubkey === pubkey;
 
   const transferOwnership = useCallback(
-    async (successorPubkey: string) => {
-      if (!fetchFromOwnRelays || !createEvent || !publish) {
+    async (successorInput: string) => {
+      const successor = normalizePubkey(successorInput);
+      if (!successor.ok) {
+        setNotice(REFUSAL_MESSAGE[successor.reason]);
+        return;
+      }
+      if (!signer || !relay || !isConnected) {
         setError('Not connected');
         return;
       }
@@ -117,51 +125,13 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
       setIsBusy(true);
       setError(null);
       setNotice(null);
-
       try {
-        // Re-read the full chain before publishing. A stale `isOwner` value is
-        // possible if the chain changed elsewhere since this hook last ran.
-        // Same reasoning as readAdmins: a failed or changed read must not
-        // become a publish.
-        const events = await fetchFromOwnRelays({
-          kinds: [GROUP_METADATA_KIND as number],
-          '#d': [groupId],
-        });
-
-        const allEvents = Array.from(events);
-        const current = resolveOwnership(groupId, allEvents);
-
-        if (current.status !== 'owner' || current.ownerPubkey !== pubkey) {
-          setNotice(
-            'Your ownership could not be confirmed from the group identifier. Nothing was changed.'
-          );
+        // Reads the whole chain again first; a stale `isOwner` must not publish.
+        const result = await transferGroup(signer, relay, groupId, successor.pubkey);
+        if (!result.ok) {
+          setNotice(result.reason ?? 'Nothing was changed.');
           return;
         }
-
-        // Preserve the current group metadata alongside the transfer so the
-        // name is not wiped. kind:39000 is addressable and replaces wholesale —
-        // a transfer event with no name tag removes the group's name.
-        const myEvents = allEvents
-          .filter((e) => e.pubkey === pubkey)
-          .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
-
-        const myLatest = myEvents[0];
-        const metadata = {
-          name: myLatest?.tags.find((t) => t[0] === 'name')?.[1],
-          about: myLatest?.tags.find((t) => t[0] === 'about')?.[1],
-          picture: myLatest?.tags.find((t) => t[0] === 'picture')?.[1],
-        };
-
-        const event = createEvent();
-        if (!event) throw new Error('Failed to make event');
-
-        event.kind = GROUP_METADATA_KIND as number;
-        event.content = '';
-        event.tags = buildTransferTags(groupId, successorPubkey, metadata);
-
-        const accepted = await publish(event);
-        if (accepted.size === 0) throw new Error('No relay accepted the transfer.');
-
         setNotice(
           'Ownership transferred. This client, and any client that checks the group identifier, will recognise the new owner.'
         );
@@ -172,7 +142,7 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
         setIsBusy(false);
       }
     },
-    [fetchFromOwnRelays, createEvent, publish, groupId, pubkey, loadOwnership]
+    [signer, relay, isConnected, groupId, loadOwnership]
   );
 
   return {
@@ -188,4 +158,46 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
       setNotice(null);
     }, []),
   };
+}
+
+/** Done or under way, per person and project. A failed try is taken out, so the next opening tries again. */
+const takenOver = new Set<string>();
+
+/** Why the last try failed, for Settings to say. */
+const useTakeOverStore = create<{ failed: Record<string, string> }>(() => ({ failed: {} }));
+const setFailed = (key: string, reason?: string) =>
+  useTakeOverStore.setState(({ failed: { [key]: _, ...rest } }) => ({ failed: reason ? { ...rest, [key]: reason } : rest }));
+
+/** What to tell a new owner whose lists are not theirs yet, or null. */
+export function useTakeOverFailure(groupId: string): string | null {
+  const pubkey = useAuthStore((s) => s.pubkey);
+  return useTakeOverStore((s) => s.failed[`${pubkey}:${groupId}`] ?? null);
+}
+
+/**
+ * Makes the project's lists the new owner's when they first open it; see
+ * takeOverProject. `onDone` runs only if something was written. Until it works
+ * the lists in force are still the right ones.
+ */
+export function useTakeOver(groupId: string, onDone: () => void) {
+  const { ownership, isOwner } = useGroupOwner(groupId);
+  const { signer, relay } = useHeadlessAdapters();
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const due = isOwner && ownership?.status === 'owner' && ownership.fromTransfer;
+
+  useEffect(() => {
+    const key = `${pubkey}:${groupId}`;
+    if (!due || !signer || !relay || takenOver.has(key)) return;
+    takenOver.add(key);
+    takeOverProject(signer, relay, groupId).then(
+      (wrote) => {
+        setFailed(key);
+        if (wrote) onDone();
+      },
+      (e: unknown) => {
+        takenOver.delete(key);
+        setFailed(key, e instanceof Error ? e.message : 'It could not be saved.');
+      },
+    );
+  }, [due, signer, relay, pubkey, groupId, onDone]);
 }

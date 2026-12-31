@@ -7,6 +7,7 @@ import NDK, {
   NDKEvent,
   NDKPublishError,
   NDKRelaySet,
+  calculateRelaySetFromEvent,
   NDKSigner,
   NDKUser,
   type NDKEncryptionScheme,
@@ -14,6 +15,8 @@ import NDK, {
   type NDKRelay,
   type NostrEvent,
 } from '@nostr-dev-kit/ndk';
+import { probeRelay, type ProbeSubscribe } from './probeRelays';
+import type { RelayAnswer } from '../headless';
 import type { UnsignedEvent } from 'nostr-tools';
 import type { SignerInterface } from '@cloistr/auth';
 import { defaultRelays } from '@/config/environment';
@@ -36,7 +39,7 @@ import { withPublishTimeout } from '../headless';
  * being resolved from there; dropping these would trade one broken half for
  * the other.
  */
-const PUBLIC_OUTBOX_INDEXERS = ['wss://purplepag.es/', 'wss://nos.lol/'] as const;
+export const PUBLIC_OUTBOX_INDEXERS = ['wss://purplepag.es/', 'wss://nos.lol/'] as const;
 
 /**
  * Relay connection status for UI
@@ -65,7 +68,8 @@ export interface NdkServiceConfig {
   autoConnect?: boolean;
   debug?: boolean;
   /**
-   * Authenticate to relays beyond the user's own set. Defaults to true.
+   * Authenticate to relays beyond the user's own set. Defaults to true; the
+   * per-user saved choice is applied later by NdkProvider (authSetting.ts).
    * Backs the single user-facing setting described in ded5c8fc.
    */
   relayAuthEnabled?: boolean;
@@ -189,6 +193,9 @@ export class SignerAdapter implements NDKSigner {
 /**
  * NDK service singleton for managing Nostr connections
  */
+/** How long a read from the user's own relays may take before it counts as failed. */
+export const OWN_RELAY_READ_TIMEOUT_MS = 15_000;
+
 export class NdkService {
   private ndk: NDK;
   private statusListeners: Set<(statuses: Map<string, RelayStatus>) => void> = new Set();
@@ -208,6 +215,8 @@ export class NdkService {
     // These are the user's own relays, so they are tier 1: always authenticated.
     // Anything the outbox model discovers later is not, and has to earn a
     // signature by having an open subscription. See authPolicy.ts.
+    // Built before anyone signs in, so this is the default. NdkProvider applies
+    // the signed-in user's saved choice whenever the pubkey changes.
     this.authPolicy = new RelayAuthPolicy(relayUrls, config.relayAuthEnabled ?? true);
 
     this.ndk = new NDK({
@@ -468,6 +477,11 @@ export class NdkService {
     return this.ndk.fetchEvents(filterArray);
   }
 
+  /** The relays this app is configured with (ours), normalized. */
+  getOwnRelayUrls(): string[] {
+    return Array.from(this.configuredRelays);
+  }
+
   /**
    * A relay set pinned to the user's OWN relays, bypassing the outbox model.
    *
@@ -525,6 +539,135 @@ export class NdkService {
   }
 
   /**
+   * Read from the user's own relays, and say how many of them answered.
+   *
+   * fetchFromOwnRelays resolves empty both when relays answered with nothing
+   * and when none answered at all. For a list we are about to replace, those
+   * are opposite facts, so this counts end-of-results per relay
+   * (NDKSubscription.eosesSeen). NDK can declare the query finished without
+   * any relay sending end-of-results, which surfaces here as answeredBy 0.
+   * Rejects if nothing settles within OWN_RELAY_READ_TIMEOUT_MS.
+   */
+  readFromOwnRelays(filters: NDKFilter | NDKFilter[]): Promise<{ events: NDKEvent[]; answeredBy: number }> {
+    return this.readFrom(this.getOwnRelaySet(), filters);
+  }
+
+  /**
+   * Ask Space's own default relay, for a user whose relay list leaves it out.
+   * Empty, without asking, when it is on the list: they have its answer already.
+   */
+  async readFromHomeRelay(filters: NDKFilter | NDKFilter[]): Promise<NDKEvent[]> {
+    const missing = defaultRelays.map((url) => NdkService.normalizeUrl(url)).filter((url) => !this.configuredRelays.has(url));
+    if (missing.length === 0) return [];
+    const { events, answeredBy } = await this.readFrom(this.getRelaySetFor(missing), filters);
+    if (answeredBy === 0) throw new Error('No answer from the default relay.');
+    return events;
+  }
+
+  private readFrom(
+    relaySet: NDKRelaySet | undefined,
+    filters: NDKFilter | NDKFilter[],
+  ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
+    const filterArray = Array.isArray(filters) ? filters : [filters];
+    return new Promise((resolve, reject) => {
+      const events = new Map<string, NDKEvent>();
+      let settled = false;
+      let sub: { stop(): void } | undefined;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        sub?.stop();
+        reject(new Error('None of your relays answered.'));
+      }, OWN_RELAY_READ_TIMEOUT_MS);
+      sub = this.ndk.subscribe(
+        filterArray,
+        { closeOnEose: true, groupable: false, ...(relaySet ? { relaySet } : {}) },
+        {
+          onEvent: (event: NDKEvent) => {
+            events.set(event.id, event);
+          },
+          onEose: (subscription: { eosesSeen: Set<unknown> }) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ events: [...events.values()], answeredBy: subscription.eosesSeen.size });
+          },
+        } as never
+      );
+    });
+  }
+
+  /**
+   * Ask each relay in `urls` separately, for a decision that is only safe when
+   * EVERY one of them answered. See probeRelays.ts.
+   */
+  probeRelays(urls: string[], filter: NDKFilter, timeoutMs?: number): Promise<RelayAnswer[]> {
+    const subscribe = this.ndk.subscribe.bind(this.ndk) as unknown as ProbeSubscribe;
+    return Promise.all(urls.map((url) => probeRelay(subscribe, url, filter as Record<string, unknown>, timeoutMs)));
+  }
+
+  /**
+   * Where NDK would publish this event: the author's outbox relays, relays
+   * for its tagged pubkeys and every connected relay (calculateRelaySetFromEvent),
+   * plus the user's own configured relays. For a write that must check every
+   * relay it reaches; pair with pinnedRelays.ts so the publish goes only there.
+   */
+  async publishRelayUrls(template: { kind: number; tags: string[][]; content: string; pubkey: string }): Promise<string[]> {
+    const draft = new NDKEvent(this.ndk, { ...template, created_at: Math.floor(Date.now() / 1000) });
+    const set = await calculateRelaySetFromEvent(this.ndk, draft);
+    const urls = new Set(Array.from(this.configuredRelays));
+    for (const relay of set.relays) urls.add(NdkService.normalizeUrl(relay.url));
+    return Array.from(urls);
+  }
+
+  /**
+   * Read from each of the user's own relays separately, and say which did not
+   * answer.
+   *
+   * readFromOwnRelays cannot say: NDK ends one query over several relays once
+   * enough of them have finished, so a relay that was merely slower looks the
+   * same as one that is down. For a list where a missed copy means lost keys,
+   * the caller has to know that every relay was heard.
+   */
+  async readFromEveryOwnRelay(
+    filters: NDKFilter | NDKFilter[]
+  ): Promise<{ events: NDKEvent[]; unanswered: string[] }> {
+    const filterArray = Array.isArray(filters) ? filters : [filters];
+    const events = new Map<string, NDKEvent>();
+    const unanswered: string[] = [];
+    await Promise.all(
+      Array.from(this.configuredRelays, (url) =>
+        new Promise<void>((resolve) => {
+          let sub: { stop(): void } | undefined;
+          let done = false;
+          const finish = (answered: boolean) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            if (!answered) unanswered.push(url);
+            sub?.stop();
+            resolve();
+          };
+          const timer = setTimeout(() => finish(false), OWN_RELAY_READ_TIMEOUT_MS);
+          sub = this.ndk.subscribe(
+            filterArray,
+            { closeOnEose: false, groupable: false, relaySet: NDKRelaySet.fromRelayUrls([url], this.ndk) },
+            {
+              onEvent: (event: NDKEvent) => {
+                events.set(event.id, event);
+              },
+              // NDK can end a query no relay finished; that is not an answer.
+              onEose: (s: { eosesSeen: Set<unknown> }) => finish(s.eosesSeen.size > 0),
+            } as never
+          );
+          if (done) sub.stop();
+        })
+      )
+    );
+    return { events: [...events.values()], unanswered };
+  }
+
+  /**
    * Subscribe to events matching filters
    */
   subscribe(
@@ -551,7 +694,7 @@ export class NdkService {
      */
     handlers?: {
       onEvent?: (event: NDKEvent) => void;
-      onEose?: () => void;
+      onEose?: (sub?: { eosesSeen?: Set<unknown> }) => void;
     }
   ) {
     const filterArray = Array.isArray(filters) ? filters : [filters];

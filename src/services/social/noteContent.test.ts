@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseNoteContent, isSafeUrl, classifyUrl, displayUrl } from './noteContent';
+import { parseNoteContent, isSafeUrl, classifyUrl, displayUrl, describedMedia, firstLinkUrl } from './noteContent';
 
 describe('isSafeUrl', () => {
   it('accepts http and https', () => {
@@ -176,5 +176,160 @@ describe('displayUrl', () => {
   it('truncates a very long URL', () => {
     const long = `https://example.test/${'a'.repeat(200)}`;
     expect(displayUrl(long).length).toBeLessThan(60);
+  });
+});
+
+describe('media the URL alone does not reveal', () => {
+  const HASH = 'a'.repeat(64);
+
+  it('shows an extensionless Blossom address as an image', () => {
+    expect(classifyUrl(`https://files.test/${HASH}`)).toBe('image');
+  });
+
+  it('does not mistake a page whose path contains a hash for an image', () => {
+    expect(classifyUrl(`https://explorer.test/tx/${HASH}`)).toBe('link');
+    expect(classifyUrl(`https://files.test/${HASH}.pdf`)).toBe('link');
+  });
+
+  it("uses the author's imeta description for an extensionless file", () => {
+    const url = 'https://cdn.test/watch/123';
+    const media = describedMedia([['imeta', `url ${url}`, 'm video/mp4']]);
+    expect(parseNoteContent(`look ${url}`, media)).toEqual([
+      { type: 'text', value: 'look ' },
+      { type: 'video', src: url },
+    ]);
+  });
+
+  it('adds described media the text never mentions, and only once when it does', () => {
+    const url = 'https://cdn.test/a.jpg';
+    const media = describedMedia([['imeta', `url ${url}`, 'm image/jpeg']]);
+    expect(parseNoteContent('', media)).toEqual([{ type: 'image', src: url }]);
+    expect(parseNoteContent(url, media)).toEqual([{ type: 'image', src: url }]);
+  });
+
+  it('refuses an unsafe described URL', () => {
+    expect(describedMedia([['imeta', 'url javascript:alert(1)', 'm image/png'], ['imeta']])).toEqual([]);
+  });
+
+  it('gives described media no link card', () => {
+    const url = 'https://cdn.test/watch/123';
+    expect(firstLinkUrl(url, [{ url, mimeType: 'image/png' }])).toBeNull();
+  });
+});
+
+describe('video-sharing hosts (R4/R5)', () => {
+  it('classifies a youtube.com watch URL as a video-embed with a validated id', () => {
+    const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+    expect(parseNoteContent(url)).toEqual([
+      { type: 'video-embed', href: url, host: 'YouTube video', embedUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ' },
+    ]);
+  });
+
+  it('classifies a youtu.be short link the same way', () => {
+    const url = 'https://youtu.be/dQw4w9WgXcQ';
+    expect(parseNoteContent(url)).toEqual([
+      { type: 'video-embed', href: url, host: 'YouTube video', embedUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ' },
+    ]);
+  });
+
+  it('rejects a video id that is not exactly 11 characters of [A-Za-z0-9_-]', () => {
+    // Never let a malformed id anywhere near an iframe src.
+    const url = 'https://www.youtube.com/watch?v=not-eleven-chars';
+    expect(parseNoteContent(url)).toEqual([{ type: 'link', href: url, label: displayUrl(url) }]);
+  });
+
+  it('a YouTube link with no video id -- a channel -- stays an ordinary link', () => {
+    const url = 'https://www.youtube.com/channel/UCabc123';
+    expect(parseNoteContent(url)).toEqual([{ type: 'link', href: url, label: displayUrl(url) }]);
+  });
+
+  it('a YouTube playlist link stays an ordinary link', () => {
+    const url = 'https://www.youtube.com/playlist?list=PLabc123';
+    expect(parseNoteContent(url)).toEqual([{ type: 'link', href: url, label: displayUrl(url) }]);
+  });
+
+  it('classifies vimeo/rumble/odysee/twitch as a video-embed with no embed url', () => {
+    for (const [url, label] of [
+      ['https://vimeo.com/123456', 'Vimeo video'],
+      ['https://rumble.com/v1abcde', 'Rumble video'],
+      ['https://odysee.com/@someone/video', 'Odysee video'],
+      ['https://www.twitch.tv/someone', 'Twitch'],
+    ] as const) {
+      expect(parseNoteContent(url)).toEqual([{ type: 'video-embed', href: url, host: label }]);
+    }
+  });
+});
+
+describe('njump.me / primal.net wrapping (R8)', () => {
+  it('classifies an njump.me event link as an entity, not a webpage link', () => {
+    const note = 'note1' + 'q'.repeat(58);
+    expect(parseNoteContent(`https://njump.me/${note}`)).toEqual([{ type: 'entity', id: note }]);
+  });
+
+  it('classifies a primal.net event link (/e/<id>) as an entity', () => {
+    const nevent = 'nevent1' + 'q'.repeat(58);
+    expect(parseNoteContent(`https://primal.net/e/${nevent}`)).toEqual([{ type: 'entity', id: nevent }]);
+  });
+
+  it('classifies a www.primal.net event link (/e/<id>) as an entity', () => {
+    const nevent = 'nevent1' + 'q'.repeat(58);
+    expect(parseNoteContent(`https://www.primal.net/e/${nevent}`)).toEqual([{ type: 'entity', id: nevent }]);
+  });
+
+  it('classifies a primal.net profile link (/p/<id>) as an entity', () => {
+    const npub = 'npub1' + 'q'.repeat(58);
+    expect(parseNoteContent(`https://primal.net/p/${npub}`)).toEqual([{ type: 'entity', id: npub }]);
+  });
+
+  it('does not match a look-alike wrapper host', () => {
+    const note = 'note1' + 'q'.repeat(58);
+    const url = `https://njump.me.evil.com/${note}`;
+    expect(parseNoteContent(url)).toEqual([{ type: 'link', href: url, label: displayUrl(url) }]);
+  });
+
+  it('does not treat an unrecognized njump.me path as an entity', () => {
+    const url = 'https://njump.me/about';
+    expect(parseNoteContent(url)).toEqual([{ type: 'link', href: url, label: displayUrl(url) }]);
+  });
+});
+
+describe('Cloistr link cards (R9)', () => {
+  it('classifies a docs.cloistr.xyz URL as a cloistr card', () => {
+    const url = 'https://docs.cloistr.xyz/d/abc123';
+    expect(parseNoteContent(url)).toEqual([{ type: 'cloistr', href: url, label: 'Docs', icon: 'file' }]);
+  });
+
+  it('matches every named subdomain', () => {
+    const cases: Array<[string, string]> = [
+      ['https://pages.cloistr.xyz/p/1', 'Cloistr Pages'],
+      ['https://stash.cloistr.xyz/s/1', 'Stash'],
+      ['https://tasks.cloistr.xyz/t/1', 'Tasks'],
+      ['https://files.cloistr.xyz/f/1', 'Files'],
+      ['https://drive.cloistr.xyz/f/1', 'Drive'],
+    ];
+    for (const [url, label] of cases) {
+      expect(parseNoteContent(url)).toEqual([expect.objectContaining({ type: 'cloistr', label })]);
+    }
+  });
+
+  it('does NOT match a look-alike hostname', () => {
+    const evil = 'https://evil-cloistr.xyz/d/1';
+    expect(parseNoteContent(evil)).toEqual([{ type: 'link', href: evil, label: displayUrl(evil) }]);
+
+    const evil2 = 'https://docs.cloistr.xyz.evil.com/d/1';
+    expect(parseNoteContent(evil2)).toEqual([{ type: 'link', href: evil2, label: displayUrl(evil2) }]);
+  });
+
+  it('an image on files.cloistr.xyz stays an image, not a cloistr card', () => {
+    const url = 'https://files.cloistr.xyz/cat.jpg';
+    expect(parseNoteContent(url)).toEqual([{ type: 'image', src: url }]);
+  });
+});
+
+describe('twitter/x links are deliberately plain (R6)', () => {
+  it('stays a generic link, not a special card -- this is the deliberate fallback, not an oversight', () => {
+    const url = 'https://x.com/someone/status/123';
+    expect(parseNoteContent(url)).toEqual([{ type: 'link', href: url, label: displayUrl(url) }]);
+    expect(classifyUrl(url)).toBe('link');
   });
 });

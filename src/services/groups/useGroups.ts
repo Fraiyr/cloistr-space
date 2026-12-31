@@ -9,7 +9,74 @@ import { useNdk, subscribeOnce, subscribeStream, type NDKEvent } from '@/service
 import { useAuthStore } from '@/stores/authStore';
 import type { Group, GroupMembership, AdminPermission } from '@/types/groups';
 import { GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND } from '@/types/groups';
-import { extractOwnerPrefix } from './ownership';
+import { verifyFresh } from '@/services/nostr/verifyFresh';
+import { extractOwnerPrefix, isAboutProject, TRANSFER_TAG } from './ownership';
+import { hasFirstRecord, withFirstRecordNdk } from './firstRecord';
+import {
+  authoritativeMembers,
+  authoritativeMetadata,
+  parseAdminEntries,
+  parseMemberPubkeys,
+  resolveTrustedWriters,
+  type AdminEntry,
+  type PastEra,
+} from './trustedWriters';
+
+const toPair = (entry: AdminEntry) => [entry.pubkey, entry.permissions] as const;
+
+/** Events kept unchecked per group, newest arrivals kept. */
+const MAX_PENDING_PER_GROUP = 200;
+/** How soon a group may be asked for by id again. */
+const REFETCH_AFTER_MS = 30_000;
+
+function signatureHolds(event: NDKEvent): boolean {
+  return (
+    !!event.sig &&
+    verifyFresh({
+      id: event.id,
+      pubkey: event.pubkey,
+      created_at: event.created_at ?? 0,
+      kind: event.kind ?? 0,
+      tags: event.tags,
+      content: event.content,
+      sig: event.sig,
+    })
+  );
+}
+
+/**
+ * Whose events could change resolveTrustedWriters' answer, given what is
+ * already verified: kind:39000 from the creator or someone a verified kind:39000
+ * hands the group to; kind:39001 from the current owner; kind:39002 from the
+ * owner or an admin who may manage members; and, dated within their era, the
+ * same from each previous owner. Nobody else's are worth checking.
+ */
+function authorsWhoCount(groupId: string, verified: NDKEvent[], writers: ReturnType<typeof resolveTrustedWriters>) {
+  const prefix = extractOwnerPrefix(groupId) ?? '';
+  const successors = new Set(
+    verified.filter((e) => e.kind === GROUP_METADATA_KIND).flatMap((e) => e.tags.filter((t) => t[0] === TRANSFER_TAG).map((t) => t[1])),
+  );
+  return (e: NDKEvent) => {
+    if (e.kind === GROUP_METADATA_KIND) {
+      return (
+        e.pubkey.startsWith(prefix) ||
+        successors.has(e.pubkey) ||
+        (writers.status === 'resolved' && writers.metadataWriters.has(e.pubkey))
+      );
+    }
+    if (writers.status !== 'resolved') return false;
+    // A previous owner's era still counts until the new owner writes a list.
+    const ofPastEra = (has: (era: PastEra) => boolean) =>
+      writers.pastEras.some((era) => has(era) && (e.created_at ?? 0) <= era.until);
+    if (e.kind === GROUP_ADMINS_KIND) return e.pubkey === writers.owner || ofPastEra((era) => era.owner === e.pubkey);
+    if (e.kind === GROUP_MEMBERS_KIND) {
+      return writers.memberWriters.has(e.pubkey) || ofPastEra((era) => era.memberWriters.has(e.pubkey));
+    }
+    return false;
+  };
+}
+
+const GROUP_KINDS: number[] = [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND];
 
 /** Parse group metadata from kind:39000 event */
 function parseGroupEvent(event: NDKEvent): Group | null {
@@ -77,7 +144,7 @@ interface UseGroupsReturn {
  */
 export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
   const { autoSubscribe = true } = options;
-  const { subscribe, service, isConnected } = useNdk();
+  const { subscribe, service, isConnected, readFromHomeRelay } = useNdk();
   const { pubkey, isAuthenticated } = useAuthStore();
 
   const [groups, setGroups] = useState<GroupMembership[]>([]);
@@ -90,6 +157,16 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
   const groupMetadataRef = useRef<Map<string, Group>>(new Map());
   const memberListsRef = useRef<Map<string, Set<string>>>(new Map());
   const adminListsRef = useRef<Map<string, Map<string, AdminPermission[]>>>(new Map());
+  // Per group: signature-checked events by id, from which the current owner,
+  // admins and members are resolved, and events not yet checked because their
+  // author does not count (yet). See recordTrustEvent.
+  const trustEventsRef = useRef<Map<string, Map<string, NDKEvent>>>(new Map());
+  const pendingEventsRef = useRef<Map<string, Map<string, NDKEvent>>>(new Map());
+  // When each group was last asked for by id. See fetchGroupMetadata.
+  const fetchedAtRef = useRef<Map<string, number>>(new Map());
+  const ownersRef = useRef<Map<string, string>>(new Map());
+  // Groups the user is in now, for handlers that run between renders.
+  const joinedRef = useRef<Set<string>>(new Set());
 
   const processGroups = useCallback(() => {
     if (!pubkey) return;
@@ -100,6 +177,7 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     for (const [groupId, group] of groupMetadataRef.current) {
       const memberList = memberListsRef.current.get(groupId);
       const adminList = adminListsRef.current.get(groupId);
+      const owner = ownersRef.current.get(groupId);
 
       const isMember = memberList?.has(pubkey) || false;
       const isAdmin = adminList?.has(pubkey) || false;
@@ -112,7 +190,13 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
           isMember,
           isAdmin,
           permissions,
-          adminPubkeys: adminList ? Array.from(adminList.keys()) : [],
+          // The owner counts even when their own list leaves them out.
+          adminPubkeys: [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? [])])],
+          // Not from the admins alone: a member would then pass for a stranger.
+          // An empty list means none has arrived; a project has at least its owner.
+          memberPubkeys: memberList?.size
+            ? [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? []), ...memberList])].sort()
+            : undefined,
         });
       }
     }
@@ -120,18 +204,109 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     // Sort by name
     memberships.sort((a, b) => a.group.name.localeCompare(b.group.name));
 
+    joinedRef.current = new Set(memberships.map((m) => m.group.identifier));
     setGroups(memberships);
   }, [pubkey]);
 
-  // Fetch group metadata by identifier
+  /**
+   * Take in a group event that bears on who the admins and members are.
+   *
+   * Threads looks for private-thread keys from these admins, so where the group
+   * id names its creator, trustedWriters.ts decides: it follows ownership
+   * transfers, reads only the current owner's newest admin list, and takes the
+   * newest member list signed by that owner or an admin they let manage members.
+   * Signatures are checked here because NDK checks only a sample.
+   * A legacy group has no owner to check against; its lists are merged.
+   */
+  const recordTrustEvent = useCallback((groupId: string, event: NDKEvent) => {
+    // A relay may answer with an event for another group.
+    if (!isAboutProject(groupId, event)) return;
+    if (!extractOwnerPrefix(groupId)) {
+      if (event.kind === GROUP_ADMINS_KIND) {
+        const lists = adminListsRef.current;
+        lists.set(groupId, new Map([...(lists.get(groupId) ?? []), ...parseAdminEntries(event).map(toPair)]));
+      } else if (event.kind === GROUP_MEMBERS_KIND) {
+        const lists = memberListsRef.current;
+        lists.set(groupId, new Set([...(lists.get(groupId) ?? []), ...parseMemberPubkeys(event)]));
+      }
+      return;
+    }
+
+    const verified = trustEventsRef.current.get(groupId) ?? new Map<string, NDKEvent>();
+    const pending = pendingEventsRef.current.get(groupId) ?? new Map<string, NDKEvent>();
+    trustEventsRef.current.set(groupId, verified);
+    pendingEventsRef.current.set(groupId, pending);
+    if (verified.has(event.id)) return;
+
+    // Anyone can publish any number of events for a group, so their signatures
+    // are checked only once their author could count: checking each one costs
+    // the main thread about 3.5ms. The rest wait, capped, in case the owner later
+    // names their author (a transfer, or a new admin).
+    pending.delete(event.id);
+    pending.set(event.id, event);
+    if (pending.size > MAX_PENDING_PER_GROUP) pending.delete(pending.keys().next().value!);
+
+    let writers = resolveTrustedWriters(groupId, [...verified.values()]);
+    for (let changed = true; changed; ) {
+      changed = false;
+      const counts = authorsWhoCount(groupId, [...verified.values()], writers);
+      for (const [id, candidate] of pending) {
+        if (!counts(candidate)) continue;
+        pending.delete(id);
+        if (!signatureHolds(candidate)) continue;
+        verified.set(id, candidate);
+        changed = true;
+      }
+      if (changed) writers = resolveTrustedWriters(groupId, [...verified.values()]);
+    }
+
+    // Not resolvable until the creator's kind:39000 arrives.
+    if (writers.status !== 'resolved') return;
+    ownersRef.current.set(groupId, writers.owner);
+    adminListsRef.current.set(groupId, new Map(writers.admins.map(toPair)));
+    memberListsRef.current.set(groupId, new Set(authoritativeMembers(writers, [...verified.values()])));
+    // The name, picture and marks too, from whoever may write them now. Anyone
+    // can publish a kind:39000 for this id; taking it from the creator alone
+    // showed a handed-over project as it was before.
+    const metadata = authoritativeMetadata(writers, [...verified.values()]);
+    const group = metadata && parseGroupEvent(metadata);
+    if (group) groupMetadataRef.current.set(groupId, group);
+  }, []);
+
+  /** An event that came back from asking for a group by its id. */
+  const onGroupEvent = useCallback((groupId: string, event: NDKEvent) => {
+    recordTrustEvent(groupId, event);
+
+    // An id from before owners were part of it has nobody to check against, so
+    // its details are taken as they come. recordTrustEvent did the rest.
+    if (event.kind === GROUP_METADATA_KIND && !extractOwnerPrefix(groupId) && isAboutProject(groupId, event)) {
+      const group = parseGroupEvent(event);
+      if (group) groupMetadataRef.current.set(groupId, group);
+    }
+    processGroups();
+  }, [processGroups, recordTrustEvent]);
+
+  // Fetch a group's events by identifier
   const fetchGroupMetadata = useCallback((groupId: string) => {
     if (!subscribe || !isConnected) return;
+    // Once per group per half minute. Asking again catches someone made an admin
+    // since, but a stream event per invented id must not each start a query.
+    const now = Date.now();
+    if (now - (fetchedAtRef.current.get(groupId) ?? -Infinity) < REFETCH_AFTER_MS) return;
+    fetchedAtRef.current.set(groupId, now);
 
-    const filter: NDKFilter = {
-      kinds: [GROUP_METADATA_KIND as number],
-      '#d': [groupId],
-      limit: 1,
-    };
+    // With an owner in the id, ask for everyone's copy of the metadata and both
+    // lists. `limit: 1` would return only the newest copy, hiding the creator's
+    // behind a successor's (or a stranger's). The lists are asked for by id
+    // because the stream below returns only lists that name the user: a plain
+    // member would never learn who the admins are, so never look for a
+    // private-thread key an admin sent them, and would miss a newer member list
+    // that drops them.
+    // Not for legacy groups: anyone can sign a list for one, so asking by id
+    // would let a stranger in.
+    const filter: NDKFilter = extractOwnerPrefix(groupId)
+      ? { kinds: GROUP_KINDS, '#d': [groupId] }
+      : { kinds: [GROUP_METADATA_KIND as number], '#d': [groupId], limit: 1 };
 
     // Handlers must be registered AS PART OF subscribing, not attached
     // afterwards. NDK auto-starts inside subscribe(), and this is a one-shot
@@ -148,26 +323,20 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     // always in our configured set. Without this, NDK routes to
     // explicitRelayUrls by default (no authors in filter), which happens to
     // be the same relay today but is not guaranteed. See relayRouting.ts.
+    const seen: NDKEvent[] = [];
     subscribeOnce(subscribe, [filter], {
       onEvent: (event: NDKEvent) => {
-        const group = parseGroupEvent(event);
-        if (!group) return;
-
-        // Author filter: for pubkey-aware identifiers, accept kind:39000
-        // only from the group's owner. Without this, anyone can publish a
-        // kind:39000 with a matching d-tag and spoof the group's name,
-        // description, and picture in the sidebar. Legacy identifiers (no
-        // embedded prefix) are accepted unconditionally because there is
-        // no anchor to verify. Same check as GroupBrowser and the
-        // membership subscription above.
-        const ownerPrefix = extractOwnerPrefix(groupId);
-        if (ownerPrefix && !event.pubkey.startsWith(ownerPrefix)) return;
-
-        groupMetadataRef.current.set(groupId, group);
-        processGroups();
+        seen.push(event);
+        onGroupEvent(groupId, event);
+      },
+      // Without its creator's event a project cannot be shown at all, so look
+      // for that on Space's own relay. See firstRecord.ts.
+      onEose: () => {
+        if (hasFirstRecord(groupId, seen)) return;
+        void withFirstRecordNdk(groupId, seen, readFromHomeRelay).then((all) => all.forEach((e) => onGroupEvent(groupId, e)));
       },
     }, { relaySet: service?.getOwnRelaySet() });
-  }, [subscribe, service, isConnected, processGroups]);
+  }, [subscribe, service, readFromHomeRelay, isConnected, onGroupEvent]);
 
   const startSubscription = useCallback(() => {
     if (!subscribe || !isConnected || !pubkey) {
@@ -180,6 +349,11 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     groupMetadataRef.current.clear();
     memberListsRef.current.clear();
     adminListsRef.current.clear();
+    trustEventsRef.current.clear();
+    pendingEventsRef.current.clear();
+    fetchedAtRef.current.clear();
+    ownersRef.current.clear();
+    joinedRef.current.clear();
 
     setIsLoading(true);
     setError(null);
@@ -216,55 +390,14 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
         const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
         if (!dTag) return;
 
-        // Author filter: for pubkey-aware identifiers, accept events only
-        // from the group owner. Without this, anyone can publish a
-        // kind:39002 tagging a victim and the group appears in their
-        // sidebar. Legacy identifiers (no embedded pubkey prefix) are
-        // accepted unconditionally because there is no anchor to verify.
-        //
-        // This is a lighter check than the full trustedWriters resolution
-        // used in useGroupMembers/useGroupAdmin. The sidebar is display-
-        // only (no write amplification), so owner-only filtering is
-        // sufficient: it catches the injection attack, and the workspace
-        // components re-resolve with full trust chains when clicked.
-        const ownerPrefix = extractOwnerPrefix(dTag);
-        if (ownerPrefix && !event.pubkey.startsWith(ownerPrefix)) return;
+        // Anyone can publish a list naming this user. recordTrustEvent decides
+        // whether its author may; until the group's own events are here it
+        // cannot say yes, so ask for them.
+        recordTrustEvent(dTag, event);
 
-        if (event.kind === GROUP_MEMBERS_KIND) {
-          // Track member lists
-          if (!memberListsRef.current.has(dTag)) {
-            memberListsRef.current.set(dTag, new Set());
-          }
-          // Add all members
-          event.tags
-            .filter((t) => t[0] === 'p')
-            .forEach((t) => memberListsRef.current.get(dTag)?.add(t[1]));
-        } else if (event.kind === GROUP_ADMINS_KIND) {
-          // Track admin lists with permissions
-          if (!adminListsRef.current.has(dTag)) {
-            adminListsRef.current.set(dTag, new Map());
-          }
-          // Add admins with their permissions
-          event.tags
-            .filter((t) => t[0] === 'p')
-            .forEach((t) => {
-              const perms = t.slice(2) as AdminPermission[];
-              adminListsRef.current.get(dTag)?.set(t[1], perms);
-            });
-        }
-
-        // Now fetch group metadata for any new groups
-        const groupIds = new Set([
-          ...memberListsRef.current.keys(),
-          ...adminListsRef.current.keys(),
-        ]);
-
-        // Fetch metadata for groups we don't have yet
-        for (const gid of groupIds) {
-          if (!groupMetadataRef.current.has(gid)) {
-            fetchGroupMetadata(gid);
-          }
-        }
+        // Also when the group is known but the user is not in it: whoever signed
+        // this list may have become an admin since the group was last fetched.
+        if (!joinedRef.current.has(dTag)) fetchGroupMetadata(dTag);
 
         processGroups();
         },
@@ -280,7 +413,7 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
       setError(err instanceof Error ? err.message : 'Failed to fetch groups');
       setIsLoading(false);
     }
-  }, [subscribe, service, isConnected, pubkey, processGroups, fetchGroupMetadata]);
+  }, [subscribe, service, isConnected, pubkey, processGroups, recordTrustEvent, fetchGroupMetadata]);
 
   // Auto-subscribe on mount - use startSubscription directly but include it in deps
   // The subscription is idempotent (cleans up previous before starting new)
@@ -300,6 +433,28 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     // startSubscription is stable enough - only changes when subscribe/isConnected/pubkey change
     // which are already conditions we want to re-subscribe on
   }, [autoSubscribe, isAuthenticated, isConnected, startSubscription]);
+
+  // Stay subscribed by id to the groups the user is in. The stream above carries
+  // only lists that name the user, so without this an admin removed while the
+  // page is open stays trusted, and a removed member stays in, until a reload.
+  // Only joined groups: strangers can name any number of groups at a user, and
+  // each must not cost an open subscription.
+  const liveIdsKey = groups
+    .map((g) => g.group.identifier)
+    .filter((groupId) => extractOwnerPrefix(groupId))
+    .sort()
+    .join(',');
+  useEffect(() => {
+    if (!autoSubscribe || !isAuthenticated || !subscribe || !isConnected || !liveIdsKey) return;
+    const ids = new Set(liveIdsKey.split(','));
+    const sub = subscribeStream(subscribe, [{ kinds: GROUP_KINDS, '#d': [...ids] }], {
+      onEvent: (event: NDKEvent) => {
+        const groupId = event.tags.find((t) => t[0] === 'd')?.[1];
+        if (groupId && ids.has(groupId)) onGroupEvent(groupId, event);
+      },
+    }, { closeOnEose: false, relaySet: service?.getOwnRelaySet() });
+    return () => sub.stop();
+  }, [autoSubscribe, isAuthenticated, subscribe, isConnected, service, liveIdsKey, onGroupEvent]);
 
   return {
     groups,

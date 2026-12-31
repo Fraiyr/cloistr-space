@@ -19,8 +19,9 @@
 
 import { useMemo, useState } from 'react';
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
-import { useGroupOwner } from '@/services/groups/useGroupOwner';
+import { useGroupOwner, useTakeOverFailure } from '@/services/groups/useGroupOwner';
 import { useGroups } from '@/services/groups/useGroups';
+import { FinishProjectSetup } from './FinishProjectSetup';
 
 interface Props {
   groupId: string;
@@ -36,6 +37,7 @@ interface Edits {
 export function GroupSettings({ groupId, canAdmin }: Props) {
   const admin = useGroupAdmin(groupId);
   const owner = useGroupOwner(groupId);
+  const takeOverFailure = useTakeOverFailure(groupId);
   const { groups } = useGroups();
   /**
    * MATCH ON `identifier`, NOT `id`.
@@ -73,10 +75,13 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
   const setAbout = (v: string) => setEdits((e) => ({ ...e, about: v }));
   const setPicture = (v: string) => setEdits((e) => ({ ...e, picture: v }));
 
+  // The setup panel sits before the admin gate too: an owner whose project has
+  // no admin list yet may not be recognised as an admin until it is finished.
   if (!canAdmin) {
     return (
-      <div className="p-4 text-sm text-cloistr-light/60">
-        Only project admins can change these details.
+      <div className="space-y-3 p-4 text-sm text-cloistr-light/60">
+        <FinishProjectSetup groupId={groupId} />
+        <p>Only project admins can change these details.</p>
       </div>
     );
   }
@@ -108,6 +113,7 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
 
   return (
     <div className="max-w-lg space-y-3 p-4">
+      <FinishProjectSetup groupId={groupId} />
       <Field label="Name" value={name} onChange={setName} placeholder="Project name" />
       <Field
         label="Description"
@@ -158,6 +164,17 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
           notice={owner.notice}
           onDismiss={owner.dismiss}
         />
+      )}
+      {takeOverFailure && (
+        <p role="status" className="text-xs text-cloistr-warning">
+          This project was handed to you, but its member and admin lists are not saved in your name yet.{' '}
+          {takeOverFailure} Space tries again the next time you open the project.
+        </p>
+      )}
+      {!owner.isLoading && owner.ownership?.status === 'unread' && (
+        <p role="status" className="text-xs text-cloistr-light/70">
+          Could not load who owns this project, try again.
+        </p>
       )}
       {!owner.isLoading && owner.ownership?.status === 'legacy' && (
         <div className="border-t border-cloistr-light/10 pt-4">
@@ -245,6 +262,9 @@ function OwnershipTransfer({
           </p>
           <p className="text-xs text-cloistr-warning">
             Once transferred, reversing this requires the new owner's cooperation.
+          </p>
+          <p className="text-xs text-cloistr-light/70">
+            Until the next update, the previous owner could still take the project back.
           </p>
           <Field
             label="New owner (npub or hex pubkey)"

@@ -22,6 +22,8 @@ import {
   NDKEvent,
 } from './ndk';
 import { loadTiming } from '@/services/performance';
+import { useAuthStore } from '@/stores/authStore';
+import { useRelayAuthEnabled } from './authSetting';
 
 interface NdkContextValue {
   /** NDK service instance */
@@ -48,6 +50,11 @@ interface NdkContextValue {
    * services/nostr/relayRouting.ts for the per-kind routing manifest.
    */
   fetchFromOwnRelays: NdkService['fetchFromOwnRelays'] | null;
+  /** Like fetchFromOwnRelays, plus how many relays answered. See NdkService.readFromOwnRelays. */
+  readFromOwnRelays: NdkService['readFromOwnRelays'] | null;
+  /** Asks each relay separately and names those that did not answer. */
+  readFromEveryOwnRelay: NdkService['readFromEveryOwnRelay'] | null;
+  readFromHomeRelay: NdkService['readFromHomeRelay'] | null;
   /** Create a new event */
   createEvent: () => NDKEvent | null;
   /** Publish an event */
@@ -166,6 +173,16 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
     };
   }, [updateServiceStatus]);
 
+  // The relay-auth setting belongs to the signed-in user. The service outlives
+  // sign-in, sign-out and account switches, so building it with the right value
+  // is not enough: whenever the pubkey or that user's choice changes, the live
+  // policy is set to it. Nobody signed in gets the default.
+  const pubkey = useAuthStore((state) => state.pubkey);
+  const relayAuthEnabled = useRelayAuthEnabled(pubkey);
+  useEffect(() => {
+    service?.getAuthPolicy().setEnabled(relayAuthEnabled);
+  }, [service, relayAuthEnabled]);
+
   // Update signer when auth changes
   useEffect(() => {
     if (serviceRef.current) {
@@ -241,6 +258,27 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
     []
   );
 
+  const readFromOwnRelays = useCallback<NdkService['readFromOwnRelays']>(
+    async (filters) => {
+      const service = serviceRef.current;
+      if (!service) {
+        throw new Error('NDK not initialized');
+      }
+      return service.readFromOwnRelays(filters);
+    },
+    []
+  );
+
+  const readFromHomeRelay = useCallback<NdkService['readFromHomeRelay']>(async (filters) => {
+    if (!serviceRef.current) throw new Error('NDK not initialized');
+    return serviceRef.current.readFromHomeRelay(filters);
+  }, []);
+
+  const readFromEveryOwnRelay = useCallback<NdkService['readFromEveryOwnRelay']>(async (filters) => {
+    if (!serviceRef.current) throw new Error('NDK not initialized');
+    return serviceRef.current.readFromEveryOwnRelay(filters);
+  }, []);
+
   const createEvent = useCallback(() => {
     const service = serviceRef.current;
     if (!service) {
@@ -270,10 +308,13 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
       subscribe: service ? subscribe : null,
       fetchEvents: service ? fetchEvents : null,
       fetchFromOwnRelays: service ? fetchFromOwnRelays : null,
+      readFromOwnRelays: service ? readFromOwnRelays : null,
+      readFromEveryOwnRelay: service ? readFromEveryOwnRelay : null,
+      readFromHomeRelay: service ? readFromHomeRelay : null,
       createEvent,
       publish: service ? publish : null,
     }),
-    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, createEvent, publish]
+    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, createEvent, publish]
   );
 
   return <NdkContext.Provider value={value}>{children}</NdkContext.Provider>;

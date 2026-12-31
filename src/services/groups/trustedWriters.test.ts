@@ -109,7 +109,8 @@ describe('self-published membership', () => {
     const writers = resolveTrustedWriters(GROUP, events);
     if (writers.status !== 'resolved') throw new Error('expected resolved');
 
-    expect(writers.admins.map((a) => a.pubkey)).toEqual([BOB]);
+    // The owner first, always: they need no list to name them.
+    expect(writers.admins.map((a) => a.pubkey)).toEqual([ALICE, BOB]);
     expect(writers.memberWriters.has(EVE)).toBe(false);
   });
 
@@ -286,11 +287,11 @@ describe('legacy identifiers', () => {
     expect(authoritativeMembers(resolveTrustedWriters(LEGACY_GROUP, events), events)).toBeNull();
   });
 
-  it('is unverifiable when the owner has published no kind:39000 we can see', () => {
+  it('is unread, not unverifiable, when the owner has published no kind:39000 we can see', () => {
     // The prefix is in the d-tag, but with no event from a matching pubkey
     // there is no full owner pubkey to compare authors against.
     const events = [memberList(EVE, 999, [EVE])];
-    expect(resolveTrustedWriters(GROUP, events).status).toBe('unverifiable');
+    expect(resolveTrustedWriters(GROUP, events).status).toBe('unread');
   });
 });
 
@@ -314,5 +315,60 @@ describe('tag parsing', () => {
   it('returns nothing for a null event rather than throwing', () => {
     expect(parseAdminEntries(null)).toEqual([]);
     expect(parseMemberPubkeys(null)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Ownership transfer. Space's transfer publishes only a kind:39000; the new
+// owner writes no member list until they edit one. Read as "the members are
+// the new owner's list, which does not exist", every transferred group had no
+// members, and the new owner's first add published a list of one, removing
+// everyone else (found 2026-12-11).
+// ---------------------------------------------------------------------------
+
+describe('after the owner transfers the group', () => {
+  const DAN = 'd'.repeat(64); // successor
+  const handOver = (at = 200) => evt(GROUP_METADATA_KIND, ALICE, at, [['name', 'Test Group'], ['transfer-to', DAN]]);
+  const members = (events: NDKEvent[]) => authoritativeMembers(resolveTrustedWriters(GROUP, events), events);
+
+  it('keeps the members the old owner listed until the new owner writes a list', () => {
+    expect(members([handOver(), memberList(ALICE, 150, [ALICE, CAROL])])).toEqual([ALICE, CAROL]);
+  });
+
+  it('takes the new owner\'s list once there is one, even when it is shorter', () => {
+    const events = [handOver(), memberList(ALICE, 150, [ALICE, CAROL]), memberList(DAN, 300, [DAN])];
+    expect(members(events)).toEqual([DAN]);
+  });
+
+  it('keeps a list written before the transfer by an admin the old owner let manage members', () => {
+    const events = [handOver(), adminList(ALICE, 120, [[BOB, 'add-user']]), memberList(BOB, 150, [BOB, CAROL])];
+    expect(members(events)).toEqual([BOB, CAROL]);
+  });
+
+  it('ignores a list the old owner wrote after handing the group over', () => {
+    const events = [handOver(), memberList(ALICE, 150, [CAROL]), memberList(ALICE, 250, [EVE])];
+    expect(members(events)).toEqual([CAROL]);
+  });
+
+  it('ignores a list from someone who was never a writer, before or after', () => {
+    const events = [handOver(), memberList(ALICE, 150, [CAROL]), memberList(EVE, 160, [EVE])];
+    expect(members(events)).toEqual([CAROL]);
+  });
+
+  it('walks back through more than one transfer', () => {
+    const FRED = 'f'.repeat(64);
+    const events = [
+      handOver(200),
+      memberList(ALICE, 150, [CAROL]),
+      evt(GROUP_METADATA_KIND, DAN, 300, [['name', 'Test Group'], ['transfer-to', FRED]]),
+    ];
+    expect(members(events)).toEqual([CAROL]);
+  });
+
+  it('still trusts only the new owner for the admin list', () => {
+    const events = [handOver(), adminList(ALICE, 150, [[BOB, 'add-user']])];
+    const writers = resolveTrustedWriters(GROUP, events);
+    expect(writers.status === 'resolved' && writers.admins.map((e) => e.pubkey)).toEqual([writers.status === 'resolved' && writers.owner]);
+    expect(writers.status === 'resolved' && writers.owner).not.toBe(ALICE);
   });
 });

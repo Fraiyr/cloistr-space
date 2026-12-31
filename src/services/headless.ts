@@ -17,7 +17,35 @@ export type { SignerInterface };
 export interface RelayClient {
   publish(event: Event): Promise<number>;
   fetch(filter: Record<string, unknown>): Promise<Event[]>;
+  /**
+   * A read that says how many relays answered. fetch resolves empty both when
+   * relays answered with nothing and when none answered, so a caller about to
+   * REPLACE a list must use this instead: answeredBy 0 is a failed read.
+   * Rejects when nothing settles in time. Optional: a client without it
+   * cannot back a replace-the-whole-list edit.
+   */
+  read?(filter: Record<string, unknown>): Promise<{ events: Event[]; answeredBy: number }>;
+  /** Space's own default relay, when the user's list leaves it out; else nothing. */
+  readHome?(filter: Record<string, unknown>): Promise<Event[]>;
+  /** A read of every relay, naming those that did not answer. */
+  readEvery?(filter: Record<string, unknown>): Promise<{ events: Event[]; unanswered: string[] }>;
 }
+
+/**
+ * One relay's answer to a query, kept apart from every other relay's.
+ *
+ * RelayClient.fetch merges relays and resolves the same way whether a relay
+ * answered "nothing" or never answered, which is fine for display and not
+ * enough for a decision that is only safe if EVERY relay said "nothing".
+ * `answered` means this relay sent EOSE; anything else (timeout, CLOSED, not
+ * connected) is `failed`.
+ */
+export type RelayAnswer =
+  | { url: string; status: 'answered'; events: Event[] }
+  | { url: string; status: 'failed'; reason: string };
+
+/** Ask each of the user's own relays separately. */
+export type RelayProbe = (filter: Record<string, unknown>) => Promise<RelayAnswer[]>;
 
 /**
  * How a publish went. Never zero relays -- zero throws instead.
@@ -70,12 +98,14 @@ export async function publishOrThrow(relay: RelayClient, event: Event): Promise<
 export async function signAndPublish(
   signer: SignerInterface,
   relay: RelayClient,
-  template: { kind: number; content: string; tags: string[][] },
+  /** `after`: date it later than this, for an event that must supersede one already seen, whatever this clock says. */
+  template: { kind: number; content: string; tags: string[][]; after?: number },
 ): Promise<PublishOutcome> {
   const pubkey = await signer.getPublicKey();
+  const { after = 0, ...event } = template;
   const signed = await signer.signEvent({
-    ...template,
-    created_at: Math.floor(Date.now() / 1000),
+    ...event,
+    created_at: Math.max(Math.floor(Date.now() / 1000), after + 1),
     pubkey,
   });
   return publishOrThrow(relay, signed);

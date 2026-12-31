@@ -1,39 +1,126 @@
 /**
  * Pure thread publish operations, callable without React.
  *
- * Wraps giftWrap.ts (which builds and signs events with one-time keys)
- * and publishes them via a RelayClient. The React hook useBucketWriter
- * delegates here; a headless caller provides its own RelayClient.
+ * Wraps giftWrap.ts (which builds and signs events with one-time keys) and
+ * publishes each wrap on a connection signed in as its own one-time key; see
+ * wrapRelay.ts for why never the caller's connection. A headless caller passes
+ * `open` to supply its own connections.
  *
- * No SignerInterface needed: gift wraps are signed with one-time keys
- * inside giftWrap.ts, not the user's signer.
+ * Gift wraps are signed with one-time keys inside giftWrap.ts, never the
+ * user's signer. The signer is needed by publishKeyHandoffViaSigner, for the
+ * hand-off's mailbox tag, by publishSealedMessage, whose inner seal proves the
+ * author, and by the gate yes: the event INSIDE its wrap
+ * must be signed by the user's own key, because that signature is the approval.
  */
 
-import { publishOrThrow, type RelayClient } from '../headless';
+import type { SignerInterface } from '@cloistr/auth';
 import {
-  wrapThreadMessage,
-  wrapKeyHandoff,
+  wrapThreadMessageWithKey,
+  wrapSealedMessageWithKey,
+  wrapKeyHandoffWithKey,
+  wrapKeyHandoffInBucket,
+  wrapSealedHandoff,
+  type HandoffDetails,
+  type SealedReplyTarget,
+  type SealingSigner,
 } from './giftWrap';
+import { signGateYes, wrapGateYes, type GateYesSigner } from './gateRequest';
+import { publishWrap, type WrapPublishOptions } from './wrapRelay';
+import { getWindowId } from './bucketCrypto';
+import { signerEcdhTag } from './signerEcdh';
+
+export interface ThreadPublishOptions extends WrapPublishOptions {
+  nowSec?: number;
+}
 
 export async function publishMessage(
-  relay: RelayClient,
   plaintext: string,
   authorPubkey: string,
   threadSecretHex: string,
-  nowSec?: number,
+  opts: ThreadPublishOptions = {},
 ): Promise<void> {
-  const wrap = wrapThreadMessage(plaintext, authorPubkey, threadSecretHex, nowSec);
-  await publishOrThrow(relay, wrap);
+  const { event, oneTimeSk } = wrapThreadMessageWithKey(plaintext, authorPubkey, threadSecretHex, opts.nowSec);
+  await publishWrap(event, oneTimeSk, opts);
+}
+
+/**
+ * Send a message sealed by the author's own signer (v2), which members can
+ * verify. `target` makes it a reply; null starts a new top-level message.
+ */
+export async function publishSealedMessage(
+  plaintext: string,
+  signer: SealingSigner,
+  threadSecretHex: string,
+  target: SealedReplyTarget | null = null,
+  opts: ThreadPublishOptions = {},
+): Promise<void> {
+  const { event, oneTimeSk } = await wrapSealedMessageWithKey(plaintext, signer, threadSecretHex, target, opts.nowSec);
+  await publishWrap(event, oneTimeSk, opts);
 }
 
 export async function publishKeyHandoff(
-  relay: RelayClient,
   threadId: string,
   threadSecretHex: string,
   granterSk: Uint8Array,
   recipientPubkey: string,
-  nowSec?: number,
+  opts: ThreadPublishOptions = {},
 ): Promise<void> {
-  const wrap = wrapKeyHandoff(threadId, threadSecretHex, granterSk, recipientPubkey, nowSec);
-  await publishOrThrow(relay, wrap);
+  const { event, oneTimeSk } = wrapKeyHandoffWithKey(threadId, threadSecretHex, granterSk, recipientPubkey, opts.nowSec);
+  await publishWrap(event, oneTimeSk, opts);
+}
+
+/**
+ * Hand a thread key to a member when the granter's secret key is in a signer.
+ *
+ * The mailbox tag is the only part that needs the granter's key, and the
+ * signer's `cloistr_ecdh_tag(member, window)` gives the same tag the member's
+ * side computes from the granter's pubkey (ECDH is symmetric). The window is
+ * picked once, so a grant at midnight cannot ask for one day's tag and stamp
+ * the wrap with the next day's expiry.
+ *
+ * Throws, publishing nothing, when the signer cannot give the tag (browser
+ * extensions have no such method) or its pubkey: a hand-off in a guessed
+ * mailbox is one nobody reads.
+ */
+export async function publishKeyHandoffViaSigner(
+  threadId: string,
+  threadSecretHex: string,
+  signer: SignerInterface,
+  memberPubkey: string,
+  opts: ThreadPublishOptions & {
+    /** Given for a thread made in Space: the hand-off is then sealed (v2) and proves who sent it. */
+    details?: HandoffDetails;
+  } = {},
+): Promise<void> {
+  const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const windowId = getWindowId(now);
+
+  const granterPubkey = await signer.getPublicKey();
+  if (typeof granterPubkey !== 'string' || !/^[0-9a-f]{64}$/.test(granterPubkey)) {
+    throw new Error('The signer did not say which key it holds, so the hand-off was not sent.');
+  }
+  const bucket = await signerEcdhTag(signer, memberPubkey, windowId);
+  if (!bucket) {
+    throw new Error('The signer could not work out the hand-off mailbox, so the hand-off was not sent.');
+  }
+
+  const { event, oneTimeSk } = opts.details
+    ? await wrapSealedHandoff(threadId, threadSecretHex, opts.details, signer, memberPubkey, bucket, now)
+    : wrapKeyHandoffInBucket(threadId, threadSecretHex, granterPubkey, memberPubkey, bucket, now);
+  await publishWrap(event, oneTimeSk, opts);
+}
+
+/**
+ * Answer a kit gate request with the user's own signed yes (see gateRequest.ts).
+ * Throws if the signer's reply does not check out or no relay takes the wrap.
+ */
+export async function publishGateYes(
+  signer: GateYesSigner,
+  requestId: string,
+  threadSecretHex: string,
+  opts: ThreadPublishOptions = {},
+): Promise<void> {
+  const yes = await signGateYes(signer, requestId, opts.nowSec);
+  const { event, oneTimeSk } = wrapGateYes(yes, threadSecretHex, opts.nowSec);
+  await publishWrap(event, oneTimeSk, opts);
 }

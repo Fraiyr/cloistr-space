@@ -8,23 +8,28 @@
  * Key handoffs carry the thread's secret key encrypted to the recipient,
  * bucketed by a value only the granter and recipient can compute.
  *
- * Core logic lives in threadPublish.ts (React-free, accepts RelayClient).
- * This hook provides the NDK-backed adapter.
+ * Core logic lives in threadPublish.ts (React-free). Each wrap is sent on a
+ * connection of its own, signed in as its one-time key, never the user's NDK
+ * connection; see wrapRelay.ts.
  */
 
 import { useCallback } from 'react';
-import { useNdk, useHeadlessAdapters } from '@/services/nostr';
+import { useNdk } from '@/services/nostr';
 import {
-  publishMessage,
+  publishSealedMessage,
   publishKeyHandoff,
+  publishGateYes,
 } from './threadPublish';
+import type { GateYesSigner } from './gateRequest';
+import type { SealedReplyTarget, SealingSigner } from './giftWrap';
 
 export interface BucketWriterReturn {
+  /** Send a message, or a reply when `target` is given, sealed by the user's signer. */
   sendMessage: (
     plaintext: string,
-    authorPubkey: string,
+    signer: SealingSigner,
     threadSecretHex: string,
-    nowSec?: number,
+    target?: SealedReplyTarget | null,
   ) => Promise<void>;
 
   grantKey: (
@@ -35,6 +40,9 @@ export interface BucketWriterReturn {
     nowSec?: number,
   ) => Promise<void>;
 
+  /** The user's own signed yes to a kit gate request; see gateRequest.ts. */
+  sendGateYes: (signer: GateYesSigner, requestId: string, threadSecretHex: string) => Promise<void>;
+
   canPublish: boolean;
 }
 
@@ -42,19 +50,16 @@ export function useBucketWriter(): BucketWriterReturn {
   const { publish, isConnected } = useNdk();
   const canPublish = Boolean(publish && isConnected);
 
-  const { relay } = useHeadlessAdapters();
-
   const sendMessage = useCallback(
     async (
       plaintext: string,
-      authorPubkey: string,
+      signer: SealingSigner,
       threadSecretHex: string,
-      nowSec?: number,
+      target: SealedReplyTarget | null = null,
     ) => {
-      if (!relay) throw new Error('Not connected');
-      await publishMessage(relay, plaintext, authorPubkey, threadSecretHex, nowSec);
+      await publishSealedMessage(plaintext, signer, threadSecretHex, target);
     },
-    [relay],
+    [],
   );
 
   const grantKey = useCallback(
@@ -65,11 +70,17 @@ export function useBucketWriter(): BucketWriterReturn {
       recipientPubkey: string,
       nowSec?: number,
     ) => {
-      if (!relay) throw new Error('Not connected');
-      await publishKeyHandoff(relay, threadId, threadSecretHex, granterSk, recipientPubkey, nowSec);
+      await publishKeyHandoff(threadId, threadSecretHex, granterSk, recipientPubkey, { nowSec });
     },
-    [relay],
+    [],
   );
 
-  return { sendMessage, grantKey, canPublish };
+  const sendGateYes = useCallback(
+    async (signer: GateYesSigner, requestId: string, threadSecretHex: string) => {
+      await publishGateYes(signer, requestId, threadSecretHex);
+    },
+    [],
+  );
+
+  return { sendMessage, grantKey, sendGateYes, canPublish };
 }

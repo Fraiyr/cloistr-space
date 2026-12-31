@@ -36,10 +36,6 @@ interface UseDriveReturn {
   navigateUp: () => void;
   /** Create a new folder */
   createFolder: (name: string) => Promise<DriveFolder | null>;
-  /** Delete a file */
-  deleteFile: (sha256: string) => Promise<boolean>;
-  /** Delete a folder */
-  deleteFolder: (folderId: string) => Promise<boolean>;
   /** Refresh current view */
   refresh: () => void;
 }
@@ -178,40 +174,6 @@ export function useDrive(options: UseDriveOptions = {}): UseDriveReturn {
     }
   }, [signer, currentFolder]);
 
-  const deleteFileFn = useCallback(async (sha256: string): Promise<boolean> => {
-    if (!signer) {
-      setError('Not authenticated');
-      return false;
-    }
-
-    try {
-      const drive = getDrive();
-      await drive.deleteFile(sha256);
-      setRefreshKey((k) => k + 1);
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete file');
-      return false;
-    }
-  }, [signer]);
-
-  const deleteFolderFn = useCallback(async (folderId: string): Promise<boolean> => {
-    if (!signer) {
-      setError('Not authenticated');
-      return false;
-    }
-
-    try {
-      const drive = getDrive();
-      await drive.deleteFolder(folderId);
-      setRefreshKey((k) => k + 1);
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete folder');
-      return false;
-    }
-  }, [signer]);
-
   const refresh = useCallback(() => {
     setRefreshKey((k) => k + 1);
   }, []);
@@ -227,8 +189,6 @@ export function useDrive(options: UseDriveOptions = {}): UseDriveReturn {
     navigateTo,
     navigateUp,
     createFolder: createFolderFn,
-    deleteFile: deleteFileFn,
-    deleteFolder: deleteFolderFn,
     refresh,
   }), [
     currentFolder,
@@ -241,8 +201,6 @@ export function useDrive(options: UseDriveOptions = {}): UseDriveReturn {
     navigateTo,
     navigateUp,
     createFolderFn,
-    deleteFileFn,
-    deleteFolderFn,
     refresh,
   ]);
 }

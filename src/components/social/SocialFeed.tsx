@@ -12,14 +12,17 @@ import { reactionPayload, isRenderable, type EmojiEntry } from '@/services/socia
 import { useMirrorSign, type MirrorMap } from '@/services/cloistr/useMirrorSign';
 import { useContextMenuTrigger } from '@cloistr/ui';
 import { ReactionPicker } from './ReactionPicker';
+import { EmojiListEditor } from './EmojiListEditor';
 import { ShareMenu } from './ShareMenu';
 import { RepostMenu } from './RepostMenu';
+import { ZapButton } from './ZapButton';
 import { ownRelayHints } from './ShareMenu';
 import { useNdk } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
 import { QuoteComposer } from './QuoteComposer';
 import { OwnNoteMenu } from './OwnNoteMenu';
-import { NoteContent } from './NoteContent';
+import { RelayAuthOffNotice } from './RelayAuthOffNotice';
+import { NoteContent, OVER_CARD_LINK } from './NoteContent';
 import { useAuthorProfiles } from '@/services/profile';
 import { ACTION_BLOCKED_MESSAGE } from '@/services/social/useNoteActions';
 import { firstLinkUrl, displayUrl } from '@/services/social/noteContent';
@@ -47,8 +50,11 @@ export function SocialFeed() {
   } = useFeed();
   const { post, isPosting, error: composeError, canPost } = useCompose();
   const { react, repost, undo, canAct, blockedReason } = useNoteActions();
-  const { emoji, isLoading: emojiLoading } = useEmojiSets();
+  const { emoji, isLoading: emojiLoading, refresh: refreshEmoji } = useEmojiSets();
   const { sign, mirrorMap, isSigning } = useMirrorSign();
+  // The reaction picker's "Customize" entry opens this once, at feed level --
+  // not once per NoteCard, which would mount one modal per visible note.
+  const [emojiEditorOpen, setEmojiEditorOpen] = useState(false);
 
   // As soon as custom emoji resolve, pre-sign their image URLs so images are
   // ready before the picker opens. Skips URLs already resolved or refused.
@@ -314,6 +320,8 @@ export function SocialFeed() {
         </div>
       </div>
 
+      <RelayAuthOffNotice />
+
       {/* Why actions are unavailable, stated once rather than under every note.
           Rendered as text, not a title attribute -- this was reported from a
           phone, where nothing hovers, and the whole reason it took a round trip
@@ -430,6 +438,7 @@ export function SocialFeed() {
             mirrorMap={mirrorMap}
             isMirroring={isSigning}
             onRepost={() => handleRepost(note)}
+            onManageEmoji={() => setEmojiEditorOpen(true)}
           />
         ))}
       </div>
@@ -449,11 +458,23 @@ export function SocialFeed() {
           )}
         </div>
       )}
+
+      {/* Rendered once at feed level, not per NoteCard. refreshEmoji() on
+          close is what makes a save visible without a page reload --
+          useEmojiSets' subscription is one-shot and does not see a later
+          publish on its own. */}
+      <EmojiListEditor
+        isOpen={emojiEditorOpen}
+        onClose={() => {
+          setEmojiEditorOpen(false);
+          refreshEmoji();
+        }}
+      />
     </div>
   );
 }
 
-function NoteCard({
+export function NoteCard({
   note,
   profile,
   reposterProfile,
@@ -467,6 +488,7 @@ function NoteCard({
   mirrorMap,
   isMirroring,
   onRepost,
+  onManageEmoji,
 }: {
   note: Note;
   profile?: AuthorProfile;
@@ -483,6 +505,8 @@ function NoteCard({
   mirrorMap: MirrorMap;
   isMirroring: boolean;
   onRepost: () => void;
+  /** Opens the shared EmojiListEditor modal, owned by SocialFeed. */
+  onManageEmoji: () => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [quoting, setQuoting] = useState(false);
@@ -513,7 +537,7 @@ function NoteCard({
   const boostTimeStr = note.repostBy ? formatTime(note.repostBy.boostedAt) : '';
 
   // Extract the first non-media link URL for the link card.
-  const linkUrl = useMemo(() => firstLinkUrl(note.content), [note.content]);
+  const linkUrl = useMemo(() => firstLinkUrl(note.content, note.media), [note.content, note.media]);
   const linkDomain = useMemo(() => {
     if (!linkUrl) return '';
     try { return new URL(linkUrl).hostname; } catch { return linkUrl; }
@@ -640,25 +664,10 @@ function NoteCard({
           aria-label="Open this post"
           className="absolute inset-0 z-0"
         />
-        <div className="relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto">
-          <NoteContent content={note.content} />
+        <div className={OVER_CARD_LINK}>
+          <NoteContent content={note.content} media={note.media} />
         </div>
       </div>
-
-      {/* Media */}
-      {note.media.length > 0 && (
-        <div className="mb-4 grid gap-2">
-          {note.media.slice(0, 4).map((media, i) => (
-            <div key={i} className="overflow-hidden rounded-lg">
-              {media.mimeType?.startsWith('video/') ? (
-                <video src={media.url} controls className="max-h-96 w-full object-contain" />
-              ) : (
-                <img src={media.url} alt="" className="max-h-96 w-full object-contain" />
-              )}
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Link preview card (no third-party fetch).
           Shown only when there is a non-media URL in the content. Domain and
@@ -749,26 +758,18 @@ function NoteCard({
                 onPickReaction(entry);
               }}
               onClose={() => setPickerOpen(false)}
+              onManage={onManageEmoji}
             />
           )}
         </div>
-        {/* Zaps are NOT implemented (NIP-57), so there is no button.
-            A permanently disabled control is worse than an absent one: it
-            advertises a capability that does not exist, and the operator has
-            twice now reported an inert control as a broken feature. The COUNT
-            still shows when a note has zaps, because that is information about
-            the note rather than an action we cannot perform. */}
-        {note.engagement.zapAmount > 0 && (
-          <span
-            className="flex items-center gap-2 text-sm text-cloistr-light/40"
-            title="Zaps received. Sending zaps is not available yet."
-          >
-            <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            {formatSats(note.engagement.zapAmount)}
-          </span>
-        )}
+        <ZapButton
+          eventId={note.id}
+          eventPubkey={note.pubkey}
+          address={author}
+          canAct={canAct}
+          zapAmountSats={note.engagement.zapAmount}
+          relays={quoteHints}
+        />
         <ShareMenu noteId={note.id} authorPubkey={note.pubkey} />
         {/* Only on your own posts. NIP-09 retracts only events you signed, so
             offering this on someone else's note would be an inert control. */}
@@ -826,14 +827,4 @@ function formatTime(timestamp: number): string {
 
   const date = new Date(timestamp * 1000);
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-}
-
-function formatSats(sats: number): string {
-  if (sats >= 1000000) {
-    return `${(sats / 1000000).toFixed(1)}M`;
-  }
-  if (sats >= 1000) {
-    return `${(sats / 1000).toFixed(1)}k`;
-  }
-  return sats.toString();
 }

@@ -207,13 +207,14 @@ describe('groupService', () => {
   });
 
   describe('readGroupMembers', () => {
-    it('returns empty members for a group with no events', async () => {
+    it('a read that found no events is unreadable, not an empty group', async () => {
+      // An edit built on "empty" replaces the whole addressable list (sweep #7).
       const { readGroupMembers } = await import('./groupService');
       const relay = createMockRelay();
 
       const result = await readGroupMembers(relay, 'nonexistent');
 
-      expect(result).toEqual({ ok: true, members: [] });
+      expect(result).toEqual({ ok: false, members: [] });
     });
 
     it('returns ok:false when the relay throws', async () => {
@@ -224,6 +225,32 @@ describe('groupService', () => {
       const result = await readGroupMembers(relay, 'test');
 
       expect(result.ok).toBe(false);
+    });
+  });
+
+  describe('addGroupMember after the owner hands the group over', () => {
+    // Space's transfer publishes only a kind:39000. Read as "no member list
+    // from the new owner, so no members", the new owner's first add published
+    // a list of one and removed everyone (found 2026-12-11).
+    it('keeps the members the old owner listed', async () => {
+      const { addGroupMember } = await import('./groupService');
+      const old = 'ab'.repeat(32);
+      const groupId = `proj-${old.slice(0, 16)}-deadbeef`;
+      const CAROL = 'cd'.repeat(32);
+      const NEWBIE = 'ef'.repeat(32);
+      const ev = (kind: number, pubkey: string, created_at: number, tags: string[][]) =>
+        ({ kind, pubkey, created_at, id: `${created_at}`.padStart(64, '0'), sig: '', content: '', tags: [['d', groupId], ...tags] }) as Event;
+      const relay = createMockRelay();
+      relay.fetch = async () => [
+        ev(GROUP_METADATA_KIND, old, 100, [['name', 'P']]),
+        ev(GROUP_MEMBERS_KIND, old, 150, [['p', old], ['p', CAROL]]),
+        ev(GROUP_METADATA_KIND, old, 200, [['name', 'P'], ['transfer-to', TEST_PUBKEY]]),
+      ];
+
+      expect(await addGroupMember(createMockSigner(), relay, groupId, NEWBIE)).toEqual({ ok: true });
+
+      const listed = relay.published[0].tags.filter((t) => t[0] === 'p').map((t) => t[1]);
+      expect(listed).toEqual([old, CAROL, NEWBIE]);
     });
   });
 
@@ -247,8 +274,13 @@ describe('groupService', () => {
       const { updateGroupMetadata } = await import('./groupService');
       const signer = createMockSigner();
       const relay = createMockRelay();
+      // A pubkey-aware id owned by the signer, and its current metadata.
+      const groupId = `test-group-${TEST_PUBKEY.slice(0, 16)}-0a0b0c0d`;
+      relay.fetch = async () => [
+        { id: '01'.repeat(32), kind: GROUP_METADATA_KIND, pubkey: TEST_PUBKEY, created_at: 1, content: '', sig: '', tags: [['d', groupId], ['name', 'Old']] },
+      ];
 
-      const result = await updateGroupMetadata(signer, relay, 'test-group', {
+      const result = await updateGroupMetadata(signer, relay, groupId, {
         name: '  My Project  ',
         about: '  Cool project  ',
       });

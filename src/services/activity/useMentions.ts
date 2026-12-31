@@ -1,18 +1,58 @@
 /**
  * @fileoverview Mentions hook using NDK subscriptions
- * Subscribes to kind:1 notes where user is p-tagged
+ * Subscribes to everything addressed to the user (notes, reactions, reposts,
+ * zaps) on our relays and the user's declared read relays. See inboxRelays.ts.
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
+import { trackAnswers, useUnreachable, withReachability, NO_RELAY_ANSWERED } from './widgetReads';
 import type { Mention, WidgetState } from '@/types/activity';
 import {
   NOTIFICATION_KINDS,
   classifyNotification,
   showsContent,
 } from './notificationKinds';
+import { inboxRelayUrls } from './inboxRelays';
+import { reactionCustomEmoji } from '@/services/social/emojiSets';
+
+/** How long to wait for the user's relay list before asking our relays alone. */
+export const RELAY_LIST_READ_TIMEOUT_MS = 8_000;
+
+/**
+ * How a read of the user's relay list went. `unknown` (failed or not yet
+ * answered) is not an answer, and must never be kept as one.
+ */
+type RelayListRead = { status: 'found'; tags: string[][] } | { status: 'absent' } | { status: 'unknown' };
+
+/**
+ * Read the user's newest kind:10002. `initial` settles within
+ * RELAY_LIST_READ_TIMEOUT_MS (as `unknown` if the relays are slow); `settled`
+ * is the read's real outcome, however long it takes.
+ */
+export function readRelayList(
+  fetchEvents: (filter: NDKFilter) => Promise<Set<NDKEvent>>,
+  pubkey: string
+): { initial: Promise<RelayListRead>; settled: Promise<RelayListRead> } {
+  const settled: Promise<RelayListRead> = fetchEvents({ kinds: [10002], authors: [pubkey], limit: 5 }).then(
+    (events) => {
+      let newest: NDKEvent | null = null;
+      for (const e of events) if (!newest || (e.created_at ?? 0) > (newest.created_at ?? 0)) newest = e;
+      return newest ? { status: 'found', tags: newest.tags } : { status: 'absent' };
+    },
+    () => ({ status: 'unknown' })
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<RelayListRead>((resolve) => {
+    timer = setTimeout(() => resolve({ status: 'unknown' }), RELAY_LIST_READ_TIMEOUT_MS);
+  });
+  const initial = Promise.race([settled, timeout]).finally(() => clearTimeout(timer));
+  return { initial, settled };
+}
+
+const tagsOf = (read: RelayListRead) => (read.status === 'found' ? read.tags : null);
 
 /** Kind 1 - Text note */
 const NOTE_KIND = 1;
@@ -23,8 +63,14 @@ const MAX_MENTIONS = 20;
 /** Storage key for read status */
 const READ_MENTIONS_KEY = 'cloistr-read-mentions';
 
+/** A reaction's custom icon, in the shape Mention carries. */
+function customEmojiOf(event: NDKEvent): Mention['customEmoji'] {
+  const entry = reactionCustomEmoji(event.content, event.tags);
+  return entry?.url ? { shortcode: entry.shortcode, url: entry.url } : undefined;
+}
+
 /** Parse a kind:1 event into Mention */
-function parseMentionEvent(event: NDKEvent, readIds: Set<string>): Mention {
+export function parseMentionEvent(event: NDKEvent, readIds: Set<string>): Mention {
   const tags = event.tags;
 
   // Reply to (e tag with "reply" marker, or last e tag)
@@ -69,6 +115,7 @@ function parseMentionEvent(event: NDKEvent, readIds: Set<string>): Mention {
     replyTo,
     rootEvent,
     zapSats,
+    customEmoji: type === 'reaction' ? customEmojiOf(event) : undefined,
     createdAt: event.created_at || Math.floor(Date.now() / 1000),
     read: readIds.has(event.id),
   };
@@ -100,8 +147,15 @@ export function useMentions(options: UseMentionsOptions = {}): UseMentionsReturn
     since = 7 * 24 * 60 * 60, // 7 days
     autoSubscribe = true,
   } = options;
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, isConnected, fetchEvents, service } = useNdk();
+  const unreachable = useUnreachable(isConnected);
   const { pubkey, isAuthenticated } = useAuthStore();
+  // The inbox relays, resolved once per key: marking a mention read restarts
+  // the subscription, and that must not re-read the relay list each time.
+  const inboxRef = useRef<{ pubkey: string; urls: Promise<string[]> } | null>(null);
+  const runRef = useRef(0);
+  // Bumped when a relay list that arrived late should reopen the subscription.
+  const [inboxRetry, setInboxRetry] = useState(0);
 
   // Track read status
   const [readIds, setReadIds] = useState<Set<string>>(() => {
@@ -136,7 +190,9 @@ export function useMentions(options: UseMentionsOptions = {}): UseMentionsReturn
 
   const startSubscription = useCallback(() => {
     if (!subscribe || !isConnected || !pubkey) {
-      setState((prev) => ({ ...prev, isLoading: false }));
+      // Not connected is not "nothing here": stay loading, and useUnreachable
+      // turns it into an error if the connection does not come.
+      setState((prev) => ({ ...prev, isLoading: true }));
       return;
     }
 
@@ -162,51 +218,91 @@ export function useMentions(options: UseMentionsOptions = {}): UseMentionsReturn
       limit: limit * 2, // Fetch extra to filter out own notes
     };
 
-    try {
-      const subscription = subscribeStream(subscribe, [filter], {
-        onEvent: (event: NDKEvent) => {
-        // Skip own notes
-        if (event.pubkey === pubkey) return;
-
-        const mention = parseMentionEvent(event, readIds);
-        mentionsMapRef.current.set(mention.id, mention);
-
-        // Sort by created_at descending and limit
-        const sortedMentions = Array.from(mentionsMapRef.current.values())
-          .sort((a, b) => b.createdAt - a.createdAt)
-          .slice(0, limit);
-
-        setState({
-          items: sortedMentions,
-          isLoading: false,
-          error: null,
-          lastUpdated: Date.now(),
+    const run = ++runRef.current;
+    if (!inboxRef.current || inboxRef.current.pubkey !== pubkey) {
+      const own = service?.getOwnRelayUrls() ?? [];
+      const forKey = pubkey;
+      const read = fetchEvents
+        ? readRelayList(fetchEvents, forKey)
+        : { initial: Promise.resolve<RelayListRead>({ status: 'unknown' }), settled: Promise.resolve<RelayListRead>({ status: 'unknown' }) };
+      const entry = { pubkey: forKey, urls: read.initial.then((r) => inboxRelayUrls(tagsOf(r), own)) };
+      inboxRef.current = entry;
+      // A slow or failed read is not an answer, so it is not kept. Once the
+      // real answer arrives it replaces the stand-in and the subscription
+      // reopens on the inbox relays; if the read failed outright, the next
+      // start reads again.
+      void read.initial.then((first) => {
+        if (first.status !== 'unknown') return;
+        void read.settled.then((late) => {
+          if (inboxRef.current !== entry) return;
+          if (late.status === 'unknown') {
+            inboxRef.current = null;
+            return;
+          }
+          inboxRef.current = { pubkey: forKey, urls: Promise.resolve(inboxRelayUrls(tagsOf(late), own)) };
+          if (late.status === 'found') setInboxRetry((n) => n + 1);
         });
-      },
-        onEose: () => {
-        setState((prev) => ({
-          ...prev,
-          isLoading: false,
-          lastUpdated: Date.now(),
-        }));
-      },
-      }, { closeOnEose: false });
-
-
-
-
-      subscriptionRef.current = {
-        unsubscribe: () => subscription.stop(),
-      };
-    } catch (err) {
-      setState({
-        items: [],
-        isLoading: false,
-        error: err instanceof Error ? err.message : 'Failed to fetch mentions',
-        lastUpdated: Date.now(),
       });
     }
-  }, [subscribe, isConnected, pubkey, limit, since, readIds]);
+
+    void inboxRef.current.urls.then((urls) => {
+      // A newer start (key change, mark-read, unmount) superseded this one.
+      if (run !== runRef.current) return;
+      try {
+        const tracked = trackAnswers({
+          onEvent: (event: NDKEvent) => {
+          // Skip own notes
+          if (event.pubkey === pubkey) return;
+
+          const mention = parseMentionEvent(event, readIds);
+          mentionsMapRef.current.set(mention.id, mention);
+
+          // Sort by created_at descending and limit
+          const sortedMentions = Array.from(mentionsMapRef.current.values())
+            .sort((a, b) => b.createdAt - a.createdAt)
+            .slice(0, limit);
+
+          setState({
+            items: sortedMentions,
+            isLoading: false,
+            error: null,
+            lastUpdated: Date.now(),
+          });
+        },
+          onEose: () => {
+          setState((prev) => ({
+            ...prev,
+            isLoading: false,
+            lastUpdated: Date.now(),
+          }));
+        },
+        }, () =>
+          // Nobody answered: an error, never "nothing here". Items that did arrive stay.
+          setState((prev) => ({ ...prev, isLoading: false, error: prev.items.length ? prev.error : NO_RELAY_ANSWERED }))
+        );
+        const subscription = subscribeStream(subscribe, [filter], tracked.handlers, { closeOnEose: false, relaySet: service?.getRelaySetFor(urls) });
+
+
+
+
+        subscriptionRef.current = {
+          unsubscribe: () => {
+          tracked.cancel();
+          subscription.stop();
+        },
+        };
+      } catch (err) {
+        setState({
+          items: [],
+          isLoading: false,
+          error: err instanceof Error ? err.message : 'Failed to fetch mentions',
+          lastUpdated: Date.now(),
+        });
+      }
+    });
+      // inboxRetry is a trigger: a relay list that arrived late reopens the read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subscribe, isConnected, pubkey, limit, since, readIds, fetchEvents, service, inboxRetry]);
 
   // Mark single mention as read
   const markAsRead = useCallback((id: string) => {
@@ -248,6 +344,10 @@ export function useMentions(options: UseMentionsOptions = {}): UseMentionsReturn
 
     return () => {
       if (timeoutId) clearTimeout(timeoutId);
+      // A relay-list read still in flight must not open a subscription later.
+      // runRef is a counter, not a DOM ref; bumping its current value is the point.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      runRef.current++;
       subscriptionRef.current?.unsubscribe();
     };
   }, [autoSubscribe, isAuthenticated, isConnected, startSubscription]);
@@ -256,7 +356,7 @@ export function useMentions(options: UseMentionsOptions = {}): UseMentionsReturn
   const unreadCount = state.items.filter((m) => !m.read).length;
 
   return {
-    ...state,
+    ...withReachability(state, unreachable),
     refresh: startSubscription,
     markAsRead,
     markAllAsRead,

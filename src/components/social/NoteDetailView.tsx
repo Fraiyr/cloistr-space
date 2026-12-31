@@ -23,14 +23,17 @@ import { useNoteActions, ACTION_BLOCKED_MESSAGE } from '@/services/social';
 import { buildReplyTags } from '@/services/social/replyEvents';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
 import { useEmojiSets } from '@/services/social/useEmojiSets';
-import { reactionPayload, type EmojiEntry } from '@/services/social/emojiSets';
+import { isRenderable, reactionPayload, type EmojiEntry } from '@/services/social/emojiSets';
 import { useMirrorSign } from '@/services/cloistr/useMirrorSign';
 import { useContextMenuTrigger } from '@cloistr/ui';
 import { useAuthStore } from '@/stores/authStore';
 import { ReactionPicker } from './ReactionPicker';
+import { EmojiListEditor } from './EmojiListEditor';
 import { RepostMenu } from './RepostMenu';
 import { QuoteComposer } from './QuoteComposer';
 import { ShareMenu, ownRelayHints } from './ShareMenu';
+import { ZapButton } from './ZapButton';
+import type { AuthorProfile } from '@/services/profile/useAuthorProfiles';
 import type { ThreadNode } from '@/services/social/replyEvents';
 import type { Note } from '@/types/social';
 import { REACTION_KIND, REPOST_KIND } from '@/types/social';
@@ -164,7 +167,7 @@ function NoteBody({
   featured = false,
 }: {
   note: Note;
-  profile?: { name?: string; displayName?: string; picture?: string };
+  profile?: AuthorProfile;
   featured?: boolean;
 }) {
   const name = profile?.displayName || profile?.name || abbreviate(encodeProfile(note.pubkey));
@@ -187,12 +190,12 @@ function NoteBody({
         </span>
       </div>
 
-      <NoteContent content={note.content} compact={!featured} />
+      <NoteContent content={note.content} media={note.media} />
 
       {/* The featured (root) note gets interactive action buttons. Reply
           cards navigate to their own thread when clicked, where they become
           the featured note and get their own action row. */}
-      {featured && <NoteActions note={note} />}
+      {featured && <NoteActions note={note} authorProfile={profile} />}
     </article>
   );
 }
@@ -269,15 +272,24 @@ function useNoteOwnEngagement(noteId: string) {
  * NOT shown on reply cards: clicking a reply navigates to its own thread,
  * where it becomes the featured note and gets this row.
  */
-function NoteActions({ note }: { note: Note }) {
+function NoteActions({ note, authorProfile }: { note: Note; authorProfile?: AuthorProfile }) {
   const { react, repost, undo, canAct } = useNoteActions();
   const { relayStatuses } = useNdk();
   const quoteHints = useMemo(() => ownRelayHints(relayStatuses), [relayStatuses]);
-  const { emoji, isLoading: emojiLoading } = useEmojiSets();
-  const { mirrorMap, isSigning } = useMirrorSign();
+  const { emoji, isLoading: emojiLoading, refresh: refreshEmoji } = useEmojiSets();
+  const { sign, mirrorMap, isSigning } = useMirrorSign();
+  // Ask for picture links as soon as custom icons resolve, as the feed does.
+  // Without this the picker's custom icons here never left "pending".
+  useEffect(() => {
+    const urls = emoji
+      .filter((e) => !isRenderable(e) && typeof e.url === 'string')
+      .map((e) => e.url as string);
+    if (urls.length > 0) void sign(urls);
+  }, [emoji, sign]);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [quoting, setQuoting] = useState(false);
+  const [emojiEditorOpen, setEmojiEditorOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const {
@@ -457,9 +469,19 @@ function NoteActions({ note }: { note: Note }) {
                 void handleReact(entry);
               }}
               onClose={() => setPickerOpen(false)}
+              onManage={() => setEmojiEditorOpen(true)}
             />
           )}
         </div>
+
+        <ZapButton
+          eventId={note.id}
+          eventPubkey={note.pubkey}
+          address={authorProfile}
+          canAct={canAct}
+          zapAmountSats={note.engagement.zapAmount}
+          relays={quoteHints}
+        />
 
         <ShareMenu noteId={note.id} authorPubkey={note.pubkey} />
       </div>
@@ -483,6 +505,14 @@ function NoteActions({ note }: { note: Note }) {
       {quoting && (
         <QuoteComposer note={note} relays={quoteHints} onDone={() => setQuoting(false)} />
       )}
+
+      <EmojiListEditor
+        isOpen={emojiEditorOpen}
+        onClose={() => {
+          setEmojiEditorOpen(false);
+          refreshEmoji();
+        }}
+      />
     </div>
   );
 }
