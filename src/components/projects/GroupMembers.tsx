@@ -3,6 +3,7 @@
  * Displays members and admins of a NIP-29 group
  */
 
+import { Avatar } from '@/components/social/Avatar';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useGroupMembers, type GroupMember } from '@/services/groups/useGroupMembers';
@@ -334,25 +335,11 @@ function MemberRow({
   // the owner gets a disabled button, not an absent one — affordance, not silence.
   const removeBlocked = isOwner && editorPubkey !== ownerPubkey;
   const displayName = profile?.displayName || profile?.name || formatPubkey(member.pubkey);
-  const initials = displayName.slice(0, 2).toUpperCase();
 
   return (
     <div className="rounded-lg p-1">
       <div className="flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-cloistr-light/5">
-      {profile?.picture ? (
-        <img
-          src={profile.picture}
-          alt=""
-          className="h-10 w-10 rounded-full object-cover"
-          onError={(e) => {
-            e.currentTarget.style.display = 'none';
-          }}
-        />
-      ) : (
-        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-cloistr-primary/20 text-sm font-medium text-cloistr-primary">
-          {initials}
-        </div>
-      )}
+      <Avatar pubkey={member.pubkey} name={displayName} picture={profile?.picture} className="h-10 w-10 shrink-0 text-sm" />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <Link

@@ -15,11 +15,12 @@
  */
 
 import { useEffect, useRef, useState, useMemo } from 'react';
-import type { NDKFilter, NDKSubscription } from '@nostr-dev-kit/ndk';
+import type { NDKFilter, NDKRelaySet, NDKSubscription } from '@nostr-dev-kit/ndk';
 import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { METADATA_KIND, parseProfileContent } from './profileEvents';
 import { loadTiming } from '@/services/performance';
 import { saveProfiles, loadProfilesFor } from '@/services/cache';
+import { useChosenAmong } from '@/services/social/strangerMedia';
 
 /**
  * Read `lud06` straight off a kind:0's raw JSON, bypassing
@@ -72,7 +73,7 @@ export type AuthorProfiles = Map<string, AuthorProfile>;
  * left the current page would make avatars flicker out on scroll.
  */
 export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, isConnected, service } = useNdk();
   const [profiles, setProfiles] = useState<AuthorProfiles>(new Map());
 
   const cacheRef = useRef<AuthorProfiles>(new Map());
@@ -114,25 +115,27 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
     [pubkeys]
   );
 
+  const chosenKey = useChosenAmong(pubkeysKey);
+
   useEffect(() => {
     if (!subscribe || !isConnected || pubkeysKey === '') return;
+    const chosen = new Set(chosenKey.split(','));
+    // Someone asked about as a stranger is asked about once more when the
+    // contact list turns out to name them: their own relays may hold more.
+    const askedAs = (pubkey: string) => (chosen.has(pubkey) ? `chosen:${pubkey}` : pubkey);
 
     // Only authors we have not already asked about. Without this the effect
     // would re-subscribe every time it runs, which for an infinite-scroll
     // feed is continuously.
     const unresolved = pubkeysKey
       .split(',')
-      .filter((pubkey) => !requestedRef.current.has(pubkey));
+      .filter((pubkey) => !requestedRef.current.has(askedAs(pubkey)) && !requestedRef.current.has(`chosen:${pubkey}`));
     if (unresolved.length === 0) return;
 
     for (const pubkey of unresolved) {
-      requestedRef.current.add(pubkey);
+      requestedRef.current.add(askedAs(pubkey));
     }
 
-    const filter: NDKFilter = {
-      kinds: [METADATA_KIND],
-      authors: unresolved,
-    };
 
     // Historical content: a kind:0 exists already or it does not. The opening
     // burst is the answer, so handlers are registered at subscribe time.
@@ -140,7 +143,7 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
     // Left open rather than closeOnEose because kind:0 is replaceable -- if
     // someone updates their picture while the feed is on screen, the new event
     // arrives on this same subscription and the avatar updates in place.
-    const sub = subscribeStream(subscribe, [filter], {
+    const handlers = {
       onEvent: (event: NDKEvent) => {
         const existing = cacheRef.current.get(event.pubkey);
         // kind:0 is replaceable: the newest wins, not the last to arrive. A
@@ -186,7 +189,17 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
         // Persist to IndexedDB. Fire-and-forget; failures are harmless.
         void saveProfiles(new Map([[event.pubkey, next]]));
       },
-    });
+    };
+    const ask = (authors: string[], opts?: { relaySet: NDKRelaySet }) => {
+      if (authors.length === 0) return;
+      const filter: NDKFilter = { kinds: [METADATA_KIND], authors };
+      subsRef.current.push(subscribeStream(subscribe, [filter], handlers, opts));
+    };
+    ask(unresolved.filter((pubkey) => chosen.has(pubkey)));
+    // Everyone else only from relays Space already uses. With none to name,
+    // nobody is asked: leaving the set out would let NDK connect to theirs.
+    const known = service?.getKnownRelaySet();
+    if (known) ask(unresolved.filter((pubkey) => !chosen.has(pubkey)), { relaySet: known });
 
     // DELIBERATELY NO CLEANUP HERE. Returning () => sub.stop() looks correct
     // and destroys the feature.
@@ -204,8 +217,7 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
     // effect's dependency at all -- there is nothing left for a landed
     // profile to retrigger. Subscriptions are instead collected and stopped
     // by the effect below.
-    subsRef.current.push(sub);
-  }, [subscribe, isConnected, pubkeysKey]);
+  }, [subscribe, isConnected, service, pubkeysKey, chosenKey]);
 
   // Tear down on unmount, and on a connection change.
   //

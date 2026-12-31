@@ -3,6 +3,7 @@
  * Displays chat messages and allows sending new ones
  */
 
+import { Avatar } from '@/components/social/Avatar';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useGroupChat } from '@/services/groups';
 import { useAuthorProfiles } from '@/services/profile';
@@ -169,17 +170,7 @@ function MessageBubble({
 
   return (
     <div className="flex gap-3">
-      {author?.picture ? (
-        <img
-          src={author.picture}
-          alt=""
-          className="h-8 w-8 rounded-full object-cover"
-        />
-      ) : (
-        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-cloistr-primary/20 text-xs font-medium text-cloistr-primary">
-          {displayName.slice(0, 2).toUpperCase()}
-        </div>
-      )}
+      <Avatar pubkey={message.pubkey} name={displayName} picture={author?.picture} className="h-8 w-8 shrink-0 text-xs" />
       {/* min-w-0 so an unbreakable string in the message body shrinks this
           column rather than widening the whole chat pane. */}
       <div className="min-w-0 flex-1">

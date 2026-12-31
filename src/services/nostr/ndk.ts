@@ -526,6 +526,18 @@ export class NdkService {
   }
 
   /**
+   * The relays Space already talks to: the user's own and any connected now.
+   *
+   * For asking about people the user did not choose. A filter that names an
+   * author and carries no relay set makes NDK connect to relays that author
+   * picked, which then see the user's address. This set opens nothing new.
+   */
+  getKnownRelaySet(): NDKRelaySet | undefined {
+    const connected = [...this.relayStatuses.values()].filter((s) => s.status === 'connected').map((s) => s.url);
+    return this.getRelaySetFor([...new Set([...this.configuredRelays, ...connected])]);
+  }
+
+  /**
    * Fetch from the user's own relays only.
    *
    * For kinds that live on OUR relay by construction -- the NIP-0A contact

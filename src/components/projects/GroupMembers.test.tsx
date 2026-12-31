@@ -19,6 +19,9 @@ import type { AdminPermission } from '@/types/groups';
 const render = (ui: React.ReactElement) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 
 // Mock the hook
+// Whose picture may load is Avatar's business (remotePictures.test.tsx).
+vi.mock('@/services/social/strangerMedia', () => ({ useLoadsMediaOf: () => true }));
+vi.mock('@/services/cloistr/useMirrorSign', () => ({ useMirrorSign: () => ({ sign: async () => {}, mirrorMap: new Map(), isSigning: false }) }));
 vi.mock('@/services/groups/useGroupMembers');
 
 // The component now resolves member names and offers admin controls, both of

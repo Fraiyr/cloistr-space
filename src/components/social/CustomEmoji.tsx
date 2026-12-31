@@ -29,6 +29,7 @@ export function CustomEmoji({ shortcode, url, className = 'h-5 w-5' }: CustomEmo
   if (result?.state === 'ok') {
     return (
       <img
+        referrerPolicy="no-referrer"
         src={result.url}
         alt={`:${shortcode}:`}
         title={`:${shortcode}:`}
