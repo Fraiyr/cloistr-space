@@ -104,6 +104,18 @@ export function extractOwnerPrefix(identifier: string): string | null {
 }
 
 /**
+ * Is this kind:39000, 39001 or 39002 about this project, and only this one?
+ *
+ * Relays index every `d` tag, so an event carrying two is found under both,
+ * while it can stand for one address only. Taken for either, someone's own
+ * project could speak for another. One `d` tag, and it is this one.
+ */
+export function isAboutProject(identifier: string, event: { tags: string[][] }): boolean {
+  const ids = event.tags.filter((t) => t[0] === 'd');
+  return ids.length === 1 && ids[0][1] === identifier;
+}
+
+/**
  * Build a pubkey-aware group identifier.
  *
  * Called by useGroupActions.createGroup; exported for tests. The random suffix

@@ -10,7 +10,7 @@ import { useAuthStore } from '@/stores/authStore';
 import type { Group, GroupMembership, AdminPermission } from '@/types/groups';
 import { GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND } from '@/types/groups';
 import { verifyFresh } from '@/services/nostr/verifyFresh';
-import { extractOwnerPrefix, TRANSFER_TAG } from './ownership';
+import { extractOwnerPrefix, isAboutProject, TRANSFER_TAG } from './ownership';
 import { hasFirstRecord, withFirstRecordNdk } from './firstRecord';
 import {
   authoritativeMembers,
@@ -214,6 +214,8 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
    * A legacy group has no owner to check against; its lists are merged.
    */
   const recordTrustEvent = useCallback((groupId: string, event: NDKEvent) => {
+    // A relay may answer with an event for another group.
+    if (!isAboutProject(groupId, event)) return;
     if (!extractOwnerPrefix(groupId)) {
       if (event.kind === GROUP_ADMINS_KIND) {
         const lists = adminListsRef.current;
@@ -225,8 +227,6 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
       return;
     }
 
-    // A relay may answer with an event for another group.
-    if (event.tags.find((t) => t[0] === 'd')?.[1] !== groupId) return;
     const verified = trustEventsRef.current.get(groupId) ?? new Map<string, NDKEvent>();
     const pending = pendingEventsRef.current.get(groupId) ?? new Map<string, NDKEvent>();
     trustEventsRef.current.set(groupId, verified);
@@ -274,7 +274,7 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
 
     // An id from before owners were part of it has nobody to check against, so
     // its details are taken as they come. recordTrustEvent did the rest.
-    if (event.kind === GROUP_METADATA_KIND && !extractOwnerPrefix(groupId)) {
+    if (event.kind === GROUP_METADATA_KIND && !extractOwnerPrefix(groupId) && isAboutProject(groupId, event)) {
       const group = parseGroupEvent(event);
       if (group) groupMetadataRef.current.set(groupId, group);
     }

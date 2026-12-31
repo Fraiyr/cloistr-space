@@ -6,7 +6,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useNdk } from '@/services/nostr';
 import { useGroupActions } from '@/services/groups/useGroupActions';
-import { extractOwnerPrefix } from '@/services/groups/ownership';
+import { extractOwnerPrefix, isAboutProject } from '@/services/groups/ownership';
 import { authoritativeMetadata, resolveTrustedWriters } from '@/services/groups/trustedWriters';
 import { GROUP_METADATA_KIND, type Group } from '@/types/groups';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -57,7 +57,7 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
         const speaking: NDKEvent[] = [];
         events.forEach((event: NDKEvent) => {
           const identifier = event.tags.find((t) => t[0] === 'd')?.[1];
-          if (!identifier) return;
+          if (!identifier || !isAboutProject(identifier, event)) return;
           if (!extractOwnerPrefix(identifier)) speaking.push(event);
           else byId.set(identifier, [...(byId.get(identifier) ?? []), event]);
         });
