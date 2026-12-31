@@ -6,6 +6,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { GroupList } from './GroupList'
 
 // Mock the hook
+// Whose picture may load is Avatar's business (remotePictures.test.tsx).
+vi.mock('@/services/cloistr/useMirrorSign', () => ({ useMirrorSign: () => ({ sign: async () => {}, mirrorMap: new Map(), isSigning: false }) }));
 vi.mock('@/services/groups', () => ({
   useGroups: vi.fn(),
 }))

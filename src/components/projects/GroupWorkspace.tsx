@@ -21,9 +21,10 @@ interface GroupWorkspaceProps {
   groupId: string;
   groupName: string;
   onLeaveGroup?: () => void;
+  onCreateNew?: (name: string) => void;
 }
 
-export function GroupWorkspace({ groupId, groupName, onLeaveGroup }: GroupWorkspaceProps) {
+export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew }: GroupWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<Tab>('chat');
 
   // Gated on the permission this tab actually needs, not on a derived isAdmin.
@@ -161,7 +162,7 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup }: GroupWorksp
           <GroupFiles groupId={groupId} />
         )}
         {activeTab === 'settings' && (
-          <GroupSettings groupId={groupId} canAdmin={canAdmin} />
+          <GroupSettings groupId={groupId} canAdmin={canAdmin} onCreateNew={onCreateNew} />
         )}
         {activeTab === 'members' && (
           <GroupMembers groupId={groupId} />

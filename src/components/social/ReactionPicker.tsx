@@ -135,6 +135,7 @@ export function ReactionPicker({
                   >
                     {src ? (
                       <img
+                        referrerPolicy="no-referrer"
                         src={src}
                         alt={`:${entry.shortcode}:`}
                         className="h-7 w-7 rounded object-contain"

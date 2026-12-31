@@ -3,6 +3,23 @@
  * member list cannot be checked, and that some things are not from members.
  */
 
+/**
+ * A project whose id names no owner. The relay takes changes to a project only
+ * from its owner, so for these it refuses everybody's.
+ */
+export function OlderProject({ onCreate }: { onCreate?: () => void }) {
+  return (
+    <div role="status" className="space-y-2 rounded-lg border border-cloistr-warning/30 bg-cloistr-warning/10 p-3 text-sm text-cloistr-light/80">
+      <p>This older project is read-only: it can still be opened, but not renamed or changed. Create a new project to go on.</p>
+      {onCreate && (
+        <button onClick={onCreate} className="min-h-[44px] text-sm text-cloistr-primary underline hover:no-underline">
+          Create a new project with this name
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** For an id from before project ids named their owner. */
 export function UnverifiableMembers() {
   return (

@@ -7,7 +7,7 @@
  * only accepted where the route tells us what it means.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useParams, useNavigate, Navigate } from 'react-router-dom';
 import {
@@ -24,17 +24,8 @@ import type { Nip05State } from '@/services/profile/useNip05';
 import { useAuthorNotes } from '@/services/profile/useAuthorNotes';
 import { useFollow, FOLLOW_BLOCKED_MESSAGE } from '@/services/profile/useFollow';
 import { NoteContent, OVER_CARD_LINK } from '@/components/social/NoteContent';
-
-/**
- * Return src only when it has a safe absolute URL scheme (http or https).
- * A scheme-less value resolves relative to the current page.
- */
-function safeImageUrl(src: string | undefined): string | null {
-  if (!src) return null;
-  const t = src.trim();
-  if (!t.startsWith('https://') && !t.startsWith('http://')) return null;
-  return t;
-}
+import { Avatar } from '@/components/social/Avatar';
+import { useIsChosen } from '@/services/social/strangerMedia';
 
 /**
  * Verification badge for a NIP-05 address. Three distinguishable states:
@@ -115,36 +106,35 @@ export function UserProfileView() {
 function ProfileBody({ pubkey }: { pubkey: string }) {
   const navigate = useNavigate();
   const profiles = useAuthorProfiles(useMemo(() => [pubkey], [pubkey]));
-  const { notes, isLoading } = useAuthorNotes(pubkey);
+  const chosen = useIsChosen(pubkey);
+  const [theirRelays, setTheirRelays] = useState(false);
+  const { notes, isLoading } = useAuthorNotes(pubkey, chosen || theirRelays);
   const follow = useFollow(pubkey);
 
   const profile = profiles.get(pubkey);
-  const nip05State = useNip05(profile?.nip05, pubkey);
+  // Checking asks a server this person named.
+  const [checkAddress, setCheckAddress] = useState(false);
+  const checking = chosen || checkAddress;
+  const nip05State = useNip05(checking ? profile?.nip05 : undefined, pubkey);
   const name = profile?.displayName || profile?.name || abbreviate(encodeProfile(pubkey));
 
   return (
     <div className="mx-auto max-w-2xl space-y-6 p-4">
       <header className="flex items-start gap-4">
-        {safeImageUrl(profile?.picture) ? (
-          <img
-            src={safeImageUrl(profile?.picture)!}
-            alt=""
-            className="h-16 w-16 shrink-0 rounded-full object-cover"
-            // A dead avatar host must not leave a broken-image glyph.
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-            }}
-          />
-        ) : (
-          <div className="h-16 w-16 shrink-0 rounded-full bg-cloistr-primary/20" />
-        )}
+        <Avatar pubkey={pubkey} name={name} picture={profile?.picture} className="h-16 w-16 shrink-0 text-lg" />
 
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-xl font-medium text-cloistr-light">{name}</h1>
           {profile?.nip05 && (
             <p className="flex items-center gap-1.5 text-sm text-cloistr-light/60">
               <span className="truncate">{profile.nip05}</span>
-              <Nip05Badge state={nip05State} />
+              {checking ? (
+                <Nip05Badge state={nip05State} />
+              ) : (
+                <button onClick={() => setCheckAddress(true)} className="shrink-0 text-xs text-cloistr-primary underline hover:no-underline">
+                  Check this address
+                </button>
+              )}
             </p>
           )}
           {profile?.lud16 && (
@@ -224,6 +214,15 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
             </li>
           ))}
         </ul>
+
+        {!chosen && !theirRelays && !isLoading && (
+          <button
+            onClick={() => setTheirRelays(true)}
+            className="mt-3 min-h-[44px] text-sm text-cloistr-primary underline hover:no-underline"
+          >
+            Look for more on this person&apos;s own relays
+          </button>
+        )}
       </section>
 
       <button
