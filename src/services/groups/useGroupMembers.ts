@@ -17,6 +17,7 @@ import {
   type AdminPermission,
 } from '@/types/groups';
 import { resolveTrustedWriters, authoritativeMembers } from './trustedWriters';
+import { withFirstRecordNdk } from './firstRecord';
 
 export interface GroupMember {
   pubkey: string;
@@ -49,7 +50,7 @@ interface UseGroupMembersReturn {
  * Hook for fetching members of a group
  */
 export function useGroupMembers(groupId: string): UseGroupMembersReturn {
-  const { fetchFromOwnRelays, isConnected } = useNdk();
+  const { fetchFromOwnRelays, readFromHomeRelay, isConnected } = useNdk();
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,10 +84,11 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
           '#d': [groupId],
         });
 
+        const all = await withFirstRecordNdk(groupId, events, readFromHomeRelay);
         if (cancelled) return;
 
-        const all = Array.from(events);
         const writers = resolveTrustedWriters(groupId, all);
+        if (writers.status === 'unread') throw new Error('Could not load this project, try again.');
         const memberMap = new Map<string, GroupMember>();
 
         if (writers.status === 'resolved') {
@@ -172,7 +174,7 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
     return () => {
       cancelled = true;
     };
-  }, [fetchFromOwnRelays, isConnected, groupId, refreshKey]);
+  }, [fetchFromOwnRelays, readFromHomeRelay, isConnected, groupId, refreshKey]);
 
   return {
     members,

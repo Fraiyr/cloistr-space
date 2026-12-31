@@ -526,6 +526,18 @@ export class NdkService {
   }
 
   /**
+   * The relays Space already talks to: the user's own and any connected now.
+   *
+   * For asking about people the user did not choose. A filter that names an
+   * author and carries no relay set makes NDK connect to relays that author
+   * picked, which then see the user's address. This set opens nothing new.
+   */
+  getKnownRelaySet(): NDKRelaySet | undefined {
+    const connected = [...this.relayStatuses.values()].filter((s) => s.status === 'connected').map((s) => s.url);
+    return this.getRelaySetFor([...new Set([...this.configuredRelays, ...connected])]);
+  }
+
+  /**
    * Fetch from the user's own relays only.
    *
    * For kinds that live on OUR relay by construction -- the NIP-0A contact
@@ -549,8 +561,26 @@ export class NdkService {
    * Rejects if nothing settles within OWN_RELAY_READ_TIMEOUT_MS.
    */
   readFromOwnRelays(filters: NDKFilter | NDKFilter[]): Promise<{ events: NDKEvent[]; answeredBy: number }> {
+    return this.readFrom(this.getOwnRelaySet(), filters);
+  }
+
+  /**
+   * Ask Space's own default relay, for a user whose relay list leaves it out.
+   * Empty, without asking, when it is on the list: they have its answer already.
+   */
+  async readFromHomeRelay(filters: NDKFilter | NDKFilter[]): Promise<NDKEvent[]> {
+    const missing = defaultRelays.map((url) => NdkService.normalizeUrl(url)).filter((url) => !this.configuredRelays.has(url));
+    if (missing.length === 0) return [];
+    const { events, answeredBy } = await this.readFrom(this.getRelaySetFor(missing), filters);
+    if (answeredBy === 0) throw new Error('No answer from the default relay.');
+    return events;
+  }
+
+  private readFrom(
+    relaySet: NDKRelaySet | undefined,
+    filters: NDKFilter | NDKFilter[],
+  ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
-    const relaySet = this.getOwnRelaySet();
     return new Promise((resolve, reject) => {
       const events = new Map<string, NDKEvent>();
       let settled = false;

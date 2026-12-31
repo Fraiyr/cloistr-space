@@ -19,7 +19,7 @@
 
 import { useMemo, useState } from 'react';
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
-import { useGroupOwner } from '@/services/groups/useGroupOwner';
+import { useGroupOwner, useTakeOverFailure } from '@/services/groups/useGroupOwner';
 import { useGroups } from '@/services/groups/useGroups';
 import { FinishProjectSetup } from './FinishProjectSetup';
 
@@ -37,6 +37,7 @@ interface Edits {
 export function GroupSettings({ groupId, canAdmin }: Props) {
   const admin = useGroupAdmin(groupId);
   const owner = useGroupOwner(groupId);
+  const takeOverFailure = useTakeOverFailure(groupId);
   const { groups } = useGroups();
   /**
    * MATCH ON `identifier`, NOT `id`.
@@ -164,6 +165,17 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
           onDismiss={owner.dismiss}
         />
       )}
+      {takeOverFailure && (
+        <p role="status" className="text-xs text-cloistr-warning">
+          This project was handed to you, but its member and admin lists are not saved in your name yet.{' '}
+          {takeOverFailure} Space tries again the next time you open the project.
+        </p>
+      )}
+      {!owner.isLoading && owner.ownership?.status === 'unread' && (
+        <p role="status" className="text-xs text-cloistr-light/70">
+          Could not load who owns this project, try again.
+        </p>
+      )}
       {!owner.isLoading && owner.ownership?.status === 'legacy' && (
         <div className="border-t border-cloistr-light/10 pt-4">
           <p className="text-xs font-medium text-cloistr-light/60">Ownership</p>
@@ -250,6 +262,9 @@ function OwnershipTransfer({
           </p>
           <p className="text-xs text-cloistr-warning">
             Once transferred, reversing this requires the new owner's cooperation.
+          </p>
+          <p className="text-xs text-cloistr-light/70">
+            Until the next update, the previous owner could still take the project back.
           </p>
           <Field
             label="New owner (npub or hex pubkey)"

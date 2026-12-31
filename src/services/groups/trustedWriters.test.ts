@@ -109,7 +109,8 @@ describe('self-published membership', () => {
     const writers = resolveTrustedWriters(GROUP, events);
     if (writers.status !== 'resolved') throw new Error('expected resolved');
 
-    expect(writers.admins.map((a) => a.pubkey)).toEqual([BOB]);
+    // The owner first, always: they need no list to name them.
+    expect(writers.admins.map((a) => a.pubkey)).toEqual([ALICE, BOB]);
     expect(writers.memberWriters.has(EVE)).toBe(false);
   });
 
@@ -286,11 +287,11 @@ describe('legacy identifiers', () => {
     expect(authoritativeMembers(resolveTrustedWriters(LEGACY_GROUP, events), events)).toBeNull();
   });
 
-  it('is unverifiable when the owner has published no kind:39000 we can see', () => {
+  it('is unread, not unverifiable, when the owner has published no kind:39000 we can see', () => {
     // The prefix is in the d-tag, but with no event from a matching pubkey
     // there is no full owner pubkey to compare authors against.
     const events = [memberList(EVE, 999, [EVE])];
-    expect(resolveTrustedWriters(GROUP, events).status).toBe('unverifiable');
+    expect(resolveTrustedWriters(GROUP, events).status).toBe('unread');
   });
 });
 
@@ -367,6 +368,7 @@ describe('after the owner transfers the group', () => {
   it('still trusts only the new owner for the admin list', () => {
     const events = [handOver(), adminList(ALICE, 150, [[BOB, 'add-user']])];
     const writers = resolveTrustedWriters(GROUP, events);
-    expect(writers.status === 'resolved' && writers.admins).toEqual([]);
+    expect(writers.status === 'resolved' && writers.admins.map((e) => e.pubkey)).toEqual([writers.status === 'resolved' && writers.owner]);
+    expect(writers.status === 'resolved' && writers.owner).not.toBe(ALICE);
   });
 });

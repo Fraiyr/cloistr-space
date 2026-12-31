@@ -6,7 +6,8 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useNdk } from '@/services/nostr';
 import { useGroupActions } from '@/services/groups/useGroupActions';
-import { extractOwnerPrefix } from '@/services/groups/ownership';
+import { extractOwnerPrefix, isAboutProject } from '@/services/groups/ownership';
+import { authoritativeMetadata, resolveTrustedWriters } from '@/services/groups/trustedWriters';
 import { GROUP_METADATA_KIND, type Group } from '@/types/groups';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 
@@ -45,26 +46,32 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
 
         if (cancelled) return;
 
-        const publicGroups: Group[] = [];
-
+        // Which of several events speaks for a project. An id that names its
+        // creator is followed from there: the newest by its owner today. Anyone
+        // can publish a kind:39000 carrying another project's id plus a `public`
+        // tag, and this is the PUBLIC directory: unchecked, that would list a
+        // private project here under a name and picture of their choosing. Ids
+        // from before that scheme have nobody to check against and are taken as
+        // they come, as in useGroups.
+        const byId = new Map<string, NDKEvent[]>();
+        const speaking: NDKEvent[] = [];
         events.forEach((event: NDKEvent) => {
           const identifier = event.tags.find((t) => t[0] === 'd')?.[1];
+          if (!identifier || !isAboutProject(identifier, event)) return;
+          if (!extractOwnerPrefix(identifier)) speaking.push(event);
+          else byId.set(identifier, [...(byId.get(identifier) ?? []), event]);
+        });
+        for (const [identifier, all] of byId) {
+          const event = authoritativeMetadata(resolveTrustedWriters(identifier, all), all);
+          if (event) speaking.push(event);
+        }
+
+        const publicGroups: Group[] = [];
+        speaking.forEach((event) => {
+          const identifier = event.tags.find((t) => t[0] === 'd')![1];
           const name = event.tags.find((t) => t[0] === 'name')?.[1];
           const isPublic = event.tags.some((t) => t[0] === 'public');
-
-          if (!identifier || !name || !isPublic) return;
-
-          // Author filter, same check the useGroups sidebar applies and for a
-          // stronger reason: this is the PUBLIC directory. A pubkey-aware
-          // identifier embeds its creator's pubkey prefix, so an event whose
-          // author does not match is someone else publishing under that
-          // group's identity. Without this, anyone can publish a kind:39000
-          // carrying another group's `d` tag plus a `public` tag and list a
-          // private group here under a name, description and picture they
-          // choose. Legacy identifiers carry no prefix and so no anchor to
-          // verify against; they are accepted unconditionally, as in useGroups.
-          const ownerPrefix = extractOwnerPrefix(identifier);
-          if (ownerPrefix && !event.pubkey.startsWith(ownerPrefix)) return;
+          if (!name || !isPublic) return;
 
           publicGroups.push({
             id: event.id ?? '',

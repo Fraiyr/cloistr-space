@@ -25,6 +25,8 @@ export interface RelayClient {
    * cannot back a replace-the-whole-list edit.
    */
   read?(filter: Record<string, unknown>): Promise<{ events: Event[]; answeredBy: number }>;
+  /** Space's own default relay, when the user's list leaves it out; else nothing. */
+  readHome?(filter: Record<string, unknown>): Promise<Event[]>;
   /** A read of every relay, naming those that did not answer. */
   readEvery?(filter: Record<string, unknown>): Promise<{ events: Event[]; unanswered: string[] }>;
 }
@@ -96,12 +98,14 @@ export async function publishOrThrow(relay: RelayClient, event: Event): Promise<
 export async function signAndPublish(
   signer: SignerInterface,
   relay: RelayClient,
-  template: { kind: number; content: string; tags: string[][] },
+  /** `after`: date it later than this, for an event that must supersede one already seen, whatever this clock says. */
+  template: { kind: number; content: string; tags: string[][]; after?: number },
 ): Promise<PublishOutcome> {
   const pubkey = await signer.getPublicKey();
+  const { after = 0, ...event } = template;
   const signed = await signer.signEvent({
-    ...template,
-    created_at: Math.floor(Date.now() / 1000),
+    ...event,
+    created_at: Math.max(Math.floor(Date.now() / 1000), after + 1),
     pubkey,
   });
   return publishOrThrow(relay, signed);

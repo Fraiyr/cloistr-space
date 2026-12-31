@@ -46,7 +46,14 @@
  * the new owner's first add removed everyone.)
  *
  * The admin list is NOT carried over: it stays owner-only, so the new owner
- * is the only admin until they write one.
+ * is the only admin until they write one. They hold every permission from the
+ * hand-over itself: an owner who first had to be named in a list only they can
+ * write could never run the project.
+ *
+ * A list counts for the CURRENT era only if it is dated after the hand-over that
+ * began it. Without that, a project handed back would return to the member list
+ * its first owner wrote before handing it on, and one the new owner wrote
+ * earlier, as an admin, would beat the previous owner's newer one.
  *
  * A previous owner can backdate a list into their own era. That grants them
  * nothing they lack: the latest kind:39000 decides a hand-over, so they can
@@ -79,6 +86,7 @@ import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import type { AdminPermission } from '@/types/groups';
 import { GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND, GROUP_METADATA_KIND } from '@/types/groups';
 import { resolveOwnership, previousOwners } from './ownership';
+import { ALL_PERMISSIONS } from './permissions';
 
 /** Permissions that make an admin a trusted writer of the MEMBER list. */
 const MEMBER_WRITE_PERMISSIONS: AdminPermission[] = ['add-user', 'remove-user'];
@@ -93,6 +101,9 @@ export interface AdminEntry {
  *
  * 'resolved'      — the d-tag carries an owner prefix; filtering applies.
  * 'unverifiable'  — legacy identifier, no anchor, nothing can be filtered.
+ * 'unread'        — the id names a creator whose events were not read. Trust
+ *                   nobody's lists: taking the newest here let a stranger's be
+ *                   shown, and published again under the owner's key.
  */
 export type TrustedWriters =
   | {
@@ -102,13 +113,18 @@ export type TrustedWriters =
       admins: AdminEntry[];
       /** Pubkeys whose kind:39002 is authoritative: owner + member-managing admins. */
       memberWriters: Set<string>;
+      /** Pubkeys whose kind:39000 is authoritative: owner + admins who may edit details. */
+      metadataWriters: Set<string>;
+      /** created_at of the hand-over that made `owner` the owner; -1 for the creator's first era. */
+      since: number;
       /**
        * Each previous owner's era, newest first: who could write the member
        * list then, and until when. Read only while the current era has no list.
        */
       pastEras: PastEra[];
     }
-  | { status: 'unverifiable' };
+  | { status: 'unverifiable' }
+  | { status: 'unread' };
 
 export interface PastEra {
   owner: string;
@@ -164,12 +180,10 @@ export function resolveTrustedWriters(identifier: string, events: NDKEvent[]): T
   const adminEvents = events.filter((e) => e.kind === GROUP_ADMINS_KIND);
 
   const ownership = resolveOwnership(identifier, metadata);
-  if (ownership.status !== 'owner') return { status: 'unverifiable' };
+  if (ownership.status === 'legacy') return { status: 'unverifiable' };
+  if (ownership.status !== 'owner') return { status: 'unread' };
 
   const owner = ownership.ownerPubkey;
-
-  // Owner-only, by design. See the file comment.
-  const admins = parseAdminEntries(latestFrom(adminEvents, new Set([owner])));
 
   const pastEras = previousOwners(identifier, metadata).map(({ owner: was, handedOverAt }) => ({
     owner: was,
@@ -180,7 +194,34 @@ export function resolveTrustedWriters(identifier: string, events: NDKEvent[]): T
     ),
   }));
 
-  return { status: 'resolved', owner, admins, memberWriters: memberWritersOf(owner, admins), pastEras };
+  const since = pastEras[0]?.until ?? -1;
+  // Owner-only, by design. See the file comment.
+  const listed = parseAdminEntries(latestFrom(datedAfter(adminEvents, since), new Set([owner])));
+  const admins = [{ pubkey: owner, permissions: [...ALL_PERMISSIONS] }, ...listed.filter((a) => a.pubkey !== owner)];
+
+  return {
+    status: 'resolved',
+    owner,
+    admins,
+    memberWriters: memberWritersOf(owner, admins),
+    metadataWriters: new Set(admins.filter((a) => a.permissions.includes('edit-metadata')).map((a) => a.pubkey)),
+    since,
+    pastEras,
+  };
+}
+
+/**
+ * The kind:39000 that says what the project is called and who may see it: the
+ * newest by someone allowed to write it, or, until a new owner has, the one that
+ * handed the project over, which carries the details with it.
+ */
+export function authoritativeMetadata(writers: TrustedWriters, events: NDKEvent[]): NDKEvent | null {
+  if (writers.status !== 'resolved') return null;
+  const metadata = events.filter((e) => e.kind === GROUP_METADATA_KIND);
+  const current = latestFrom(datedAfter(metadata, writers.since), writers.metadataWriters);
+  if (current) return current;
+  const [last] = writers.pastEras;
+  return last ? latestFrom(datedBy(metadata, last.until), new Set([last.owner])) : null;
 }
 
 /** The owner, plus each admin allowed to add or remove members. */
@@ -192,6 +233,10 @@ function memberWritersOf(owner: string, admins: AdminEntry[]): Set<string> {
     }
   }
   return writers;
+}
+
+function datedAfter(events: NDKEvent[], since: number): NDKEvent[] {
+  return events.filter((e) => (e.created_at ?? 0) > since);
 }
 
 function datedBy(events: NDKEvent[], until: number): NDKEvent[] {
@@ -211,7 +256,7 @@ export function authoritativeMembers(
 ): string[] | null {
   if (writers.status !== 'resolved') return null;
   const memberEvents = events.filter((e) => e.kind === GROUP_MEMBERS_KIND);
-  const current = latestFrom(memberEvents, writers.memberWriters);
+  const current = latestFrom(datedAfter(memberEvents, writers.since), writers.memberWriters);
   if (current) return parseMemberPubkeys(current);
 
   // The new owner has not written a list yet: the group still has the members
