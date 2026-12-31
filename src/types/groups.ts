@@ -102,8 +102,8 @@ export interface GroupMembership {
   permissions: AdminPermission[];
   /** All admin pubkeys for this group */
   adminPubkeys: string[];
-  /** Everyone in it: members, admins and the owner */
-  memberPubkeys: string[];
+  /** Everyone in it, admins and owner included. Missing while the member list is not known. */
+  memberPubkeys?: string[];
   /** Pending join request (if any) */
   pendingRequest?: JoinRequest;
 }

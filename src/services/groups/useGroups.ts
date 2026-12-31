@@ -192,7 +192,11 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
           permissions,
           // The owner counts even when their own list leaves them out.
           adminPubkeys: [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? [])])],
-          memberPubkeys: [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? []), ...(memberList ?? [])])].sort(),
+          // Not from the admins alone: a member would then pass for a stranger.
+          // An empty list means none has arrived; a project has at least its owner.
+          memberPubkeys: memberList?.size
+            ? [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? []), ...memberList])].sort()
+            : undefined,
         });
       }
     }
