@@ -1,0 +1,161 @@
+/**
+ * @fileoverview The one place that watches who wants in or out: what the bell
+ * counts, and that an ignored request stays ignored on every device while its
+ * author learns nothing.
+ */
+import { act, render, screen } from '@testing-library/react';
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { useWishDesk } from '@/services/groups/useMembershipWishes';
+
+const mySk = generateSecretKey();
+const ME = getPublicKey(mySk);
+const ID = `garden-${'a'.repeat(16)}-0a0b0c0d`;
+const sk = generateSecretKey();
+const MIA = getPublicKey(sk);
+const ask = (kind: number, at: number, h = ID) => finalizeEvent({ kind, content: '', created_at: at, tags: [['h', h]] }, sk);
+
+const w = vi.hoisted(() => ({
+  sent: [] as unknown[], stored: [] as unknown[], answeredBy: 1, groups: [] as unknown[], filters: [] as unknown[][], reads: 0,
+}));
+vi.mock('@/services/nostr', () => ({
+  useNdk: () => ({ subscribe: sub, isConnected: true, service: srv }),
+  useHeadlessAdapters: () => ({ relay }),
+  subscribeStream: (_s: unknown, filters: unknown[], h: { onEvent: (e: unknown) => void }) => {
+    w.filters.push(filters);
+    (w.sent as Event[]).forEach((e) => h.onEvent(e));
+    return { stop: () => {} };
+  },
+}));
+const sub = () => {};
+const srv = { getOwnRelaySet: () => undefined };
+const relay = {
+  publish: async (e: Event) => { w.stored.push(e); return 1; },
+  fetch: async () => [],
+  read: async () => { w.reads++; return { events: w.stored as Event[], answeredBy: w.answeredBy }; },
+};
+const signer = {
+  getPublicKey: async () => ME,
+  signEvent: async (e: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(e, mySk),
+  nip44Encrypt: async (_p: string, t: string) => `sealed:${btoa(t)}`,
+  nip44Decrypt: async (_p: string, t: string) => atob(t.slice(7)),
+};
+vi.mock('@/components/auth/AuthProvider', () => ({ useAuth: () => ({ signer }) }));
+const who = vi.hoisted(() => ({ me: '' }));
+vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: who.me }) }));
+vi.mock('@/services/groups/useGroups', () => ({ useGroups: () => ({ groups: w.groups }) }));
+const { MembershipWishesProvider } = await import('./MembershipWishesProvider');
+
+const project = (over = {}) => ({ group: { identifier: ID, name: 'Garden' }, isOwner: true, permissions: [], memberPubkeys: [ME], ...over });
+function Desk() {
+  const d = useWishDesk();
+  const p = d.projects.get(ID);
+  return (
+    <>
+      <p data-testid="desk">{`${d.unseen} unseen, in ${p?.joining.length ?? 0}, out ${p?.leaving.length ?? 0}`}</p>
+      <button onClick={() => d.ignore(ID, MIA)}>ignore</button>
+      <button onClick={d.markSeen}>seen</button>
+      <p>{d.error}</p>
+    </>
+  );
+}
+const open = async () => {
+  const r = render(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
+  await act(async () => void (await new Promise((x) => setTimeout(x, 20))));
+  return r;
+};
+const desk = () => screen.getByTestId('desk').textContent;
+const press = async (name: string) => act(async () => { screen.getByText(name).click(); await new Promise((x) => setTimeout(x, 20)); });
+
+beforeEach(() => {
+  localStorage.clear();
+  who.me = ME;
+  Object.assign(w, { sent: [ask(9021, 100)], stored: [], answeredBy: 1, groups: [project()], filters: [], reads: 0 });
+});
+
+it('the owner is told who wants in, until they have seen it; it stays to be decided', async () => {
+  const { unmount } = await open();
+  expect(desk()).toBe('1 unseen, in 1, out 0');
+  await press('seen');
+  expect(desk()).toBe('0 unseen, in 1, out 0');
+  unmount();
+  await open();
+  expect(desk()).toBe('0 unseen, in 1, out 0');
+});
+
+it('and who left', async () => {
+  w.sent = [ask(9022, 200), ask(9021, 100)];
+  w.groups = [project({ memberPubkeys: [ME, MIA] })];
+  await open();
+  expect(desk()).toBe('1 unseen, in 0, out 1');
+});
+
+it('ignored on one device is ignored on the next, and the relay holds nothing that says whom', async () => {
+  const { unmount } = await open();
+  await press('ignore');
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+  const [kept] = w.stored as Event[];
+  expect(kept.kind).toBe(30078);
+  expect(JSON.stringify(kept)).not.toContain(MIA);
+  expect(JSON.stringify(kept)).not.toContain((w.sent as Event[])[0].id);
+  expect(JSON.stringify(kept.tags)).not.toMatch(/wish|ignor|decid|garden/i);
+  unmount();
+  localStorage.clear(); // another device
+  await open();
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+});
+
+it('asking again after being ignored is a new request', async () => {
+  const { unmount } = await open();
+  await press('ignore');
+  unmount();
+  w.sent = [ask(9021, 100), ask(9021, 300)];
+  await open();
+  expect(desk()).toBe('1 unseen, in 1, out 0');
+});
+
+it('writes nothing over a record it could not read, and says what that means', async () => {
+  w.answeredBy = 0;
+  await open();
+  await press('ignore');
+  expect(w.stored).toEqual([]);
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+  expect(screen.getByText(/Ignored on this device. It may show again on your others/)).toBeInTheDocument();
+});
+
+it('keeps what a later version stored in the same record', async () => {
+  w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: `sealed:${btoa(JSON.stringify({ decidedWishes: ['old'], later: 1 }))}` }, mySk)];
+  await open();
+  await press('ignore');
+  const newest = (w.stored as Event[]).at(-1)!;
+  expect(JSON.parse(atob(newest.content.slice(7)))).toEqual({ later: 1, decidedWishes: ['old', (w.sent as Event[])[0].id] });
+});
+
+it('reads the record only when there is a request, sparing an approval', async () => {
+  w.sent = [];
+  await open();
+  expect(w.reads).toBe(0);
+});
+
+it.each([
+  ['is a plain member', { isOwner: false }], ['has not read the member list yet', { memberPubkeys: undefined }],
+  ['holds a project whose id names no owner', { group: { identifier: 'oldone', name: 'Old' } }],
+])('asks about nothing for someone who %s', async (_who, over) => {
+  w.groups = [project(over)];
+  await open();
+  expect(w.filters).toEqual([]);
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+});
+
+it('shows the next account nothing of this one', async () => {
+  const { rerender } = await open();
+  expect(desk()).toBe('1 unseen, in 1, out 0');
+  await press('ignore');
+  who.me = 'f'.repeat(64);
+  rerender(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
+  expect(localStorage.getItem(`cloistr:decided-wishes:${who.me}`)).toBeNull();
+  who.me = ME;
+  rerender(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
+  await act(async () => void (await new Promise((x) => setTimeout(x, 20))));
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+});

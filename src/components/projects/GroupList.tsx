@@ -4,7 +4,9 @@
  */
 
 import { Avatar } from '@/components/social/Avatar';
+import { useState } from 'react';
 import { useGroups } from '@/services/groups';
+import { useGroupActions } from '@/services/groups/useGroupActions';
 import type { GroupMembership } from '@/types/groups';
 
 interface GroupListProps {
@@ -13,7 +15,7 @@ interface GroupListProps {
 }
 
 export function GroupList({ onSelectGroup, selectedGroupId }: GroupListProps) {
-  const { groups, isLoading, error, refresh } = useGroups();
+  const { groups, left, isLoading, error, refresh } = useGroups();
 
   if (isLoading) {
     return (
@@ -61,6 +63,7 @@ export function GroupList({ onSelectGroup, selectedGroupId }: GroupListProps) {
             Join or create a group to collaborate with others
           </p>
         </div>
+        <LeftProjects left={left} />
       </div>
     );
   }
@@ -75,6 +78,55 @@ export function GroupList({ onSelectGroup, selectedGroupId }: GroupListProps) {
           onClick={() => onSelectGroup(membership.group.identifier)}
         />
       ))}
+      <LeftProjects left={left} />
+    </div>
+  );
+}
+
+/** Left by the reader, while the member list, which only the owner writes, still has them. */
+function LeftProjects({ left }: { left: GroupMembership[] }) {
+  const { joinGroup, canAct } = useGroupActions();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (left.length === 0) return null;
+
+  const goBack = async (groupId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await joinGroup(groupId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That was not sent.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="px-3 pt-2 text-xs text-cloistr-light/60">
+      <p>
+        {left.length === 1 ? 'One project you left still lists you' : `${left.length} projects you left still list you`} as a
+        member. The owner has to take you off.{' '}
+        <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="min-h-[44px] px-1 text-cloistr-primary underline hover:no-underline">
+          {open ? 'Hide' : 'Show'}
+        </button>
+      </p>
+      {open &&
+        left.map((m) => (
+          <div key={m.group.identifier} className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm text-cloistr-light/80">{m.group.name}</span>
+            <button
+              onClick={() => void goBack(m.group.identifier)}
+              disabled={!canAct || busy}
+              aria-label={`Go back to ${m.group.name}`}
+              className="min-h-[44px] shrink-0 px-2 text-sm text-cloistr-primary hover:underline disabled:opacity-50"
+            >
+              Go back
+            </button>
+          </div>
+        ))}
+      {error && <p role="alert" className="text-cloistr-error">{error}</p>}
     </div>
   );
 }

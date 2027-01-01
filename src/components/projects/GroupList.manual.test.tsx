@@ -7,6 +7,7 @@ import { GroupList } from './GroupList'
 
 // Mock the hook
 // Whose picture may load is Avatar's business (remotePictures.test.tsx).
+vi.mock('@/services/groups/useGroupActions', () => ({ useGroupActions: () => ({ joinGroup: vi.fn(), canAct: true }) }));
 vi.mock('@/services/cloistr/useMirrorSign', () => ({ useMirrorSign: () => ({ sign: async () => {}, mirrorMap: new Map(), isSigning: false }) }));
 vi.mock('@/services/groups', () => ({
   useGroups: vi.fn(),
@@ -67,6 +68,7 @@ describe('GroupList', () => {
   describe('loading state', () => {
     it('shows skeleton loaders when loading', () => {
       mockUseGroups.mockReturnValue({
+        left: [],
         groups: [],
         isLoading: true,
         error: null,
@@ -85,6 +87,7 @@ describe('GroupList', () => {
     it('shows error message and retry button', () => {
       const mockRefresh = vi.fn()
       mockUseGroups.mockReturnValue({
+        left: [],
         groups: [],
         isLoading: false,
         error: 'Failed to load groups',
@@ -104,6 +107,7 @@ describe('GroupList', () => {
   describe('empty state', () => {
     it('shows empty message when no groups', () => {
       mockUseGroups.mockReturnValue({
+        left: [],
         groups: [],
         isLoading: false,
         error: null,
@@ -120,6 +124,7 @@ describe('GroupList', () => {
   describe('with groups', () => {
     beforeEach(() => {
       mockUseGroups.mockReturnValue({
+        left: [],
         groups: mockGroups,
         isLoading: false,
         error: null,

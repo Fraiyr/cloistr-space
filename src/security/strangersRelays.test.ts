@@ -14,6 +14,7 @@ const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^
 const NAMED = [
   '/src/services/groups/useGroupChat.ts',
   '/src/services/groups/useGroupFiles.ts',
+  '/src/services/groups/useMembershipWishes.ts',
   '/src/services/profile/useAuthorNotes.ts',
   '/src/services/profile/useAuthorProfiles.ts',
   '/src/services/social/useEmojiSets.ts',

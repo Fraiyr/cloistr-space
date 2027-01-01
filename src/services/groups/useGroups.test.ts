@@ -53,6 +53,8 @@ const mockService = {
 
 let connected = true;
 
+const myWishes = vi.hoisted(() => ({ now: new Map<string, { wants: 'in' | 'out' }>() }));
+vi.mock('./useMembershipWishes', () => ({ useMyWishes: () => myWishes.now }));
 vi.mock('@/services/nostr', async () => {
   return {
     useNdk: () => ({
@@ -249,6 +251,30 @@ describe('useGroups adminPubkeys for a plain member', () => {
 
   const metadata = (sk: Uint8Array, extra: string[][] = [], created_at = 1000, groupId = id) =>
     finalizeEvent({ kind: 39000, created_at, content: '', tags: [['d', groupId], ['name', 'Proj'], ...extra] }, sk);
+
+  /** Everything about one project, as its relay would send it, for whoever `me` is. */
+  async function listed(members: string[]) {
+    const { result } = renderHook(() => useGroups({ autoSubscribe: true }));
+    await act(async () => { vi.advanceTimersByTime(0); });
+    act(() => capturedStream!.handlers.onEvent(memberList(members)));
+    act(() => [...capturedOnce].forEach(({ handlers }) => [metadata(ownerSk), adminList([owner]), memberList(members)].forEach((e) => handlers.onEvent(e))));
+    return { in: result.current.groups.map((g) => g.group.identifier), left: result.current.left.map((g) => g.group.identifier) };
+  }
+  afterEach(() => void (myWishes.now = new Map()));
+
+  it.each([
+    ['said nothing', undefined, true], ['left', 'out', false], ['came back', 'in', true],
+  ] as const)('a member who %s: listed as in or as left, whatever the member list says', async (_what, wants, isIn) => {
+    me = member;
+    if (wants) myWishes.now = new Map([[id, { wants }]]);
+    expect(await listed([owner, member])).toEqual({ in: isIn ? [id] : [], left: isIn ? [] : [id] });
+  });
+
+  it('never lets an owner lose their own project that way', async () => {
+    me = owner;
+    myWishes.now = new Map([[id, { wants: 'out' }]]);
+    expect(await listed([owner, member])).toEqual({ in: [id], left: [] });
+  });
 
   /**
    * Sign in as the member, join the group, and answer by-id queries the way a

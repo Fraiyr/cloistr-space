@@ -12,7 +12,9 @@ import { useGroupOwner } from '@/services/groups/useGroupOwner';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
 import { profilePath } from '@/services/nostr';
 import { can } from '@/services/groups/permissions';
+import { useWishDesk } from '@/services/groups/useMembershipWishes';
 import { MemberPermissions } from './MemberPermissions';
+import { MembershipWishes } from './MembershipWishes';
 import { SharePrivateThread } from './SharePrivateThread';
 import { useAuthStore } from '@/stores/authStore';
 import type { AuthorProfile } from '@/types/social';
@@ -23,6 +25,8 @@ interface GroupMembersProps {
 }
 
 export function GroupMembers({ groupId }: GroupMembersProps) {
+  const desk = useWishDesk();
+  const wishes = desk.projects.get(groupId);
   const { members, isLoading, error, unverifiable, refresh } = useGroupMembers(groupId);
   const { pubkey } = useAuthStore();
   const { ownership } = useGroupOwner(groupId);
@@ -68,8 +72,12 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
   // The member list rendered raw hex, which cannot serve its only purpose --
   // you cannot recognise anyone by it. Resolved through the same batched hook
   // the feed uses rather than a second fetch inside useGroupMembers.
-  const pubkeys = useMemo(() => members.map((m) => m.pubkey), [members]);
+  const pubkeys = useMemo(
+    () => [...new Set([...members, ...(wishes?.joining ?? [])].map((m) => m.pubkey))],
+    [members, wishes?.joining],
+  );
   const profiles = useAuthorProfiles(pubkeys);
+  const nameOf = (pk: string) => profiles.get(pk)?.displayName || profiles.get(pk)?.name || formatPubkey(pk);
 
   const admin = useGroupAdmin(groupId);
   const [adding, setAdding] = useState(false);
@@ -85,8 +93,15 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
     refresh();
   };
 
+  // Their wishes so far are dealt with, or removing them later would bring the
+  // old request to join back.
+  const addWisher = async (pubkey: string) => {
+    if (await admin.addMember(pubkey)) desk.settle(groupId, pubkey);
+    refresh();
+  };
+
   const doRemove = async (pubkey: string) => {
-    await admin.removeMember(pubkey);
+    if (await admin.removeMember(pubkey)) desk.settle(groupId, pubkey);
     refresh();
   };
 
@@ -174,14 +189,29 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
         </div>
       )}
 
+      {wishes && (
+        <MembershipWishes
+          joining={wishes.joining}
+          leaving={wishes.leaving}
+          profiles={profiles}
+          nameOf={nameOf}
+          isBusy={admin.isBusy}
+          onAdd={canAddMember ? (pk) => void addWisher(pk) : undefined}
+          onRemove={canRemoveMember ? (pk) => void doRemove(pk) : undefined}
+          onIgnore={(pk) => desk.ignore(groupId, pk)}
+        />
+      )}
+      {desk.error && (
+        <p role="alert" className="border-b border-cloistr-light/10 px-4 py-2 text-xs text-cloistr-error">
+          {desk.error}
+        </p>
+      )}
+
       {pubkey && members.some((m) => m.pubkey === pubkey && m.isAdmin) && (
         <SharePrivateThread
           members={members}
           myPubkey={pubkey}
-          nameOf={(pk) => {
-            const p = profiles.get(pk);
-            return p?.displayName || p?.name || formatPubkey(pk);
-          }}
+          nameOf={nameOf}
         />
       )}
 

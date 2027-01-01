@@ -10,7 +10,8 @@ import { GroupMembers } from './GroupMembers';
 import { GroupSettings } from './GroupSettings';
 import { ThreadsView } from '@/components/threads/ThreadsView';
 import { useGroupMembers } from '@/services/groups/useGroupMembers';
-import { useTakeOver } from '@/services/groups/useGroupOwner';
+import { useGroupOwner, useTakeOver } from '@/services/groups/useGroupOwner';
+import { useWishDesk } from '@/services/groups/useMembershipWishes';
 import { useAuthStore } from '@/stores/authStore';
 import { can } from '@/services/groups/permissions';
 import { useGroupActions } from '@/services/groups/useGroupActions';
@@ -22,10 +23,12 @@ interface GroupWorkspaceProps {
   groupName: string;
   onLeaveGroup?: () => void;
   onCreateNew?: (name: string) => void;
+  /** Open on Members, from a notification. */
+  startOnMembers?: boolean;
 }
 
-export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew }: GroupWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<Tab>('chat');
+export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew, startOnMembers = false }: GroupWorkspaceProps) {
+  const [activeTab, setActiveTab] = useState<Tab>(startOnMembers ? 'members' : 'chat');
 
   // Gated on the permission this tab actually needs, not on a derived isAdmin.
   // Settings edits kind:39000, so `edit-metadata` is the right and only
@@ -36,12 +39,18 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew }
   const { pubkey } = useAuthStore();
   const { members, refresh } = useGroupMembers(groupId);
   useTakeOver(groupId, refresh);
-  const canAdmin = Boolean(
-    pubkey && can(members.find((m) => m.pubkey === pubkey)?.permissions ?? [], 'edit-metadata')
-  );
+  const mine = members.find((m) => m.pubkey === pubkey)?.permissions ?? [];
+  const canAdmin = can(mine, 'edit-metadata');
+
+  const { ownership } = useGroupOwner(groupId);
+  const ownerPubkey = ownership?.status === 'owner' ? ownership.ownerPubkey : undefined;
+  const isOwner = Boolean(pubkey) && ownerPubkey === pubkey;
+  const wishes = useWishDesk().projects.get(groupId);
+  const undecided = (wishes?.joining.length ?? 0) + (wishes?.leaving.length ?? 0);
   const { leaveGroup, canAct } = useGroupActions();
   const [showMenu, setShowMenu] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   // Close menu on outside click
@@ -60,19 +69,20 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew }
   const handleLeave = useCallback(async () => {
     if (!canAct || isLeaving) return;
 
-    if (!confirm('Are you sure you want to leave this group?')) return;
+    if (!confirm(`Leave "${groupName}"? It disappears from your list. Its owner still has to take you off the member list.`)) return;
 
     setIsLeaving(true);
+    setLeaveError(null);
     try {
       await leaveGroup(groupId);
       onLeaveGroup?.();
     } catch (err) {
-      console.error('Failed to leave group:', err);
+      setLeaveError(err instanceof Error ? err.message : 'Your leaving was not sent.');
     } finally {
       setIsLeaving(false);
       setShowMenu(false);
     }
-  }, [canAct, isLeaving, leaveGroup, groupId, onLeaveGroup]);
+  }, [canAct, isLeaving, leaveGroup, groupId, groupName, onLeaveGroup]);
 
   return (
     <div className="flex h-full flex-col">
@@ -94,18 +104,27 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew }
               <div className="absolute right-0 top-full z-10 mt-1 w-48 rounded-lg border border-cloistr-light/10 bg-cloistr-dark py-1 shadow-lg">
                 <button
                   onClick={handleLeave}
-                  disabled={!canAct || isLeaving}
+                  disabled={!canAct || isLeaving || isOwner}
                   className="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-cloistr-error hover:bg-cloistr-error/10 disabled:opacity-50"
                 >
                   <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
                   </svg>
-                  {isLeaving ? 'Leaving...' : 'Leave group'}
+                  {isLeaving ? 'Leaving...' : 'Leave project'}
                 </button>
+                {isOwner && (
+                  <p className="px-4 pb-2 text-xs text-cloistr-light/60">You own this project. Hand it to someone else first, under Settings.</p>
+                )}
               </div>
             )}
           </div>
         </div>
+
+        {leaveError && (
+          <p role="alert" className="px-4 pb-2 text-sm text-cloistr-error">
+            {leaveError}
+          </p>
+        )}
 
         {/* Tabs */}
         <div className="flex gap-1 px-4">
@@ -132,7 +151,7 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew }
             onClick={() => setActiveTab('files')}
           />
           <TabButton
-            label="Members"
+            label={undecided > 0 ? `Members (${undecided} new)` : 'Members'}
             icon={<MembersIcon />}
             isActive={activeTab === 'members'}
             onClick={() => setActiveTab('members')}

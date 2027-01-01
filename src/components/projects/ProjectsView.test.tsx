@@ -8,10 +8,21 @@
  * determines whether the panel renders at all on a real phone.
  */
 
-import { render, screen } from '@testing-library/react';
+import { render as plainRender, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { ProjectsView } from './ProjectsView';
+
+const render = (ui: React.ReactElement, at = '/projects') =>
+  plainRender(
+    <MemoryRouter initialEntries={[at]}>
+      <Routes>
+        <Route path="/projects" element={ui} />
+        <Route path="/projects/:groupId" element={ui} />
+      </Routes>
+    </MemoryRouter>,
+  );
 
 // --- module mocks ----------------------------------------------------------
 
@@ -29,8 +40,8 @@ vi.mock('./GroupList', () => ({
 }));
 
 vi.mock('./GroupWorkspace', () => ({
-  GroupWorkspace: ({ onLeaveGroup }: { onLeaveGroup: () => void }) => (
-    <div data-testid="group-workspace">
+  GroupWorkspace: ({ onLeaveGroup, startOnMembers }: { onLeaveGroup: () => void; startOnMembers?: boolean }) => (
+    <div data-testid="group-workspace" data-members={startOnMembers}>
       <button onClick={onLeaveGroup}>Leave</button>
     </div>
   ),
@@ -51,6 +62,7 @@ import { useGroups } from '@/services/groups';
 const mockUseGroups = vi.mocked(useGroups as () => ReturnType<typeof useGroups>);
 
 const emptyGroupsReturn = {
+  left: [],
   groups: [],
   refresh: vi.fn(),
   isLoading: false,
@@ -58,6 +70,7 @@ const emptyGroupsReturn = {
 };
 
 const oneGroupReturn = {
+  left: [],
   groups: [
     {
       group: { identifier: 'group-abc', name: 'Project Alpha' } as unknown,
@@ -158,4 +171,14 @@ describe('ProjectsView mobile panel visibility', () => {
     // Must NOT carry a bare, unconditional "w-64" token.
     expect(listPanel.classList.contains('w-64')).toBe(false);
   });
+});
+
+it('opens the project its address names, on Members when a notification asks for that', () => {
+  mockUseGroups.mockReturnValue(oneGroupReturn as unknown as ReturnType<typeof useGroups>);
+  const { unmount } = render(<ProjectsView />, '/projects/group-abc?tab=members');
+  expect(screen.getByTestId('group-workspace')).toHaveAttribute('data-members', 'true');
+  expect(screen.getByTestId('projects-group-list-panel').className).toContain('hidden');
+  unmount();
+  render(<ProjectsView />, '/projects/group-abc');
+  expect(screen.getByTestId('group-workspace')).toHaveAttribute('data-members', 'false');
 });

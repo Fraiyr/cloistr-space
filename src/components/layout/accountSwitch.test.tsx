@@ -17,6 +17,7 @@ vi.mock('@cloistr/ui/components', async (original) => ({
   AppShell: ({ children }: { children: ReactNode }) => <>{children}</>,
   AppShellToggle: () => null,
 }));
+vi.mock('./MembershipWishesProvider', () => ({ MembershipWishesProvider: ({ children }: { children: ReactNode }) => <div data-testid="wishes">{children}</div> }));
 vi.mock('./SpaceNotifications', () => ({ SpaceNotificationProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock('@/components/common/Toast', () => ({ ToastContainer: () => null }));
 vi.mock('@/services/nostr', () => ({ useRelayPrefsSync: () => {} }));
@@ -50,4 +51,10 @@ it("the second account does not see the first one's unsent text", () => {
   auth.pubkey = 'b'.repeat(64);
   rerender(page());
   expect(draft()).toBe('');
+});
+
+it('the pages and the header’s bell get the same word on who wants to join', () => {
+  render(page());
+  expect(screen.getByTestId('wishes')).toContainElement(screen.getByLabelText('Draft'));
+  expect(screen.getByTestId('wishes')).toContainElement(document.querySelector('main'));
 });

@@ -7,24 +7,34 @@ import { Avatar } from '@/components/social/Avatar';
 import { useState, useCallback, useEffect } from 'react';
 import { useNdk } from '@/services/nostr';
 import { useGroupActions } from '@/services/groups/useGroupActions';
+import { useGroups } from '@/services/groups/useGroups';
+import { useMyWishes } from '@/services/groups/useMembershipWishes';
 import { extractOwnerPrefix, isAboutProject } from '@/services/groups/ownership';
 import { authoritativeMetadata, resolveTrustedWriters } from '@/services/groups/trustedWriters';
 import { GROUP_METADATA_KIND, type Group } from '@/types/groups';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 
 interface GroupBrowserProps {
-  onJoinGroup?: (groupId: string) => void;
+  /** Go to a project the reader is in. */
+  onOpenGroup?: (groupId: string) => void;
   onClose?: () => void;
 }
 
-export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
+export function GroupBrowser({ onOpenGroup, onClose }: GroupBrowserProps) {
   const { fetchFromOwnRelays, isConnected } = useNdk();
   const { joinGroup, canAct } = useGroupActions();
   const [groups, setGroups] = useState<Group[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  /** Asked just now, before the relay has sent the request back. */
+  const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
+  const { groups: mine, left } = useGroups();
+  const myWishes = useMyWishes();
+  const isIn = (id: string) =>
+    mine.some((m) => m.group.identifier === id) || (asked.has(id) && left.some((m) => m.group.identifier === id));
 
   // Fetch public groups
   useEffect(() => {
@@ -113,15 +123,16 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
     if (!canAct || joiningId) return;
 
     setJoiningId(group.identifier);
+    setJoinError(null);
     try {
       await joinGroup(group.identifier);
-      onJoinGroup?.(group.identifier);
+      setAsked((prev) => new Set(prev).add(group.identifier));
     } catch (err) {
-      console.error('Failed to join group:', err);
+      setJoinError(err instanceof Error ? err.message : 'Your request was not sent.');
     } finally {
       setJoiningId(null);
     }
-  }, [canAct, joiningId, joinGroup, onJoinGroup]);
+  }, [canAct, joiningId, joinGroup]);
 
   const filteredGroups = groups.filter((group) => {
     if (!searchQuery.trim()) return true;
@@ -159,6 +170,12 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
           className="w-full rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 px-3 py-2 text-sm text-cloistr-light placeholder:text-cloistr-light/40 focus:border-cloistr-primary/50 focus:outline-none"
         />
       </div>
+
+      {joinError && (
+        <p role="alert" className="border-b border-cloistr-light/10 px-4 py-2 text-sm text-cloistr-error">
+          {joinError}
+        </p>
+      )}
 
       {/* Groups list */}
       <div className="flex-1 overflow-y-auto p-4">
@@ -212,7 +229,7 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
                     <h3 className="font-medium text-cloistr-light truncate">{group.name}</h3>
                     {group.isOpen && (
                       <span className="rounded bg-cloistr-success/20 px-1.5 py-0.5 text-xs text-cloistr-success">
-                        Open
+                        Takes new members
                       </span>
                     )}
                   </div>
@@ -222,13 +239,28 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
                     </p>
                   )}
                 </div>
-                <button
-                  onClick={() => handleJoin(group)}
-                  disabled={!canAct || joiningId === group.identifier}
-                  className="shrink-0 rounded-lg bg-cloistr-primary px-3 py-1.5 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90 disabled:opacity-50"
-                >
-                  {joiningId === group.identifier ? 'Joining...' : group.isOpen ? 'Join' : 'Request'}
-                </button>
+                {isIn(group.identifier) ? (
+                  <button
+                    onClick={() => onOpenGroup?.(group.identifier)}
+                    className="min-h-[44px] shrink-0 rounded-lg px-3 text-sm font-medium text-cloistr-primary hover:bg-cloistr-primary/10"
+                  >
+                    Go to project
+                  </button>
+                ) : !extractOwnerPrefix(group.identifier) ? (
+                  <p className="w-28 shrink-0 text-right text-xs text-cloistr-light/60">Older project: nobody can be added any more.</p>
+                ) : asked.has(group.identifier) || myWishes.get(group.identifier)?.wants === 'in' ? (
+                  <p role="status" className="w-28 shrink-0 text-right text-xs text-cloistr-light/70">
+                    Request sent. The owner has to add you.
+                  </p>
+                ) : (
+                  <button
+                    onClick={() => void handleJoin(group)}
+                    disabled={!canAct || joiningId !== null}
+                    className="min-h-[44px] shrink-0 rounded-lg bg-cloistr-primary px-3 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90 disabled:opacity-50"
+                  >
+                    {joiningId === group.identifier ? 'Asking…' : 'Ask to join'}
+                  </button>
+                )}
               </div>
             ))}
           </div>
