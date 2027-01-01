@@ -13,6 +13,8 @@ import { useAuthStore } from '@/stores/authStore';
 import { newestWishes, parseWish, REQUEST_KINDS, type MembershipWish, type OpenWishes } from './membershipRequests';
 
 const LIMIT = 500;
+/** Relays cap the filters of one question, so more go out as several. */
+const FILTERS_PER_QUESTION = 10;
 const NONE: ReadonlyMap<string, MembershipWish> = new Map();
 
 /** Wishes that match, while `filterKey` (the filters as JSON) stays the same. Empty asks nothing. */
@@ -22,9 +24,9 @@ function useWishes(filterKey: string): ReadonlyMap<string, MembershipWish> {
 
   useEffect(() => {
     if (!filterKey || !subscribe || !isConnected) return;
-    const sub = subscribeStream(
+    const ask = (filters: NDKFilter[]) => subscribeStream(
       subscribe,
-      JSON.parse(filterKey) as NDKFilter[],
+      filters,
       {
         onEvent: (event: NDKEvent) => {
           const wish = parseWish({
@@ -40,7 +42,11 @@ function useWishes(filterKey: string): ReadonlyMap<string, MembershipWish> {
       },
       { closeOnEose: false, relaySet: service?.getOwnRelaySet() },
     );
-    return () => sub?.stop();
+    const all = JSON.parse(filterKey) as NDKFilter[];
+    const subs = Array.from({ length: Math.ceil(all.length / FILTERS_PER_QUESTION) }, (_, n) =>
+      ask(all.slice(n * FILTERS_PER_QUESTION, (n + 1) * FILTERS_PER_QUESTION)),
+    );
+    return () => subs.forEach((sub) => sub?.stop());
   }, [filterKey, subscribe, service, isConnected]);
 
   return found.key === filterKey ? found.wishes : NONE;
@@ -56,12 +62,9 @@ export function useMyWishes(): ReadonlyMap<string, MembershipWish> {
   );
 }
 
-/** At most this many projects at once: relays cap the filters of one question. */
-const MAX_PROJECTS = 10;
-
-/** What people asked of these projects, a question each, so a flood at one hides nothing of another. */
+/** What people asked of these projects, a filter each, so a flood at one hides nothing of another. */
 export function useWishesFor(groupIds: readonly string[]): ReadonlyMap<string, MembershipWish> {
-  const key = [...groupIds].sort().slice(0, MAX_PROJECTS).map((id) => ({ kinds: REQUEST_KINDS, '#h': [id], limit: LIMIT }));
+  const key = [...groupIds].sort().map((id) => ({ kinds: REQUEST_KINDS, '#h': [id], limit: LIMIT }));
   return useWishes(key.length > 0 ? JSON.stringify(key) : '');
 }
 

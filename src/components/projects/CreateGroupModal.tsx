@@ -3,6 +3,7 @@
  * Form for creating a new NIP-29 group
  */
 
+import { closeNotPrivate, WhoCanRead } from './ProjectNotices';
 import { useState, useCallback, useEffect, useRef, type FormEvent, type KeyboardEvent } from 'react';
 import { useGroupActions } from '@/services/groups/useGroupActions';
 import type { PendingGroup } from '@/services/groups/groupService';
@@ -35,7 +36,6 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated, initialName 
   const [description, setDescription] = useState('');
   const [picture, setPicture] = useState('');
   const [isPublic, setIsPublic] = useState(true);
-  const [isOpenGroup, setIsOpenGroup] = useState(false);
 
   const modalRef = useRef<HTMLDivElement>(null);
   const firstFocusRef = useRef<HTMLInputElement>(null);
@@ -85,7 +85,6 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated, initialName 
     setDescription('');
     setPicture('');
     setIsPublic(true);
-    setIsOpenGroup(false);
     setError(null);
     if (pendingRef.current?.group.published.size === 0) pendingRef.current = null;
     onClose();
@@ -120,11 +119,11 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated, initialName 
           description: description.trim() || undefined,
           picture: picture.trim() || undefined,
           isPublic,
-          isOpen: isOpenGroup,
         },
         pendingRef.current.group,
       );
       pendingRef.current = null;
+      if (!isPublic) closeNotPrivate(groupId);
 
       toast.success('Group created', `"${name.trim()}" is ready`);
       onGroupCreated?.(groupId);
@@ -140,7 +139,7 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated, initialName 
       submittingRef.current = false;
       setIsSubmitting(false);
     }
-  }, [canAct, name, description, picture, isPublic, isOpenGroup, beginGroupCreation, createGroup, onGroupCreated, handleClose, toast]);
+  }, [canAct, name, description, picture, isPublic, beginGroupCreation, createGroup, onGroupCreated, handleClose, toast]);
 
   if (!isOpen) return null;
 
@@ -218,19 +217,12 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated, initialName 
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-medium text-cloistr-light/80">Public group</p>
-                <p className="text-xs text-cloistr-light/60">Anyone can see this group</p>
+                <p className="text-sm font-medium text-cloistr-light/80">Show under Browse groups</p>
+                <p className="text-xs text-cloistr-light/60">Others can find it there and ask to join. You decide who gets in.</p>
               </div>
-              <ToggleSwitch checked={isPublic} onChange={setIsPublic} label="Public group" />
+              <ToggleSwitch checked={isPublic} onChange={setIsPublic} label="Show under Browse groups" />
             </div>
-
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-cloistr-light/80">Open membership</p>
-                <p className="text-xs text-cloistr-light/60">Anyone can join without approval</p>
-              </div>
-              <ToggleSwitch checked={isOpenGroup} onChange={setIsOpenGroup} label="Open membership" />
-            </div>
+            <WhoCanRead />
           </div>
 
           {error && (

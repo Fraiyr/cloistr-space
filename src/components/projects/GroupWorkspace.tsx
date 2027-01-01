@@ -9,6 +9,7 @@ import { GroupFiles } from './GroupFiles';
 import { GroupMembers } from './GroupMembers';
 import { GroupSettings } from './GroupSettings';
 import { ThreadsView } from '@/components/threads/ThreadsView';
+import { NotPrivate } from './ProjectNotices';
 import { useGroupMembers } from '@/services/groups/useGroupMembers';
 import { useGroupOwner, useTakeOver } from '@/services/groups/useGroupOwner';
 import { useWishDesk } from '@/services/groups/useMembershipWishes';
@@ -25,9 +26,11 @@ interface GroupWorkspaceProps {
   onCreateNew?: (name: string) => void;
   /** Open on Members, from a notification. */
   startOnMembers?: boolean;
+  /** The reader owns it and it is marked private. */
+  ownMarkedPrivate?: boolean;
 }
 
-export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew, startOnMembers = false }: GroupWorkspaceProps) {
+export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew, startOnMembers = false, ownMarkedPrivate = false }: GroupWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<Tab>(startOnMembers ? 'members' : 'chat');
 
   // Gated on the permission this tab actually needs, not on a derived isAdmin.
@@ -86,6 +89,7 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew, 
 
   return (
     <div className="flex h-full flex-col">
+      {ownMarkedPrivate && <NotPrivate key={groupId} groupId={groupId} />}
       {/* Header with tabs */}
       <div className="border-b border-cloistr-light/10">
         <div className="flex items-center justify-between px-4 py-3">

@@ -147,6 +147,15 @@ it.each([
   expect(desk()).toBe('0 unseen, in 0, out 0');
 });
 
+it('asks about every project of someone who has many, ten to a question', async () => {
+  const ids = Array.from({ length: 23 }, (_, n) => `p${n}-${'a'.repeat(16)}-0a0b0c0d`);
+  w.groups = ids.map((identifier) => project({ group: { identifier, name: identifier } }));
+  w.sent = [];
+  await open();
+  expect(w.filters.map((f) => f.length)).toEqual([10, 10, 3]);
+  expect(w.filters.flat().flatMap((f) => (f as { '#h': string[] })['#h']).sort()).toEqual([...ids].sort());
+});
+
 it('shows the next account nothing of this one', async () => {
   const { rerender } = await open();
   expect(desk()).toBe('1 unseen, in 1, out 0');

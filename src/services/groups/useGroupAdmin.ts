@@ -31,13 +31,8 @@ import {
   removeGroupMember,
   setGroupPermissions as setGroupPermissionsPure,
   updateGroupMetadata as updateGroupMetadataPure,
+  type GroupMetadataEdit,
 } from './groupService';
-
-export interface GroupMetadataEdit {
-  name?: string;
-  about?: string;
-  picture?: string;
-}
 
 interface UseGroupAdminReturn {
   addMember: (pubkey: string) => Promise<boolean>;

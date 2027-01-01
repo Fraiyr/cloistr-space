@@ -227,11 +227,6 @@ export function GroupBrowser({ onOpenGroup, onClose }: GroupBrowserProps) {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     <h3 className="font-medium text-cloistr-light truncate">{group.name}</h3>
-                    {group.isOpen && (
-                      <span className="rounded bg-cloistr-success/20 px-1.5 py-0.5 text-xs text-cloistr-success">
-                        Takes new members
-                      </span>
-                    )}
                   </div>
                   {group.description && (
                     <p className="mt-1 text-sm text-cloistr-light/60 line-clamp-2">

@@ -18,7 +18,7 @@
  */
 
 import { extractOwnerPrefix } from '@/services/groups/ownership';
-import { OlderProject } from './ProjectNotices';
+import { closeNotPrivate, OlderProject, WhoCanRead } from './ProjectNotices';
 import { useMemo, useState } from 'react';
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
 import { useGroupOwner, useTakeOverFailure } from '@/services/groups/useGroupOwner';
@@ -36,6 +36,7 @@ interface Edits {
   name?: string;
   about?: string;
   picture?: string;
+  isPublic?: boolean;
 }
 
 export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
@@ -74,6 +75,7 @@ export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
   const name = edits.name ?? group?.name ?? '';
   const about = edits.about ?? group?.description ?? '';
   const picture = edits.picture ?? group?.picture ?? '';
+  const isPublic = edits.isPublic ?? group?.isPublic ?? false;
 
   const setName = (v: string) => setEdits((e) => ({ ...e, name: v }));
   const setAbout = (v: string) => setEdits((e) => ({ ...e, about: v }));
@@ -141,6 +143,17 @@ export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
         placeholder="https://…"
       />
 
+      <label className="flex min-h-[44px] items-center gap-3 text-sm text-cloistr-light/80">
+        <input
+          type="checkbox"
+          checked={isPublic}
+          onChange={(e) => setEdits((prev) => ({ ...prev, isPublic: e.target.checked }))}
+          className="h-5 w-5 accent-cloistr-primary"
+        />
+        Show under Browse groups, where others can ask to join
+      </label>
+      <WhoCanRead />
+
       {/* kind:39000 is addressable, so a save REPLACES the whole record. Said
           out loud because the form shows three fields and the event carries
           exactly what we put in it -- a field cleared here is cleared there. */}
@@ -160,7 +173,11 @@ export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
       )}
 
       <button
-        onClick={() => void admin.updateMetadata({ name, about, picture })}
+        onClick={() => {
+          // Taken off the list here, beside the line that says what that does not do.
+          if (edits.isPublic === false) closeNotPrivate(groupId);
+          void admin.updateMetadata({ name, about, picture, isPublic: edits.isPublic });
+        }}
         disabled={admin.isBusy || !name.trim()}
         className="rounded bg-cloistr-primary px-4 py-2 text-sm text-cloistr-dark disabled:opacity-50"
       >

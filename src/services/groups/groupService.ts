@@ -41,6 +41,8 @@ export interface GroupMetadataEdit {
   name?: string;
   about?: string;
   picture?: string;
+  /** Listed under Browse groups, or not. Hides nothing else. Left out: as it was. */
+  isPublic?: boolean;
 }
 
 export async function joinGroup(
@@ -468,6 +470,10 @@ export async function updateGroupMetadata(
 
   const tags: string[][] = [['d', groupId], ...carriedTags(current.tags)];
   tags.push(['name', edit.name.trim()]);
+  if (edit.isPublic !== undefined) {
+    for (let i = tags.length - 1; i >= 0; i--) if (tags[i][0] === 'public' || tags[i][0] === 'private') tags.splice(i, 1);
+    tags.push([edit.isPublic ? 'public' : 'private']);
+  }
   if (edit.about?.trim()) tags.push(['about', edit.about.trim()]);
   if (edit.picture?.trim()) tags.push(['picture', edit.picture.trim()]);
 
