@@ -205,7 +205,7 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
                   className="absolute inset-0 z-0"
                 />
                 <div className={OVER_CARD_LINK}>
-                  <NoteContent content={note.content} media={note.media} />
+                  <NoteContent content={note.content} media={note.media} author={note.pubkey} />
                   <p className="mt-2 text-xs text-cloistr-light/40">
                     {new Date(note.createdAt * 1000).toLocaleString()}
                   </p>

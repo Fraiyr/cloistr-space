@@ -101,6 +101,14 @@ export default function App() {
                 }
               />
               <Route
+                path="threads/:id"
+                element={
+                  <ErrorBoundary context="Threads">
+                    <ThreadsView />
+                  </ErrorBoundary>
+                }
+              />
+              <Route
                 path="profile"
                 element={
                   <ErrorBoundary context="Profile">
