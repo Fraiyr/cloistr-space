@@ -208,6 +208,8 @@ export interface UnwrappedHandoff {
   name?: string;
   owner?: string;
   root?: string;
+  /** The thread's permanent address (threadAddress.ts). */
+  addr?: string;
   status?: ThreadStatusMark;
 }
 
@@ -378,6 +380,8 @@ export interface HandoffDetails {
   name: string;
   owner?: string;
   root?: string;
+  /** The thread's permanent address (threadAddress.ts). */
+  addr?: string;
   status?: ThreadStatusMark;
 }
 
@@ -418,6 +422,7 @@ export async function openSealedHandoff(
     if (rumor.pubkey !== seal.pubkey || rumor.kind !== HANDOFF_RUMOR_KIND) return null;
     const p = JSON.parse(rumor.content) as Record<string, unknown>;
     const hex = (v: unknown) => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : undefined);
+    const address = (v: unknown) => (typeof v === 'string' && /^[0-9a-f]{32}$/.test(v) ? v : undefined);
     const sec = hex(p.sec);
     if (!sec || typeof p.tid !== 'string') return null;
     return {
@@ -429,7 +434,7 @@ export async function openSealedHandoff(
       name: typeof p.name === 'string' ? p.name : undefined,
       // Who started a thread, and whether it is archived, is believed only
       // from that person.
-      ...(p.owner === seal.pubkey ? { owner: seal.pubkey, root: hex(p.root), status: statusMark(p.status) } : {}),
+      ...(p.owner === seal.pubkey ? { owner: seal.pubkey, root: hex(p.root), addr: address(p.addr), status: statusMark(p.status) } : {}),
     };
   } catch {
     return null;

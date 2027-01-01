@@ -16,6 +16,7 @@ import { wrapSealedRumor, type SignedWrap } from './giftWrap';
 import { publishKeyHandoffViaSigner, type ThreadPublishOptions } from './threadPublish';
 import { publishWrap } from './wrapRelay';
 import { newThreadId, type ThreadRow } from './threadsList';
+import { derivedThreadId } from './threadAddress';
 
 const ADD_MEMBER_KIND = 9000;
 
@@ -73,6 +74,7 @@ export async function createPrivateThread(
       tid: newThreadId(),
       owner,
       root: root.rumorId,
+      addr: derivedThreadId(sec),
       members,
       added: now,
       left: null,
@@ -100,7 +102,7 @@ export async function createPrivateThread(
     try {
       await publishKeyHandoffViaSigner(row.tid!, row.sec, signer, m, {
         ...sealed,
-        details: { name: title, owner, root: row.root },
+        details: { name: title, owner, root: row.root, addr: row.addr },
       });
     } catch {
       notInvited.push(m);

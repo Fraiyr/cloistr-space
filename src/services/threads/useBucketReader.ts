@@ -252,7 +252,7 @@ export function useBucketReader(
         handoffsRef.current.set(handoff.wrapId, handoff);
         setHandoffs(Array.from(handoffsRef.current.values()));
         if (handoff.verified && handoff.owner) {
-          noteInvitation(threadPubkey, { name: handoff.name, owner: handoff.owner, root: handoff.root, status: handoff.status });
+          noteInvitation(threadPubkey, { name: handoff.name, owner: handoff.owner, root: handoff.root, addr: handoff.addr, status: handoff.status });
         }
         // A key saved before names were kept: save it again WITH the name, once,
         // so the thread is still found after this hand-off leaves the relays.
@@ -493,7 +493,7 @@ export function useBucketReader(
     pendingRef.current.delete(wrapId);
     setPendingHandoffs(Array.from(pendingRef.current.values(), (p) => p.handoff));
     if (handoff.verified) {
-      noteInvitation(handoff.threadPubkey, { name: handoff.name ?? '', owner: handoff.owner, root: handoff.root, status: handoff.status });
+      noteInvitation(handoff.threadPubkey, { name: handoff.name ?? '', owner: handoff.owner, root: handoff.root, addr: handoff.addr, status: handoff.status });
     }
     if (handoff.threadId) keyStore.setName(handoff.threadPubkey, handoff.threadId);
     keyStore.set(handoff.threadPubkey, hexToBytes(handoff.threadSecretHex));
