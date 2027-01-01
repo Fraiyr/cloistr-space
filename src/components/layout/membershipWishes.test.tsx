@@ -44,7 +44,9 @@ vi.mock('@/components/auth/AuthProvider', () => ({ useAuth: () => ({ signer }) }
 const who = vi.hoisted(() => ({ me: '' }));
 vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: who.me }) }));
 vi.mock('@/services/groups/useGroups', () => ({ useGroups: () => ({ groups: w.groups }) }));
-const { MembershipWishesProvider } = await import('./MembershipWishesProvider');
+const { MembershipWishesProvider, RETRY_MS } = await import('./MembershipWishesProvider');
+// `Event` is a Nostr event in this file.
+const Event_ = window.Event;
 
 const project = (over = {}) => ({ group: { identifier: ID, name: 'Garden' }, isOwner: true, permissions: [], memberPubkeys: [ME], ...over });
 function Desk() {
@@ -175,6 +177,58 @@ it('somebody asking many times takes one place in the record, not everybody else
   expect(desk()).toBe('0 unseen, in 0, out 0');
   const newest = (w.stored as Event[]).at(-1)!;
   expect(JSON.parse(atob(newest.content.slice(7))).decidedWishes).toEqual([(w.sent as Event[]).at(-1)!.id]);
+});
+
+it('a laptop that HAD shown the request does not show it again after the phone added and removed her', async () => {
+  const { rerender } = await open();
+  expect(desk()).toBe('1 unseen, in 1, out 0');
+  const laptop = async (groups: unknown[]) => {
+    w.groups = groups;
+    const shown: (string | null)[] = [];
+    const watch = new MutationObserver(() => shown.push(desk()));
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    rerender(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
+    await act(async () => void (await new Promise((x) => setTimeout(x, 30))));
+    watch.disconnect();
+    return [...shown, desk()];
+  };
+  // The phone adds her: its decision goes into the record, the list now has her.
+  w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: `sealed:${btoa(JSON.stringify({ decidedWishes: [(w.sent as Event[])[0].id] }))}` }, mySk)];
+  expect((await laptop([project({ memberPubkeys: [ME, MIA] })])).at(-1)).toBe('0 unseen, in 0, out 0');
+  // And removes her. She must not stand here with an Add button, not for a moment.
+  expect((await laptop([project()])).every((t) => t === '0 unseen, in 0, out 0')).toBe(true);
+});
+
+it('nor when it slept through both', async () => {
+  await open();
+  expect(desk()).toBe('1 unseen, in 1, out 0');
+  w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: `sealed:${btoa(JSON.stringify({ decidedWishes: [(w.sent as Event[])[0].id] }))}` }, mySk)];
+  const now = vi.spyOn(Date, 'now');
+  const see = vi.spyOn(document, 'visibilityState', 'get');
+  const turn = (state: DocumentVisibilityState, at: number) => {
+    see.mockReturnValue(state);
+    now.mockReturnValue(at);
+    document.dispatchEvent(new Event_('visibilitychange'));
+  };
+  await act(async () => { turn('hidden', 1000); turn('visible', 1000 + 120_000); now.mockRestore(); await new Promise((x) => setTimeout(x, 30)); });
+  see.mockRestore();
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+});
+
+it('a record that could not be read is asked for again, not taken for read', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    w.answeredBy = 0;
+    w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: `sealed:${btoa(JSON.stringify({ decidedWishes: [(w.sent as Event[])[0].id] }))}` }, mySk)];
+    render(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+    expect(desk()).toBe('1 unseen, in 1, out 0'); // shown meanwhile: the owner can decide
+    w.answeredBy = 1;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(RETRY_MS + 100)));
+    expect(desk()).toBe('0 unseen, in 0, out 0');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('two decisions at once are both kept', async () => {

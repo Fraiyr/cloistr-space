@@ -109,7 +109,7 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
 } {
   const { limit = MAX_FILES, groupId, autoSubscribe = true, checkStored = !groupId } = options;
   const { signer } = useHeadlessAdapters();
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const unreachable = useUnreachable(isConnected);
   const { pubkey, isAuthenticated } = useAuthStore();
 
@@ -179,7 +179,12 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
         // Nobody answered: an error, never "nothing here". Items that did arrive stay.
         setState((prev) => ({ ...prev, isLoading: false, error: prev.items.length ? prev.error : NO_RELAY_ANSWERED }))
       );
-      const subscription = subscribeStream(subscribe, [filter], tracked.handlers, { closeOnEose: false });
+      const subscription = subscribeStream(subscribe, [filter], tracked.handlers, {
+        closeOnEose: false,
+        // By author alone NDK would ask only the person's own list, and a project's
+        // files are on Cloistr's relay.
+        relaySet: service?.getKnownRelaySet(),
+      });
 
 
 
@@ -198,7 +203,7 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
         lastUpdated: Date.now(),
       });
     }
-  }, [subscribe, isConnected, pubkey, limit, groupId]);
+  }, [subscribe, service, isConnected, pubkey, limit, groupId]);
 
   // Auto-subscribe on mount
   useEffect(() => {

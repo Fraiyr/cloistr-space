@@ -124,6 +124,7 @@ function parseGroupEvent(event: NDKEvent): Group | null {
     isOpen,
     relay,
     createdAt: event.created_at || Math.floor(Date.now() / 1000),
+    sentElsewhere: !tags.some((t) => t[0] === 'created'),
   };
 }
 

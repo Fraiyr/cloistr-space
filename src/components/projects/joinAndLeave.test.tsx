@@ -28,7 +28,7 @@ vi.mock('@/services/social/strangerMedia', () => ({ useLoadsMediaOf: () => false
 vi.mock('@/services/cloistr/useMirrorSign', () => ({ useMirrorSign: () => ({ sign: async () => {}, mirrorMap: new Map() }) }));
 vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: P[0] }) }));
 vi.mock('./SharePrivateThread', () => ({ SharePrivateThread: () => null }));
-vi.mock('@/services/nostr', () => ({ useNdk: () => ({ fetchFromOwnRelays, isConnected: true }), profilePath: (p: string) => `/p/${p}`, encodeProfile: (p: string) => `npub${p}`, abbreviate: (x: string) => x.slice(0, 8) }));
+vi.mock('@/services/nostr', () => ({ useNdk: () => ({ fetchFromOwnRelays, isConnected: true }), profilePath: (p: string) => `/p/${p}`, decodeIdentifier: () => null, encodeProfile: (p: string) => `npub${p}`, abbreviate: (x: string) => x.slice(0, 8) }));
 const fetchFromOwnRelays = vi.fn(async () => new Set(w.events));
 
 const { GroupMembers } = await import('./GroupMembers');
@@ -71,6 +71,14 @@ describe('the owner’s Members tab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add Mia' }));
     await waitFor(() => expect(w.addMember).toHaveBeenCalled());
     expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('somebody added by hand has no request left open either', async () => {
+    show();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add member' }));
+    fireEvent.change(screen.getByPlaceholderText(/npub1/), { target: { value: P[1].toUpperCase() } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(settle).toHaveBeenCalledWith(ID, P[1]));
   });
 
   it('can ignore a request without adding anyone', () => {

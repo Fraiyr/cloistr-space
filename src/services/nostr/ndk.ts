@@ -533,7 +533,8 @@ export class NdkService {
   }
 
   /**
-   * The relays Space already talks to: the user's own and any connected now.
+   * The relays Space already talks to: the user's own, Cloistr's, where everything
+   * of a project is, and any connected now.
    *
    * For asking about people the user did not choose. A filter that names an
    * author and carries no relay set makes NDK connect to relays that author
@@ -541,7 +542,7 @@ export class NdkService {
    */
   getKnownRelaySet(): NDKRelaySet | undefined {
     const connected = [...this.relayStatuses.values()].filter((s) => s.status === 'connected').map((s) => s.url);
-    return this.getRelaySetFor([...new Set([...this.configuredRelays, ...connected])]);
+    return this.getRelaySetFor([...new Set([...this.configuredRelays, ...this.projectRelays, ...connected])]);
   }
 
   /** The user's own relays; for a project also Cloistr's, where all of it is. */

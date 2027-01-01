@@ -152,7 +152,7 @@ export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
         />
         Show under Browse groups, where others can ask to join
       </label>
-      <WhoCanRead existing />
+      <WhoCanRead existing={group.sentElsewhere} />
 
       {/* kind:39000 is addressable, so a save REPLACES the whole record. Said
           out loud because the form shows three fields and the event carries

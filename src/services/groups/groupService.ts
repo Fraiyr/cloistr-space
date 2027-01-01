@@ -135,6 +135,9 @@ export async function createGroup(
   if (picture) metadataTags.push(['picture', picture]);
   metadataTags.push([isPublic ? 'public' : 'private']);
   metadataTags.push([isOpen ? 'open' : 'closed']);
+  // Every later edit carries it on. Projects without it are from before 2027-01-02,
+  // when their messages also went to other relays (projectRelays.ts).
+  metadataTags.push(['created', String(Math.floor(Date.now() / 1000))]);
 
   const steps: Array<[GroupCreateStep, EventTemplate]> = [
     ['metadata', { kind: GROUP_METADATA_KIND, content: description || '', tags: metadataTags }],

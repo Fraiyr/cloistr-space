@@ -88,7 +88,20 @@ it('tells a project’s events and questions from others', () => {
 it('nothing in Space sends an event past the one place that decides this', () => {
   const src = join(__dirname, '../..');
   const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f));
-  const sends = files.filter((f) => /\bevent\.publish\(|publishReplaceable\(|new Relay\(|SimplePool/.test(readFileSync(join(src, f), 'utf8')));
+  const text = (f: string) => readFileSync(join(src, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
+  // Whatever it is called: only the service, or a client made from it, is told to publish.
+  const past = files.filter((f) => [...text(f).matchAll(/([\w$\])!?]+)\s*\??\.\s*publish(?:Replaceable)?\s*\(/g)].some(([, who]) => !['service', 'source', 'relay'].includes(who)));
   // wrapRelay: private threads, sealed, to Cloistr's relay alone.
-  expect(sends.sort()).toEqual(['services/nostr/ndk.ts', 'services/threads/wrapRelay.ts']);
+  expect(past.sort()).toEqual(['services/nostr/ndk.ts', 'services/threads/wrapRelay.ts']);
+  // And nobody else makes an event that could send itself, or a connection of its own.
+  const makes = files.filter((f) => /new NDK\w*\(|new Relay\(|SimplePool|new WebSocket\(/.test(text(f)));
+  expect(makes.sort()).toEqual(['services/nostr/ndk.ts', 'services/threads/wrapRelay.ts']);
+});
+
+it('the start page asks Cloistr’s relay for one’s meetings, files and mentions, whatever one’s own list says', () => {
+  const known = hosts(service.getKnownRelaySet());
+  expect(known).toEqual([HOME, ...MINE].sort());
+  const src = join(__dirname, '../activity');
+  for (const file of ['useCalendar.ts', 'useRecentFiles.ts']) expect(readFileSync(join(src, file), 'utf8'), file).toMatch(/relaySet: service\?\.getKnownRelaySet\(\)/);
+  expect(readFileSync(join(src, 'useMentions.ts'), 'utf8')).toMatch(/const own = \[\.\.\.defaultRelays, /);
 });

@@ -10,7 +10,7 @@ import { useGroupMembers, type GroupMember } from '@/services/groups/useGroupMem
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
 import { useGroupOwner } from '@/services/groups/useGroupOwner';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
-import { profilePath } from '@/services/nostr';
+import { decodeIdentifier, profilePath } from '@/services/nostr';
 import { can } from '@/services/groups/permissions';
 import { useWishDesk } from '@/services/groups/useMembershipWishes';
 import { MemberPermissions } from './MemberPermissions';
@@ -87,7 +87,10 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
   const regularMembers = members.filter((m) => !m.isAdmin);
 
   const submitAdd = async () => {
-    await admin.addMember(newPubkey.trim());
+    const typed = newPubkey.trim();
+    const added = decodeIdentifier(typed);
+    // By hand or from a request, whoever is added has nothing open any more.
+    if (await admin.addMember(typed)) desk.settle(groupId, added?.type === 'profile' ? added.pubkey : typed.toLowerCase());
     setNewPubkey('');
     setAdding(false);
     refresh();

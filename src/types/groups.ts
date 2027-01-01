@@ -32,6 +32,8 @@ export interface Group {
   relay: string;
   /** Creation timestamp */
   createdAt: number;
+  /** From before everything of a project stayed on Cloistr's relay. */
+  sentElsewhere?: boolean;
 }
 
 /** Raw member data from kind:39002 p-tag (unused - useGroupMembers provides enriched type) */

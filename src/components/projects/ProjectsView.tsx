@@ -153,7 +153,7 @@ function Projects({ startWith, onMembers }: { startWith: string | null; onMember
               groupName={selectedGroup.group.name}
               onCreateNew={handleCreateNamed}
               onLeaveGroup={handleLeaveGroup}
-              ownMarkedPrivate={Boolean(selectedGroup.isOwner) && !selectedGroup.group.isPublic}
+              ownMarkedPrivate={Boolean(selectedGroup.isOwner) && !selectedGroup.group.isPublic && Boolean(selectedGroup.group.sentElsewhere)}
               startOnMembers={onMembers && selectedGroup.group.identifier === startWith}
             />
           ) : (

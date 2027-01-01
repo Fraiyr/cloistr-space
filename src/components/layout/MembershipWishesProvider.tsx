@@ -17,6 +17,10 @@ import type { ListSigner } from '@/services/threads/threadsList';
 
 /** Show requests without the other devices' word if it has not come by then. */
 export const RECORD_WAIT_MS = 8000;
+/** A record that could not be read is asked for again. */
+export const RETRY_MS = 30_000;
+/** Out of sight this long, a page may have missed what other devices did. */
+export const AWAY_MS = 60_000;
 
 interface Kept {
   me: string | null;
@@ -45,6 +49,8 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   // would restart the header in the middle of a switch.
   if (kept.me !== me) setKept(keptFor(me));
   const { decided, seen, checked, error } = kept;
+  /** How often in a row the record could not be read. */
+  const [unheard, setUnheard] = useState(0);
   /** Only while it is still about the same person. */
   const change = useCallback(
     (to: (prev: Kept) => Partial<Kept>) => setKept((prev) => (prev.me === me ? { ...prev, ...to(prev) } : prev)),
@@ -94,31 +100,63 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   // it is shown: someone added on the phone and removed on the laptop must not
   // stand here as wanting to join, one tap away from being let back in. Asked only
   // when there is a request, since reading may need the person's approval.
-  const unchecked = [...open.values()]
-    .flatMap((p) => [...p.joining, ...p.leaving])
-    .map((w) => w.id)
-    .filter((id) => !checked.has(id))
-    .sort()
-    .join(',');
+  const openIds = [...open.values()].flatMap((p) => [...p.joining, ...p.leaving]).map((w) => w.id);
+  const openKey = openIds.sort().join(',');
+  const unchecked = openIds.filter((id) => !checked.has(id)).join(',');
+  const needsCheck = unchecked !== '' && record !== null;
+
+  // A check holds only while the request stays open. Shown here, then added on the
+  // phone and removed there, it opens again with other devices having decided since.
   useEffect(() => {
-    if (!unchecked || !record) return;
+    const drop = setTimeout(() => {
+      const still = new Set(openKey.split(','));
+      change((prev) => ([...prev.checked].every((id) => still.has(id)) ? {} : { checked: new Set([...prev.checked].filter((id) => still.has(id))) }));
+    }, 0);
+    return () => clearTimeout(drop);
+  }, [openKey, change]);
+
+  // Nor does it hold over a time in which this page was not looked at, when it may
+  // have missed both of those.
+  useEffect(() => {
+    let hiddenAt = 0;
+    const look = () => {
+      if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+      else if (hiddenAt && Date.now() - hiddenAt > AWAY_MS) change(() => ({ checked: new Set() }));
+    };
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, [change]);
+
+  useEffect(() => {
+    if (!needsCheck || !record) return;
     const ids = unchecked.split(',');
     const ready = () => change((prev) => ({ checked: new Set([...prev.checked, ...ids]) }));
     const late = setTimeout(ready, RECORD_WAIT_MS);
-    let gone = false;
     record
       .load()
       .then((state) => keep(state.decidedWishes))
-      .catch(() => {}) // Then one decided elsewhere shows again; the owner still decides.
+      // Shown without the others' word, so go on asking for it below.
+      .catch(() => setUnheard((n) => n + 1))
       .finally(() => {
         clearTimeout(late);
-        if (!gone) ready();
+        ready();
       });
-    return () => {
-      gone = true;
-      clearTimeout(late);
-    };
-  }, [unchecked, record, keep, change]);
+    return () => clearTimeout(late);
+  }, [needsCheck, unchecked, record, keep, change]);
+
+  useEffect(() => {
+    if (!unheard || !record || !openKey) return;
+    const again = setTimeout(() => {
+      record
+        .load()
+        .then((state) => {
+          keep(state.decidedWishes);
+          setUnheard(0);
+        })
+        .catch(() => setUnheard((n) => n + 1));
+    }, RETRY_MS);
+    return () => clearTimeout(again);
+  }, [unheard, openKey, record, keep]);
 
   // One after another, each on the record as it is then: two at once would both
   // build on the same one, and the later would drop the earlier.

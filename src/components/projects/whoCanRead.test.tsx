@@ -20,7 +20,7 @@ it('says who can read a project, and where confidential things belong', () => {
 });
 
 it('is shown wherever a project is listed or taken off the list', () => {
-  for (const file of ['CreateGroupModal.tsx', 'GroupSettings.tsx']) expect(readFileSync(join(__dirname, file), 'utf8'), file).toMatch(/<WhoCanRead( existing)? \/>/);
+  for (const file of ['CreateGroupModal.tsx', 'GroupSettings.tsx']) expect(readFileSync(join(__dirname, file), 'utf8'), file).toMatch(/<WhoCanRead( existing=\{group\.sentElsewhere\})? \/>/);
 });
 
 it('no page promises a private project, or joining without the owner', () => {
