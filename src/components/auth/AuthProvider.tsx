@@ -78,6 +78,10 @@ function forgetOldLogin(restore: RestoreToken): void {
 /** The shared session is no longer the one a restore set out to bring back. */
 const OVERTAKEN = ['signed-out', 'given-up', 'moved', 'gone'];
 
+/** Only reloading asks the extension again, so the message says to. */
+const EXTENSION_CHANGED =
+  'Your extension is now using another account. Switch it back and reload this page, or sign in again.';
+
 /** How long a connected shared session may take to reach Space's store. */
 export const MIRROR_WAIT_MS = 5000;
 
@@ -218,6 +222,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timeout);
   }, []);
 
+  const { disconnect: disconnectShared, signer: sharedSigner } = shared;
+  /**
+   * Forget who was signed in, in this page only. The shared session is not
+   * touched: after a sign-in elsewhere it is the next person's.
+   */
+  const forgetHere = useCallback(() => {
+    storeLogout();
+    setSigner(null);
+    setExtensionSince(null);
+    setError(null);
+    setSignerError(null);
+    // Clear IndexedDB cache so the next user does not inherit this one's feed.
+    void clearCache();
+    clearTriedWraps();
+    // And the in-memory contact list, CRDT and pending changes with it, so
+    // the next key to sign in in this tab starts from nothing.
+    useContactsStore.getState().resetFor(null);
+    resetMirrorCache();
+
+    // A signer Space connected itself is not the shared session's to close.
+    if (signer?.disconnect && signer !== sharedSigner) {
+      Promise.resolve(signer.disconnect()).catch((err) => console.warn('Error during signer disconnect:', err));
+    }
+  }, [signer, sharedSigner, storeLogout]);
+
   /**
    * Ask the extension again for the session the shared cookies name. Only for
    * an extension: the shared provider restores every signer reached over a
@@ -231,7 +260,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let late: SignerInterface | undefined;
       try {
         late = await connectNip07();
-        const extensionPubkey = await late.getPublicKey();
+        const extensionPubkey = (await late.getPublicKey()).toLowerCase();
+        if (stillSignedIn() && extensionPubkey !== began.pubkey.toLowerCase()) {
+          // The person chose another account in their extension. Taking it up here
+          // would sign them in as it in every Cloistr app, without being asked.
+          // The shared session stays as it is: the other apps still have it.
+          void Promise.resolve(late.disconnect?.()).catch(() => {});
+          forgetHere();
+          setError(EXTENSION_CHANGED);
+          return;
+        }
         const session: SharedSession = { method: 'nip07', pubkey: extensionPubkey };
         if (stillSignedIn() && !OVERTAKEN.includes(checkSharedSave(session, { restore }))) {
           saveSharedSession(session, { restore });
@@ -257,7 +295,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (late?.disconnect) void Promise.resolve(late.disconnect()).catch(() => {});
       if (!useAuthStore.getState().isAuthenticated) storeLogout();
     },
-    [storeLogin, storeLogout],
+    [storeLogin, storeLogout, forgetHere],
   );
 
   // Restore an extension session on mount.
@@ -284,31 +322,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     restoreSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Run only on mount - actions are stable refs
-
-  const { disconnect: disconnectShared, signer: sharedSigner } = shared;
-  /**
-   * Forget who was signed in, in this page only. The shared session is not
-   * touched: after a sign-in elsewhere it is the next person's.
-   */
-  const forgetHere = useCallback(() => {
-    storeLogout();
-    setSigner(null);
-    setExtensionSince(null);
-    setError(null);
-    setSignerError(null);
-    // Clear IndexedDB cache so the next user does not inherit this one's feed.
-    void clearCache();
-    clearTriedWraps();
-    // And the in-memory contact list, CRDT and pending changes with it, so
-    // the next key to sign in in this tab starts from nothing.
-    useContactsStore.getState().resetFor(null);
-    resetMirrorCache();
-
-    // A signer Space connected itself is not the shared session's to close.
-    if (signer?.disconnect && signer !== sharedSigner) {
-      Promise.resolve(signer.disconnect()).catch((err) => console.warn('Error during signer disconnect:', err));
-    }
-  }, [signer, sharedSigner, storeLogout]);
 
   /**
    * Signed out means now. Nothing here waits for the network: the next person
