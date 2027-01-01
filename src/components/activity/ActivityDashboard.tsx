@@ -7,6 +7,7 @@ import {
   RecoverContactsCard,
   ConflictResolutionPanel,
 } from '@/components/contacts';
+import { StashEmbedFrame } from '@/components/integrations/StashEmbedFrame';
 import { useRecentFiles, useCalendar, useMentions } from '@/services/activity';
 import { useTaskCards } from '@/services/activity/useTaskCards';
 import type { TaskCard } from '@/services/activity/taskCards';
@@ -30,11 +31,6 @@ export function ActivityDashboard() {
     setIsUploadModalOpen(false);
   }, []);
 
-  const handleUploadComplete = useCallback((url: string, filename: string) => {
-    console.log('File uploaded:', { url, filename });
-    // The recent files widget will automatically pick up the new file via NDK subscription
-  }, []);
-
   const handleOpenEvent = useCallback(() => {
     setIsEventModalOpen(true);
   }, []);
@@ -50,11 +46,6 @@ export function ActivityDashboard() {
 
   const handleCloseEvent = useCallback(() => {
     setIsEventModalOpen(false);
-  }, []);
-
-  const handleEventCreated = useCallback(() => {
-    console.log('Event created');
-    // The calendar widget will automatically pick up the new event via NDK subscription
   }, []);
 
   return (
@@ -124,14 +115,12 @@ export function ActivityDashboard() {
       <FileUploadModal
         isOpen={isUploadModalOpen}
         onClose={handleCloseUpload}
-        onUploadComplete={handleUploadComplete}
       />
 
       {/* Create event modal */}
       <CreateEventModal
         isOpen={isEventModalOpen}
         onClose={handleCloseEvent}
-        onEventCreated={handleEventCreated}
       />
     </div>
   );
@@ -158,7 +147,6 @@ function QuickAction({
 }
 
 export function RecentFilesWidget() {
-  const { items: files, isLoading, error, notice, refresh } = useRecentFiles({ limit: 5 });
   const navigate = useNavigate();
 
   return (
@@ -166,28 +154,37 @@ export function RecentFilesWidget() {
       title="Recent Files"
       action={{ label: 'View all', onClick: () => navigate('/files') }}
     >
-      {isLoading ? (
-        <WidgetSkeleton count={4} />
-      ) : error ? (
-        <WidgetError message={error} onRetry={refresh} />
-      ) : files.length === 0 ? (
-        <WidgetEmpty message="No files yet" />
-      ) : (
-        <div className="space-y-2">
-          {files.map((file) => (
-            <FileRow key={file.id} file={file} />
-          ))}
-          {notice && (
-            <p role="status" className="px-3 text-xs text-cloistr-light/60">
-              {notice}{' '}
-              <button onClick={refresh} className="text-cloistr-primary underline hover:no-underline">
-                Try again
-              </button>
-            </p>
-          )}
-        </div>
-      )}
+      <StashEmbedFrame mode="browse" view="recent" />
+      <SharedFromSpace />
     </WidgetCard>
+  );
+}
+
+/**
+ * Public files the person shared from Space. Apart from Stash's, and named, since
+ * Space cannot know which of them are in Stash too. Takes no room when there are none.
+ */
+function SharedFromSpace() {
+  const { items: files, isLoading, error, notice, refresh } = useRecentFiles({ limit: 5 });
+  if (files.length === 0 && (isLoading || !error)) return null;
+
+  return (
+    <section aria-label="Shared from Space" className="mt-4 space-y-2 border-t border-cloistr-light/10 pt-4">
+      <h4 className="px-3 text-sm text-cloistr-light/70">Shared from Space (public)</h4>
+      {error ? (
+        <WidgetError message={error} onRetry={refresh} />
+      ) : (
+        files.map((file) => <FileRow key={file.id} file={file} />)
+      )}
+      {notice && (
+        <p role="status" className="px-3 text-xs text-cloistr-light/60">
+          {notice}{' '}
+          <button onClick={refresh} className="text-cloistr-primary underline hover:no-underline">
+            Try again
+          </button>
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -195,7 +192,7 @@ function FileRow({ file }: { file: FileMetadata }) {
   const fileType = getFileType(file.mimeType);
   const timeAgo = formatTimeAgo(file.createdAt);
   const isImage = fileType === 'image';
-  const thumbnailUrl = file.thumbnail || (isImage && !file.inStash ? file.url : null);
+  const thumbnailUrl = file.thumbnail || (isImage ? file.url : null);
 
   const handleOpen = useCallback(() => {
     window.open(file.url, '_blank', 'noopener,noreferrer');
@@ -238,9 +235,8 @@ function FileRow({ file }: { file: FileMetadata }) {
         </div>
       </div>
       <FileActionsMenu
-        onOpen={file.url === config.driveApiUrl ? undefined : handleOpen}
+        onOpen={handleOpen}
         onShare={handleShare}
-        inStash={file.inStash}
       />
     </div>
   );
@@ -250,12 +246,9 @@ function FileRow({ file }: { file: FileMetadata }) {
 function FileActionsMenu({
   onOpen,
   onShare,
-  inStash = false,
 }: {
-  /** Left out for a file only Stash can read. */
-  onOpen?: () => void;
+  onOpen: () => void;
   onShare: () => void;
-  inStash?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -288,32 +281,18 @@ function FileActionsMenu({
 
       {isOpen && (
         <div className="absolute right-0 z-10 mt-1 w-36 rounded-lg border border-cloistr-light/10 bg-cloistr-dark py-1 shadow-lg">
-          {onOpen && (
-            <button
-              onClick={() => {
-                onOpen();
-                setIsOpen(false);
-              }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-cloistr-light/80 hover:bg-cloistr-light/5"
-            >
-              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-              </svg>
-              Open
-            </button>
-          )}
-          {inStash && (
-            <a
-              href={config.driveApiUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => setIsOpen(false)}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-cloistr-light/80 hover:bg-cloistr-light/5"
-            >
-              <span aria-hidden="true" className="w-4 text-center">↗</span>
-              Open in Stash
-            </a>
-          )}
+          <button
+            onClick={() => {
+              onOpen();
+              setIsOpen(false);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-cloistr-light/80 hover:bg-cloistr-light/5"
+          >
+            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+            </svg>
+            Open
+          </button>
           <button
             onClick={() => {
               onShare();

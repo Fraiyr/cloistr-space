@@ -16,16 +16,19 @@ import {
   parseStashEmbedMessage,
   stashEmbedUrl,
   type StashEmbedMode,
+  type StashEmbedView,
   type StashPickedItem,
 } from '@/services/cloistr/stashEmbed';
 
 /** How long to wait for the embed's first message before calling it unreachable. */
 export const STASH_EMBED_READY_TIMEOUT_MS = 15_000;
 
-const DEFAULT_HEIGHT = 480;
+/** Until the embed says how high it is. */
+const DEFAULT_HEIGHT = { files: 480, recent: 200 };
 
 interface StashEmbedFrameProps {
   mode: StashEmbedMode;
+  view?: StashEmbedView;
   /** Pick mode: the user pressed Choose. References only; nothing here opens a file. */
   onPicked?: (items: StashPickedItem[]) => void;
   /** Pick mode: the user pressed Cancel. */
@@ -35,7 +38,7 @@ interface StashEmbedFrameProps {
 }
 
 export function StashEmbedFrame({ stashOrigin = config.driveApiUrl, ...rest }: StashEmbedFrameProps) {
-  const src = stashEmbedUrl({ stashOrigin, parentOrigin: window.location.origin, mode: rest.mode });
+  const src = stashEmbedUrl({ stashOrigin, parentOrigin: window.location.origin, mode: rest.mode, view: rest.view });
   const theme = useThemeOptional()?.resolvedTheme ?? '';
   // A new address is a new embed: start over rather than carry the old one's state.
   // So is a switch between light and dark, which the embed reads only when it loads.
@@ -45,11 +48,12 @@ export function StashEmbedFrame({ stashOrigin = config.driveApiUrl, ...rest }: S
 function EmbedFrame({
   src,
   stashOrigin,
+  view = 'files',
   onPicked,
   onCancelled,
 }: StashEmbedFrameProps & { src: string; stashOrigin: string }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(DEFAULT_HEIGHT);
+  const [height, setHeight] = useState(DEFAULT_HEIGHT[view]);
   const [answered, setAnswered] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
 
@@ -106,7 +110,7 @@ function EmbedFrame({
       <iframe
         ref={frameRef}
         src={src}
-        title="Stash files"
+        title={view === 'recent' ? 'Recent files in Stash' : 'Stash files'}
         className="w-full rounded border-0"
         style={{ height: `${height}px` }}
       />

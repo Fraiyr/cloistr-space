@@ -84,7 +84,7 @@ describe('--cloistr-primary-fg local fallback', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Modals: all four modals must be scrollable on small screens.
+// Modals: all modals must be scrollable on small screens.
 // Without max-h-[90dvh] + overflow-y-auto, a tall modal form clips the
 // submit button on an iPhone 13 (844px viewport height).
 // ---------------------------------------------------------------------------
@@ -93,7 +93,6 @@ describe('modal mobile-safety — max-h + overflow', () => {
   const modals = [
     'src/components/activity/CreateEventModal.tsx',
     'src/components/activity/FileUploadModal.tsx',
-    'src/components/integrations/ShareModal.tsx',
     'src/components/projects/CreateGroupModal.tsx',
   ];
 
@@ -140,7 +139,6 @@ describe('tap targets — min-h-[44px] on critical icon buttons', () => {
     const modals = [
       'src/components/activity/CreateEventModal.tsx',
       'src/components/activity/FileUploadModal.tsx',
-      'src/components/integrations/ShareModal.tsx',
       'src/components/projects/CreateGroupModal.tsx',
     ];
     for (const m of modals) {

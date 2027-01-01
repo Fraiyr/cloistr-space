@@ -15,7 +15,7 @@ vi.mock('@/services/nostr', () => ({ useNdk: () => ({}), useHeadlessAdapters: ()
 vi.mock('@/services/profile', () => ({ useAuthorProfiles: () => new Map() }));
 vi.mock('@/services/cloistr', () => ({ useFileUpload: () => ({}) }));
 vi.mock('@/components/contacts', () => ({ ImportContactsCard: () => null, RecoverContactsCard: () => null, ConflictResolutionPanel: () => null }));
-vi.mock('@/config/environment', () => ({ config: { driveApiUrl: 'https://stash.example', tasksUrl: '' } }));
+vi.mock('@/config/environment', () => ({ config: { driveApiUrl: 'https://stash.example', blossomApiUrl: 'https://files.example', tasksUrl: '' } }));
 
 const { RecentFilesWidget } = await import('./ActivityDashboard');
 const file = (over: Partial<FileMetadata> = {}): FileMetadata => ({
@@ -44,17 +44,26 @@ describe('a file on the home page', () => {
     expect(screen.getByRole('button', { name: 'File actions' }).parentElement).toHaveClass('shrink-0');
   });
 
-  it('from Stash is opened there, and only there when Space cannot read it', () => {
-    show(file({ inStash: true, url: 'https://stash.example' }));
+  it('has no part of its own beside Stash’s when nothing was shared from Space', () => {
+    show();
+    const frame = new URL((screen.getByTitle('Recent files in Stash') as HTMLIFrameElement).src);
+    expect(frame.origin).toBe('https://stash.example');
+    expect([frame.searchParams.get('view'), frame.searchParams.get('limit'), frame.searchParams.get('mode')]).toEqual(['recent', '5', 'browse']);
+    expect(screen.queryByRole('region', { name: 'Shared from Space' })).toBeNull();
+  });
+
+  it('is offered to open and share, never to delete', () => {
+    show(file());
     menu();
-    expect(screen.getByRole('link', { name: /Open in Stash/ })).toHaveAttribute('href', 'https://stash.example');
-    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
+    expect(screen.queryByText(/delete/i)).toBeNull();
   });
 
   it('comes with what is missing from the list, and a way to try again', () => {
-    files.notice = 'Could not list your Stash files: no answer.';
+    files.notice = 'Space could not check whether all of these files still exist.';
     show(file());
-    expect(screen.getByRole('status')).toHaveTextContent('Could not list your Stash files');
+    expect(screen.getByRole('status')).toHaveTextContent('could not check');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(refresh).toHaveBeenCalled();
   });

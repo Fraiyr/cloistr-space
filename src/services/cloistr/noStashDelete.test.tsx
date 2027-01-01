@@ -7,7 +7,7 @@
  * !299). So there is no delete, and this presses everything to prove it. The
  * real hooks and client run; only the network is replaced.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -43,38 +43,25 @@ vi.mock('@/services/activity', async () => ({
 }));
 vi.mock('@/services/activity/useTaskCards', () => ({ useTaskCards: () => ({ items: [] }) }));
 vi.mock('@/services/profile', () => ({ useAuthorProfiles: () => new Map() }));
-vi.mock('@/services/cloistr', async () => ({
-  getDrive: (await import('./drive')).getDrive,
-}));
+vi.mock('@/services/cloistr', () => ({}));
 vi.mock('@/components/activity/FileUploadModal', () => ({ FileUploadModal: () => null }));
 vi.mock('@/components/contacts', () => ({ ImportContactsCard: () => null, RecoverContactsCard: () => null, ConflictResolutionPanel: () => null }));
 
 const { RecentFilesWidget } = await import('@/components/activity/ActivityDashboard');
 const { clearStoredSession } = await import('@/services/activity/fileSources');
 
-const base = { sha256: H, size: 3, created_at: 90, file_id: 'a' };
-const files = (...f: object[]) => async () => ({ ok: true, json: async () => ({ files: f }) });
-const states: [string, () => Promise<unknown>][] = [
-  ['lists it', files({ ...base, name: 'both.txt' })],
-  ['has it in the trash', files({ ...base, name: 'both.txt', deleted_at: 95 })],
-  ['cannot be read for its name', files({ ...base, encrypted: true })],
-  ['does not have it', files()],
-  ['fails', async () => ({ ok: false, statusText: 'Bad Gateway' })],
-  ['is still answering', () => new Promise(() => {})],
-];
-
 const methods: string[] = [];
-let stash = states[0][1];
+const asked: string[] = [];
 beforeEach(() => {
   clearStoredSession();
   methods.length = 0;
+  asked.length = 0;
   for (const yes of ['confirm', 'alert', 'open']) vi.stubGlobal(yes, () => true);
   vi.stubGlobal('navigator', { ...navigator, share: undefined, clipboard: { writeText: async () => {} } });
   vi.stubGlobal('fetch', async (u: string, o?: { method?: string }) => {
     methods.push(o?.method ?? 'GET');
-    if (u.includes('/list/')) return { ok: true, json: async () => [{ sha256: H }] };
-    if (u.includes('/api/folders')) return { ok: true, status: 200, json: async () => ({ folders: [{ id: 'f1', name: 'Work', created_at: 1 }] }) };
-    return u.includes('/api/files') ? stash() : { ok: false, statusText: 'no' };
+    asked.push(u);
+    return { ok: true, json: async () => [{ sha256: H }] };
   });
 });
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 40))));
@@ -103,18 +90,23 @@ async function pressEverything(): Promise<string[]> {
   return pressed;
 }
 
-describe.each(states)('when Stash %s', (_state, answer) => {
-  it.each([
-    ['home page', () => <RecentFilesWidget />, 'File actions'],
-  ])('no button on the %s deletes', async (_page, page, expected) => {
-    stash = answer;
-    render(<MemoryRouter>{page()}</MemoryRouter>);
-    const pressed = await pressEverything();
-    expect(pressed).toContain(expected);
-    expect(methods).toContain('GET');
-    expect(methods).not.toContain('DELETE');
-    expect(pressed.join()).not.toMatch(/delete/i);
-  });
+it('no button on the home page deletes, and Space asks Stash for nothing itself', async () => {
+  render(<MemoryRouter><RecentFilesWidget /></MemoryRouter>);
+  const pressed = await pressEverything();
+  expect(pressed).toContain('File actions');
+  expect(pressed.join()).not.toMatch(/delete/i);
+  expect(methods).toContain('GET');
+  expect(methods).not.toContain('DELETE');
+  expect(asked.filter((u) => !u.startsWith('https://files.example/list/'))).toEqual([]);
+});
+
+/** A sealed drive would look empty in a list Space made; only Stash can show one. */
+it('no code in Space asks Stash for files or folders', () => {
+  const src = join(__dirname, '../..');
+  const found = (readdirSync(src, { recursive: true }) as string[])
+    .filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f))
+    .filter((f) => /\/api\/(files|folders|shares|quota)\b/.test(readFileSync(join(src, f), 'utf8')));
+  expect(found).toEqual([]);
 });
 
 it('no client in Space can send one: only documents, which are not files, have a delete', () => {
