@@ -1,8 +1,29 @@
+# What the log keeps of a request: which kind of page, and how it went. Never who
+# asked, what for exactly, or where they came from: no address, real path, query,
+# previous page or browser. A project's or thread's id in the path next to an
+# internet address would show who is in it.
+# $request_uri, not $uri: every page is served by /index.html, which is all $uri says.
+map $request_uri $space_route {
+    default                                    "/:other";
+    "~^/([?#]|$)"                              "/";
+    "~^/(?<page>activity|projects|social|threads|profile|files|notifications|login)([?#]|/?$)"  "/$page";
+    "~^/(?<section>projects|threads|t|e|p)/"   "/$section/:id";
+    "~^/assets/"                               "/assets/:file";
+    "~^/version\.json([?]|$)"                  "/version.json";
+}
+log_format space_route '$time_iso8601 $request_method $space_route $status $body_bytes_sent $request_time';
+
 server {
     listen 8080;
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
+
+    access_log /var/log/nginx/access.log space_route;
+    # Its lines carry the visitor's address and the whole request, so only what
+    # stops the server is kept; a missing file shows as a 404 above.
+    error_log /var/log/nginx/error.log crit;
+    log_not_found off;
 
     # Gzip compression
     gzip on;

@@ -269,7 +269,7 @@ export class NdkService {
 
     // Handle connection errors via notice
     this.ndk.pool.on('notice', (relay: NDKRelay, notice: string) => {
-      console.warn(`[NDK] Relay notice from ${relay.url}:`, notice);
+      console.warn(`[NDK] Relay notice from ${relay.url}:`, String(notice).slice(0, 120));
     });
   }
 
