@@ -55,7 +55,7 @@ export interface UseGroupOwnerReturn {
 }
 
 export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
-  const { fetchFromOwnRelays, readFromHomeRelay, isConnected } = useNdk();
+  const { fetchFromOwnRelays, readFromHomeRelay, isConnected, projectSignIns } = useNdk();
   const { pubkey } = useAuthStore();
 
   const [ownership, setOwnership] = useState<OwnershipResolution | null>(null);
@@ -99,7 +99,7 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
 
   useEffect(() => {
     void loadOwnership();
-  }, [loadOwnership]);
+  }, [loadOwnership, projectSignIns]);
 
   const { signer, relay } = useHeadlessAdapters();
 

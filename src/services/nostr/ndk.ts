@@ -14,6 +14,8 @@ import NDK, {
   type NDKFilter,
   type NDKRelay,
   type NostrEvent,
+  NDKRelayStatus,
+  type NDKSubscription,
 } from '@nostr-dev-kit/ndk';
 import { probeRelay, type ProbeSubscribe } from './probeRelays';
 import type { RelayAnswer } from '../headless';
@@ -21,6 +23,7 @@ import type { UnsignedEvent } from 'nostr-tools';
 import type { SignerInterface } from '@cloistr/auth';
 import { defaultRelays } from '@/config/environment';
 import { RelayAuthPolicy } from './authPolicy';
+import { HomeSignIn } from './homeSignIn';
 import { asksForProject, belongsToProject } from './projectRelays';
 import { withPublishTimeout } from '../headless';
 
@@ -198,6 +201,8 @@ export class SignerAdapter implements NDKSigner {
  */
 /** How long a read from the user's own relays may take before it counts as failed. */
 export const OWN_RELAY_READ_TIMEOUT_MS = 15_000;
+/** At once the first time, then slower; a relay that is down is not hammered. */
+const RECONNECT_AFTER_MS = [250, 2000, 5000, 15_000, 30_000];
 
 export class NdkService {
   private ndk: NDK;
@@ -208,6 +213,11 @@ export class NdkService {
   private isConnected = false;
   private readonly authPolicy: RelayAuthPolicy;
   private readonly projectRelays: readonly string[];
+  private readonly home: HomeSignIn;
+  /** Whether connections are wanted at all. */
+  private wanted = false;
+  /** How often in a row a connection was lost. By connection: NDK keeps two to the same relay. */
+  private readonly lost = new Map<NDKRelay, number>();
 
   constructor(config: NdkServiceConfig = {}) {
     const relayUrls = config.explicitRelayUrls ?? [...defaultRelays];
@@ -242,8 +252,22 @@ export class NdkService {
       // Outbox resolves each author's own write relays instead.
       autoConnectUserRelays: true,
       enableOutboxModel: true,
-      relayAuthDefaultPolicy: this.authPolicy.policy,
+      relayAuthDefaultPolicy: (relay, challenge) => {
+        if (this.ndk.pool.relays.get(relay.url) === relay && this.isHome(relay)) this.home.challengedBy(relay);
+        return this.authPolicy.policy(relay, challenge);
+      },
     });
+    this.home = new HomeSignIn(
+      () => [...this.ndk.pool.relays.values()].find((relay) => this.isHome(relay)),
+      () =>
+        new Promise((answered) => {
+          this.ndk.subscribe(
+            [{ kinds: [39002 as number], '#d': ['knock'], limit: 1 }],
+            { closeOnEose: true, groupable: false, relaySet: this.getRelaySetFor([...this.projectRelays]) },
+            { onEvent: () => {}, onEose: () => answered() },
+          );
+        }),
+    );
 
     // Initialize relay statuses
     for (const url of relayUrls) {
@@ -265,17 +289,51 @@ export class NdkService {
 
   private setupRelayListeners(): void {
     this.ndk.pool.on('relay:connect', (relay: NDKRelay) => {
+      if (this.isHome(relay)) this.home.connected();
       this.updateRelayStatus(relay.url, 'connected');
+      if (this.lost.delete(relay)) this.askAgain();
     });
+    // Once back, a relay may still want to know who this is before it gives all.
+    this.home.onSignIn(() => this.askAgain());
+
+    // Where NDK looks up people's relay lists; the same fault, the same cure.
+    this.ndk.outboxPool?.on('relay:disconnect', (relay: NDKRelay) => this.connectAgain(relay));
+    this.ndk.outboxPool?.on('relay:connect', (relay: NDKRelay) => void this.lost.delete(relay));
 
     this.ndk.pool.on('relay:disconnect', (relay: NDKRelay) => {
       this.updateRelayStatus(relay.url, 'disconnected');
+      this.connectAgain(relay);
     });
 
     // Handle connection errors via notice
     this.ndk.pool.on('notice', (relay: NDKRelay, notice: string) => {
       console.warn(`[NDK] Relay notice from ${relay.url}:`, String(notice).slice(0, 120));
     });
+  }
+
+  /**
+   * NDK connects again by itself only to a relay that did not know us: it looks
+   * for the status "connected", and after a sign-in that is "authenticated". So a
+   * relay that restarted stayed gone for everybody signed in to it, until they
+   * reloaded. Where NDK is at it already, its connect() ignores this.
+   */
+  private connectAgain(relay: NDKRelay): void {
+    const url = NdkService.normalizeUrl(relay.url);
+    if (!this.wanted || !(this.configuredRelays.has(url) || this.projectRelays.includes(url))) return;
+    const tries = this.lost.get(relay) ?? 0;
+    this.lost.set(relay, tries + 1);
+    setTimeout(() => {
+      if (this.wanted && relay.status <= NDKRelayStatus.DISCONNECTED) void relay.connect().catch(() => {});
+    }, RECONNECT_AFTER_MS[Math.min(tries, RECONNECT_AFTER_MS.length - 1)]);
+  }
+
+  private isHome(relay: NDKRelay): boolean {
+    return NdkService.normalizeUrl(relay.url) === this.projectRelays[0];
+  }
+
+  /** Told whenever the relay that holds the projects has learnt who is asking. */
+  onProjectSignIn(told: () => void): () => void {
+    return this.home.onSignIn(told);
   }
 
   private static normalizeUrl(url: string): string {
@@ -392,6 +450,7 @@ export class NdkService {
     }
 
     this.isConnecting = true;
+    this.wanted = true;
 
     // Mark all as connecting
     for (const [url] of this.relayStatuses) {
@@ -413,6 +472,7 @@ export class NdkService {
    * Disconnect from all relays
    */
   disconnect(): void {
+    this.wanted = false;
     for (const relay of this.ndk.pool.relays.values()) {
       relay.disconnect();
     }
@@ -427,6 +487,15 @@ export class NdkService {
    * Set the signer for event signing
    */
   setSigner(signer: SignerInterface | null): void {
+    // The connection stays signed in as whoever it was. Left open, the next
+    // account would not get its private projects, and might get the last one's.
+    const before = this.ndk.signer;
+    if (before) {
+      for (const relay of this.ndk.pool.relays.values()) {
+        if (!this.isHome(relay) || relay.status < NDKRelayStatus.CONNECTED) continue;
+        relay.disconnect(); // connectAgain does the rest
+      }
+    }
     if (signer) {
       const adapter = new SignerAdapter(signer);
       this.ndk.signer = adapter;
@@ -596,11 +665,12 @@ export class NdkService {
     return events;
   }
 
-  private readFrom(
+  private async readFrom(
     relaySet: NDKRelaySet | undefined,
     filters: NDKFilter | NDKFilter[],
   ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
+    if (asksForProject(filterArray)) await this.home.settled();
     return new Promise((resolve, reject) => {
       const events = new Map<string, NDKEvent>();
       let settled = false;
@@ -633,9 +703,20 @@ export class NdkService {
    * Ask each relay in `urls` separately, for a decision that is only safe when
    * EVERY one of them answered. See probeRelays.ts.
    */
-  probeRelays(urls: string[], filter: NDKFilter, timeoutMs?: number): Promise<RelayAnswer[]> {
+  async probeRelays(urls: string[], filter: NDKFilter, timeoutMs?: number): Promise<RelayAnswer[]> {
     const subscribe = this.ndk.subscribe.bind(this.ndk) as unknown as ProbeSubscribe;
-    return Promise.all(urls.map((url) => probeRelay(subscribe, url, filter as Record<string, unknown>, timeoutMs)));
+    const ofProject = asksForProject(filter);
+    if (ofProject) await this.home.settled();
+    return Promise.all(
+      urls.map((url): Promise<RelayAnswer> =>
+        // Its "nothing" may be "nothing for a stranger". Taken for an answer, a
+        // private project would look half-made, and finishing it would replace its
+        // member list with one that holds the owner alone.
+        ofProject && NdkService.normalizeUrl(url) === this.projectRelays[0] && this.home.isUnknownToIt()
+          ? Promise.resolve({ url, status: 'failed', reason: 'Not signed in there.' })
+          : probeRelay(subscribe, url, filter as Record<string, unknown>, timeoutMs),
+      ),
+    );
   }
 
   /**
@@ -668,6 +749,7 @@ export class NdkService {
     filters: NDKFilter | NDKFilter[]
   ): Promise<{ events: NDKEvent[]; unanswered: string[] }> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
+    if (asksForProject(filterArray)) await this.home.settled();
     const events = new Map<string, NDKEvent>();
     const unanswered: string[] = [];
     await Promise.all(
@@ -736,9 +818,80 @@ export class NdkService {
     const routed = asksForProject(filterArray)
       ? { ...opts, relaySet: this.getRelaySetFor([...new Set([...(opts?.relaySet?.relayUrls ?? []).map((u) => NdkService.normalizeUrl(u)), ...this.ownUrlsFor(filterArray)])]) }
       : opts;
-    return handlers
-      ? this.ndk.subscribe(filterArray, routed, handlers)
-      : this.ndk.subscribe(filterArray, routed);
+    if (!handlers) return this.ndk.subscribe(filterArray, routed);
+    const ofProject = asksForProject(filterArray);
+    return ofProject || opts?.closeOnEose === false
+      ? this.subscribeLasting(filterArray, routed, handlers, ofProject)
+      : this.ndk.subscribe(filterArray, routed, handlers);
+  }
+
+  /** Questions that stay open. NDK does not ask them again after a connection was lost. */
+  private readonly lasting = new Set<() => void>();
+  private askAgain(): void {
+    for (const ask of [...this.lasting]) ask();
+  }
+
+  /**
+   * A question that stays open, asked again after every reconnect, so that it goes
+   * on and what came meanwhile is not missed. Each event comes once, however often
+   * it is asked for.
+   *
+   * About projects it is also asked again after every sign-in: the relay answers in
+   * full only once it knows who asks. It is asked at once all the same, so that
+   * what anybody may see shows without delay, but "that was everything" is passed
+   * on only after the sign-in has settled: before, an empty answer says nothing.
+   */
+  private subscribeLasting(
+    filters: NDKFilter[],
+    opts: { closeOnEose?: boolean; groupable?: boolean; relaySet?: NDKRelaySet } | undefined,
+    handlers: { onEvent?: (event: NDKEvent) => void; onEose?: (sub?: { eosesSeen?: Set<unknown> }) => void },
+    ofProject: boolean,
+  ): NDKSubscription {
+    const seen = new Set<string>();
+    let current: NDKSubscription | undefined;
+    // Asked again on its own: joined to others, NDK sends a question with nothing in it.
+    let asked = false;
+    let settled = false;
+    let told = false;
+    let stopped = false;
+    const again = () => {
+      settled = true;
+      ask();
+    };
+    const stop = () => {
+      stopped = true;
+      this.lasting.delete(again);
+      current?.stop();
+    };
+    const ask = () => {
+      const mine = settled;
+      current?.stop();
+      current = this.ndk.subscribe(filters, ofProject || asked ? { ...opts, groupable: false } : opts, {
+        onEvent: (event: NDKEvent) => {
+          if (stopped || seen.has(event.id)) return;
+          seen.add(event.id);
+          handlers.onEvent?.(event);
+        },
+        onEose: (sub?: { eosesSeen?: Set<unknown> }) => {
+          if (stopped || !mine || told) return;
+          told = true;
+          if (opts?.closeOnEose) this.lasting.delete(again);
+          handlers.onEose?.(sub);
+        },
+      });
+      asked = true;
+    };
+    this.lasting.add(again);
+    settled = !ofProject || !this.home.isPending();
+    ask();
+    if (!settled) {
+      void this.home.settled().then(() => {
+        if (stopped || settled) return;
+        settled = true;
+        ask();
+      });
+    }
+    return { stop } as unknown as NDKSubscription;
   }
 
   /**

@@ -59,6 +59,8 @@ interface NdkContextValue {
   createEvent: () => NDKEvent | null;
   /** Publish an event */
   publish: NdkService['publish'] | null;
+  /** Goes up whenever the projects' relay has learnt who is asking: read a project once more. */
+  projectSignIns?: number;
 }
 
 const NdkContext = createContext<NdkContextValue | null>(null);
@@ -84,6 +86,8 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
   const [service, setService] = useState<NdkService | null>(null);
   const [relayStatuses, setRelayStatuses] = useState<Map<string, RelayStatus>>(new Map());
   const [isConnecting, setIsConnecting] = useState(false);
+  const [projectSignIns, setProjectSignIns] = useState(0);
+  useEffect(() => service?.onProjectSignIn(() => setProjectSignIns((n) => n + 1)), [service]);
 
   // Initialize NDK service once
   useEffect(() => {
@@ -313,8 +317,9 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
       readFromHomeRelay: service ? readFromHomeRelay : null,
       createEvent,
       publish: service ? publish : null,
+      projectSignIns,
     }),
-    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, createEvent, publish]
+    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, createEvent, publish, projectSignIns]
   );
 
   return <NdkContext.Provider value={value}>{children}</NdkContext.Provider>;

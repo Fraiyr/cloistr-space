@@ -59,10 +59,15 @@ describe('what is asked', () => {
   const all = [HOME, ...MINE].sort();
 
   it.each([[{ kinds: [9], '#h': ['g'] }], [{ kinds: [39002], '#p': ['a'] }], [{ kinds: [9021, 9022], authors: ['a'] }]])('%j asks Cloistr’s relay beside the person’s own', async (filter) => {
+    // Nobody is connected here, so nobody is waited for (readSignedIn.integration.test.ts).
+    const home = (service as unknown as { home: { settled: () => Promise<void>; isPending: () => boolean } }).home;
+    vi.spyOn(home, 'settled').mockResolvedValue();
+    vi.spyOn(home, 'isPending').mockReturnValue(false);
     service.subscribe([filter as NDKFilter], { relaySet: service.getOwnRelaySet() });
     service.subscribe([filter as NDKFilter]);
     void service.readFromOwnRelays(filter as NDKFilter).catch(() => {});
     void service.readFromEveryOwnRelay(filter as NDKFilter).catch(() => {});
+    await new Promise((r) => setTimeout(r, 0));
     expect(asked.slice(0, 3).map((a) => a.set)).toEqual([all, all, all]);
     expect(asked.slice(3).flatMap((a) => a.set).sort()).toEqual(all);
   });
