@@ -46,7 +46,11 @@ export function MembershipWishes({ joining, leaving, profiles, nameOf, isBusy, o
                 <Link to={profilePath(w.pubkey)} className="min-w-0 flex-1 truncate text-sm text-cloistr-light hover:underline">
                   {name}{' '}
                   {/* Anyone can take a member's name and picture; the key they cannot. */}
-                  <span className="text-xs text-cloistr-light/60">{abbreviate(encodeProfile(w.pubkey))}</span>
+                  <span className="text-xs text-cloistr-light/60">
+                    {abbreviate(encodeProfile(w.pubkey))}
+                    {/* An old date beside a request tells an owner that another admin may have dealt with it. */}
+                    {`, ${w.wants === 'in' ? 'asked' : 'left'} ${new Date(w.createdAt * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`}
+                  </span>
                 </Link>
                 {actions.map((a) => (
                   <button

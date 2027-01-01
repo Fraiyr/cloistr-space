@@ -11,7 +11,7 @@ import { extractOwnerPrefix } from '@/services/groups/ownership';
 import { can } from '@/services/groups/permissions';
 import { useGroups } from '@/services/groups/useGroups';
 import { openDecidedWishes } from '@/services/groups/decidedWishes';
-import { decidedShelf, openWishes, seenShelf } from '@/services/groups/membershipRequests';
+import { decidedShelf, newestWishes, openWishes, seenShelf } from '@/services/groups/membershipRequests';
 import { useWishesFor, WishDeskContext, type ProjectWishes, type WishDesk } from '@/services/groups/useMembershipWishes';
 import type { ListSigner } from '@/services/threads/threadsList';
 
@@ -142,8 +142,12 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   );
 
   const idsOf = useCallback(
-    (groupId: string, who: string) =>
-      [...wishes.values()].filter((w) => w.groupId === groupId && w.pubkey === who).map((w) => w.id),
+    (groupId: string, who: string) => {
+      // Only the newest counts, so only that one is kept: somebody asking five
+      // hundred times must not push every other decision out of the record.
+      const newest = newestWishes([...wishes.values()].filter((w) => w.groupId === groupId && w.pubkey === who), 'pubkey');
+      return [...newest.values()].map((w) => w.id);
+    },
     [wishes],
   );
 

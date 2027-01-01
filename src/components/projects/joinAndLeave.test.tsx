@@ -62,7 +62,7 @@ describe('the owner’s Members tab', () => {
 
   it('shows the key beside the name, which anyone can choose', () => {
     show();
-    expect(screen.getByRole('region', { name: 'Wants to join' })).toHaveTextContent('Mia npub2222');
+    expect(screen.getByRole('region', { name: 'Wants to join' })).toHaveTextContent(/Mia npub2222, asked .*19(69|70)/);
   });
 
   it('keeps the request when adding did not work', async () => {

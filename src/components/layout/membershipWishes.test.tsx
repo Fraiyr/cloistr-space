@@ -168,6 +168,15 @@ it('added on the phone and removed on the laptop, nobody stands there wanting to
   expect([...shown, desk()].every((t) => t === '0 unseen, in 0, out 0')).toBe(true);
 });
 
+it('somebody asking many times takes one place in the record, not everybody else’s', async () => {
+  w.sent = Array.from({ length: 40 }, (_, n) => ask(9021, 100 + n));
+  await open();
+  await press('decide');
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+  const newest = (w.stored as Event[]).at(-1)!;
+  expect(JSON.parse(atob(newest.content.slice(7))).decidedWishes).toEqual([(w.sent as Event[]).at(-1)!.id]);
+});
+
 it('two decisions at once are both kept', async () => {
   const other = generateSecretKey();
   w.sent = [ask(9021, 100), finalizeEvent({ kind: 9021, content: '', created_at: 101, tags: [['h', ID]] }, other)];
