@@ -57,12 +57,13 @@ vi.mock('@/services/cache', () => ({ clearAll: vi.fn(async () => {}) }));
 const { AuthProvider, useAuth } = await import('./AuthProvider');
 
 function Controls() {
-  const { logout, retrySignerConnection, signerError } = useAuth();
+  const { logout, retrySignerConnection, signerError, error } = useAuth();
   return (
     <>
       <button onClick={() => void logout()}>Sign out</button>
       <button onClick={() => void retrySignerConnection()}>Retry</button>
       {signerError ? <p>signer unreachable</p> : null}
+      {error ? <p role="alert">{error}</p> : null}
     </>
   );
 }
@@ -254,5 +255,41 @@ describe('the page is open while, in another Cloistr app,', () => {
     await settle();
     expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, pubkey: null });
     expect(ui.cleared).toBe(0);
+  });
+});
+
+describe('the extension now holds another key', () => {
+  const other = { ...signer, getPublicKey: async () => NEXT };
+  function expectNobodySignedInAsNext() {
+    expectSignedOut(); // nothing saved to the shared session either
+    expect(ui.shared).toEqual({ method: 'nip07', pubkey: ME }); // the other apps keep who they had
+    expect(ui.cleared).toBe(0);
+    expect(screen.getByRole('alert')).toHaveTextContent('Your extension is now using another account. Switch it back');
+  }
+
+  it('opening Space does not sign anyone in as that key, here or in the other apps, and says why', async () => {
+    await reload();
+    await act(async () => pending[0].resolve(other));
+    await settle();
+    expectNobodySignedInAsNext();
+  });
+
+  it('nor does trying again after the extension did not answer, which ends the login shown meanwhile', async () => {
+    await reload();
+    await act(async () => pending[0].reject(Object.assign(new Error('slow'), { code: 'TIMEOUT' })));
+    await settle();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, pubkey: ME });
+    click('Retry');
+    await settle();
+    await act(async () => pending[1].resolve(other));
+    await settle();
+    expectNobodySignedInAsNext();
+  });
+
+  it('a key written in capitals is the same key', async () => {
+    await reload();
+    await act(async () => pending[0].resolve({ ...signer, getPublicKey: async () => ME.toUpperCase() }));
+    await settle();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, pubkey: ME });
   });
 });
