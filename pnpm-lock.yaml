@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@cloistr/auth':
-        specifier: ^1.4.2
-        version: 1.4.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
+        specifier: ^2.0.4
+        version: 2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
       '@cloistr/collab-common':
         specifier: ^0.11.0
         version: 0.11.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
@@ -18,8 +18,8 @@ importers:
         specifier: ^0.4.0
         version: 0.4.0(typescript@5.9.3)
       '@cloistr/ui':
-        specifier: ^0.58.4
-        version: 0.58.4(@cloistr/auth@1.4.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^0.60.0
+        version: 0.60.0(@cloistr/auth@2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@noble/hashes':
         specifier: ^2.4.0
         version: 2.4.0
@@ -257,11 +257,12 @@ packages:
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
       react-dom: ^18.0.0 || ^19.0.0
-    peerDependenciesMeta:
-      react:
-        optional: true
-      react-dom:
-        optional: true
+
+  '@cloistr/auth@2.0.4':
+    resolution: {integrity: sha1-myDOTov9ulhRLxiOYXOB2ul82IM=, tarball: https://git.aegis-hq.xyz/api/v4/projects/175/packages/npm/@cloistr/auth/-/@cloistr/auth-2.0.4.tgz}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+      react-dom: ^18.0.0 || ^19.0.0
 
   '@cloistr/collab-common@0.11.0':
     resolution: {integrity: sha1-EGJbAAtmr1RzntVqx9KSDSyjQ8Y=, tarball: https://git.aegis-hq.xyz/api/v4/projects/44/packages/npm/@cloistr/collab-common/-/@cloistr/collab-common-0.11.0.tgz}
@@ -282,8 +283,8 @@ packages:
   '@cloistr/threads@0.4.0':
     resolution: {integrity: sha1-pLkk6U4N8axQE0oo/L59wiziVt8=, tarball: https://git.aegis-hq.xyz/api/v4/projects/325/packages/npm/@cloistr/threads/-/@cloistr/threads-0.4.0.tgz}
 
-  '@cloistr/ui@0.58.4':
-    resolution: {integrity: sha1-3a/QhqeGXD53oNHQAd0vPZqQ/vw=, tarball: https://git.aegis-hq.xyz/api/v4/projects/59/packages/npm/@cloistr/ui/-/@cloistr/ui-0.58.4.tgz}
+  '@cloistr/ui@0.60.0':
+    resolution: {integrity: sha1-LLavAmmDYk3o0K0izwmYA/Y9y4A=, tarball: https://git.aegis-hq.xyz/api/v4/projects/59/packages/npm/@cloistr/ui/-/@cloistr/ui-0.60.0.tgz}
     peerDependencies:
       '@cloistr/auth': ^0.2.0 || ^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0 || ^1.0.0 || ^2.0.0
       react: ^18.0.0 || ^19.0.0
@@ -2522,7 +2523,14 @@ snapshots:
   '@cloistr/auth@1.4.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)':
     dependencies:
       nostr-tools: 2.25.2(typescript@5.9.3)
-    optionalDependencies:
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    transitivePeerDependencies:
+      - typescript
+
+  '@cloistr/auth@2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)':
+    dependencies:
+      nostr-tools: 2.25.2(typescript@5.9.3)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
@@ -2557,9 +2565,10 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@cloistr/ui@0.58.4(@cloistr/auth@1.4.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@cloistr/ui@0.60.0(@cloistr/auth@2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@cloistr/auth': 1.4.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
+      '@cloistr/auth': 2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
+      '@noble/hashes': 2.4.0
       '@types/qrcode': 1.5.6
       qrcode: 1.5.4
       react: 19.3.1
