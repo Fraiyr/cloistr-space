@@ -14,10 +14,13 @@ it('says who can read a project, and where confidential things belong', () => {
   render(<WhoCanRead />);
   expect(screen.getByText(/anyone who knows how can read a project's chat, public threads, files and member list/)).toBeInTheDocument();
   expect(screen.getByText(/start a private thread/)).toBeInTheDocument();
+  expect(screen.queryByText(/Earlier messages/)).toBeNull(); // a new project has none
+  render(<WhoCanRead existing />);
+  expect(screen.getByText(/Earlier messages were also sent to other public relays/)).toBeInTheDocument();
 });
 
 it('is shown wherever a project is listed or taken off the list', () => {
-  for (const file of ['CreateGroupModal.tsx', 'GroupSettings.tsx']) expect(readFileSync(join(__dirname, file), 'utf8'), file).toContain('<WhoCanRead />');
+  for (const file of ['CreateGroupModal.tsx', 'GroupSettings.tsx']) expect(readFileSync(join(__dirname, file), 'utf8'), file).toMatch(/<WhoCanRead( existing)? \/>/);
 });
 
 it('no page promises a private project, or joining without the owner', () => {

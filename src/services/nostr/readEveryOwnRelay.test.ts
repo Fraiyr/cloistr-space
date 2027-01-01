@@ -18,7 +18,7 @@ function read(answer: (url: string, h: Handlers) => void) {
   };
   const pool = { relays: new Map(['wss://a.test/', 'wss://b.test/'].map((url) => [url, { url }])) };
   const debug = Object.assign(() => {}, { extend: () => debug }) as unknown as { extend: () => unknown };
-  const self = { configuredRelays: new Set(['wss://a.test/', 'wss://b.test/']), ndk: { subscribe, pool, debug } };
+  const self = Object.assign(Object.create(NdkService.prototype), { configuredRelays: new Set(['wss://a.test/', 'wss://b.test/']), ndk: { subscribe, pool, debug } });
   return { stopped, result: NdkService.prototype.readFromEveryOwnRelay.call(self as never, { kinds: [33310] }) };
 }
 const done = (h: Handlers) => h.onEose({ eosesSeen: new Set(['r']) });

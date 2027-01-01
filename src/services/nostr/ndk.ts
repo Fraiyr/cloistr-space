@@ -21,6 +21,7 @@ import type { UnsignedEvent } from 'nostr-tools';
 import type { SignerInterface } from '@cloistr/auth';
 import { defaultRelays } from '@/config/environment';
 import { RelayAuthPolicy } from './authPolicy';
+import { asksForProject, belongsToProject } from './projectRelays';
 import { withPublishTimeout } from '../headless';
 
 /**
@@ -64,6 +65,8 @@ export interface RelayStatus {
  * NDK service configuration
  */
 export interface NdkServiceConfig {
+  /** Where projects live: Cloistr's relay. Tests name their own. */
+  projectRelayUrls?: readonly string[];
   explicitRelayUrls?: string[];
   autoConnect?: boolean;
   debug?: boolean;
@@ -204,9 +207,11 @@ export class NdkService {
   private isConnecting = false;
   private isConnected = false;
   private readonly authPolicy: RelayAuthPolicy;
+  private readonly projectRelays: readonly string[];
 
   constructor(config: NdkServiceConfig = {}) {
     const relayUrls = config.explicitRelayUrls ?? [...defaultRelays];
+    this.projectRelays = (config.projectRelayUrls ?? defaultRelays).map((url) => NdkService.normalizeUrl(url));
 
     // Relays we asked for, as opposed to ones outbox resolution turns up later.
     // Normalize URLs to handle trailing slash inconsistencies.
@@ -217,7 +222,7 @@ export class NdkService {
     // signature by having an open subscription. See authPolicy.ts.
     // Built before anyone signs in, so this is the default. NdkProvider applies
     // the signed-in user's saved choice whenever the pubkey changes.
-    this.authPolicy = new RelayAuthPolicy(relayUrls, config.relayAuthEnabled ?? true);
+    this.authPolicy = new RelayAuthPolicy([...relayUrls, ...this.projectRelays], config.relayAuthEnabled ?? true);
 
     this.ndk = new NDK({
       explicitRelayUrls: relayUrls,
@@ -326,7 +331,9 @@ export class NdkService {
    */
   setConfiguredRelays(urls: string[]): void {
     this.configuredRelays = new Set(urls.map((url) => NdkService.normalizeUrl(url)));
-    this.authPolicy.setTrustedRelays(urls);
+    // Cloistr's relay too, also when the user's list leaves it out: projects are
+    // there, and it takes them only from someone who has signed in.
+    this.authPolicy.setTrustedRelays([...urls, ...this.projectRelays]);
 
     // The main pool decides where a publish actually goes. NDK's fallback when
     // an outbox lookup yields nothing is pool.permanentAndConnectedRelays(),
@@ -537,6 +544,15 @@ export class NdkService {
     return this.getRelaySetFor([...new Set([...this.configuredRelays, ...connected])]);
   }
 
+  /** The user's own relays; for a project also Cloistr's, where all of it is. */
+  private ownUrlsFor(filters: NDKFilter | NDKFilter[]): string[] {
+    return [...new Set([...this.configuredRelays, ...(asksForProject(filters) ? this.projectRelays : [])])];
+  }
+
+  private ownRelaySetFor(filters: NDKFilter | NDKFilter[]): NDKRelaySet | undefined {
+    return this.getRelaySetFor(this.ownUrlsFor(filters));
+  }
+
   /**
    * Fetch from the user's own relays only.
    *
@@ -545,8 +561,11 @@ export class NdkService {
    */
   async fetchFromOwnRelays(filters: NDKFilter | NDKFilter[]): Promise<Set<NDKEvent>> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
-    const relaySet = this.getOwnRelaySet();
+    const relaySet = this.ownRelaySetFor(filterArray);
     if (!relaySet) return this.ndk.fetchEvents(filterArray);
+    // Said after a time, not waited for without end: Cloistr's relay may be down
+    // while the person's own answer.
+    if (asksForProject(filterArray)) return new Set((await this.readFrom(relaySet, filterArray)).events);
     return this.ndk.fetchEvents(filterArray, undefined, relaySet);
   }
 
@@ -561,7 +580,7 @@ export class NdkService {
    * Rejects if nothing settles within OWN_RELAY_READ_TIMEOUT_MS.
    */
   readFromOwnRelays(filters: NDKFilter | NDKFilter[]): Promise<{ events: NDKEvent[]; answeredBy: number }> {
-    return this.readFrom(this.getOwnRelaySet(), filters);
+    return this.readFrom(this.ownRelaySetFor(filters), filters);
   }
 
   /**
@@ -628,6 +647,9 @@ export class NdkService {
     const draft = new NDKEvent(this.ndk, { ...template, created_at: Math.floor(Date.now() / 1000) });
     const set = await calculateRelaySetFromEvent(this.ndk, draft);
     const urls = new Set(Array.from(this.configuredRelays));
+    // A project's list goes only to Cloistr's relay now, and an older copy may be
+    // on any of the others.
+    if (belongsToProject(template)) for (const url of this.projectRelays) urls.add(url);
     for (const relay of set.relays) urls.add(NdkService.normalizeUrl(relay.url));
     return Array.from(urls);
   }
@@ -648,7 +670,7 @@ export class NdkService {
     const events = new Map<string, NDKEvent>();
     const unanswered: string[] = [];
     await Promise.all(
-      Array.from(this.configuredRelays, (url) =>
+      Array.from(this.ownUrlsFor(filterArray), (url) =>
         new Promise<void>((resolve) => {
           let sub: { stop(): void } | undefined;
           let done = false;
@@ -710,9 +732,12 @@ export class NdkService {
     }
   ) {
     const filterArray = Array.isArray(filters) ? filters : [filters];
+    const routed = asksForProject(filterArray)
+      ? { ...opts, relaySet: this.getRelaySetFor([...new Set([...(opts?.relaySet?.relayUrls ?? []).map((u) => NdkService.normalizeUrl(u)), ...this.ownUrlsFor(filterArray)])]) }
+      : opts;
     return handlers
-      ? this.ndk.subscribe(filterArray, opts, handlers)
-      : this.ndk.subscribe(filterArray, opts);
+      ? this.ndk.subscribe(filterArray, routed, handlers)
+      : this.ndk.subscribe(filterArray, routed);
   }
 
   /**
@@ -728,10 +753,17 @@ export class NdkService {
    * any relay is contacted it looks up the author's relay list (outbox), which
    * has no limit. Signing is not covered: callers sign before calling this,
    * and a person approving on a remote signer may need longer than 15s.
+   *
+   * What belongs to a project goes to Cloistr's relay only, whatever set the
+   * caller names. See projectRelays.ts.
    */
   async publish(event: NDKEvent, relaySet?: NDKRelaySet): Promise<Set<NDKRelay>> {
+    const ofProject = belongsToProject(event);
+    const target = ofProject ? this.getRelaySetFor([...this.projectRelays]) : relaySet;
+    // NDK takes an empty set for none, and would send it wherever it likes.
+    if (ofProject && !target?.size) throw new Error('There is no relay for projects, so nothing was sent.');
     try {
-      return await withPublishTimeout(event.publish(relaySet));
+      return await withPublishTimeout(event.publish(target));
     } catch (err) {
       if (err instanceof NDKPublishError && err.errors.size > 0) {
         // Collect the relay-specific reasons. Each entry in .errors is a
