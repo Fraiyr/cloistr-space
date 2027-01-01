@@ -149,7 +149,8 @@ export function NotificationsView() {
               return (
                 <li key={w.id} className="rounded-lg border border-cloistr-primary/30 bg-cloistr-primary/5 p-3 text-sm text-cloistr-light/80">
                   <Link to={profilePath(w.pubkey)} className="font-medium text-cloistr-light hover:underline">
-                    {p?.displayName || p?.name || abbreviate(encodeProfile(w.pubkey))}
+                    {p?.displayName || p?.name || 'Someone'}{' '}
+                    <span className="text-xs font-normal text-cloistr-light/60">{abbreviate(encodeProfile(w.pubkey))}</span>
                   </Link>{' '}
                   {w.wants === 'in' ? 'wants to join' : 'has left'} {w.project}.{' '}
                   <Link

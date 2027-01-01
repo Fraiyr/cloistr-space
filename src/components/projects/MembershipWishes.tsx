@@ -5,7 +5,7 @@
 
 import { Link } from 'react-router-dom';
 import { Avatar } from '@/components/social/Avatar';
-import { profilePath } from '@/services/nostr';
+import { abbreviate, encodeProfile, profilePath } from '@/services/nostr';
 import type { MembershipWish } from '@/services/groups/membershipRequests';
 import type { AuthorProfile } from '@/types/social';
 
@@ -44,7 +44,9 @@ export function MembershipWishes({ joining, leaving, profiles, nameOf, isBusy, o
               <li key={w.pubkey} className="flex flex-wrap items-center gap-2">
                 <Avatar pubkey={w.pubkey} name={name} picture={profiles.get(w.pubkey)?.picture} className="h-8 w-8 shrink-0 text-xs" />
                 <Link to={profilePath(w.pubkey)} className="min-w-0 flex-1 truncate text-sm text-cloistr-light hover:underline">
-                  {name}
+                  {name}{' '}
+                  {/* Anyone can take a member's name and picture; the key they cannot. */}
+                  <span className="text-xs text-cloistr-light/60">{abbreviate(encodeProfile(w.pubkey))}</span>
                 </Link>
                 {actions.map((a) => (
                   <button

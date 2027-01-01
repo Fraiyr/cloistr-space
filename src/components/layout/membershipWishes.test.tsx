@@ -53,7 +53,7 @@ function Desk() {
   return (
     <>
       <p data-testid="desk">{`${d.unseen} unseen, in ${p?.joining.length ?? 0}, out ${p?.leaving.length ?? 0}`}</p>
-      <button onClick={() => d.ignore(ID, MIA)}>ignore</button>
+      <button onClick={() => d.settle(ID, MIA)}>decide</button>
       <button onClick={d.markSeen}>seen</button>
       <p>{d.error}</p>
     </>
@@ -90,9 +90,9 @@ it('and who left', async () => {
   expect(desk()).toBe('1 unseen, in 0, out 1');
 });
 
-it('ignored on one device is ignored on the next, and the relay holds nothing that says whom', async () => {
+it('decided on one device is decided on the next, and the relay holds nothing that says whom', async () => {
   const { unmount } = await open();
-  await press('ignore');
+  await press('decide');
   expect(desk()).toBe('0 unseen, in 0, out 0');
   const [kept] = w.stored as Event[];
   expect(kept.kind).toBe(30078);
@@ -105,9 +105,9 @@ it('ignored on one device is ignored on the next, and the relay holds nothing th
   expect(desk()).toBe('0 unseen, in 0, out 0');
 });
 
-it('asking again after being ignored is a new request', async () => {
+it('asking again after that is a new request', async () => {
   const { unmount } = await open();
-  await press('ignore');
+  await press('decide');
   unmount();
   w.sent = [ask(9021, 100), ask(9021, 300)];
   await open();
@@ -117,16 +117,16 @@ it('asking again after being ignored is a new request', async () => {
 it('writes nothing over a record it could not read, and says what that means', async () => {
   w.answeredBy = 0;
   await open();
-  await press('ignore');
+  await press('decide');
   expect(w.stored).toEqual([]);
   expect(desk()).toBe('0 unseen, in 0, out 0');
-  expect(screen.getByText(/Ignored on this device. It may show again on your others/)).toBeInTheDocument();
+  expect(screen.getByText(/Decided on this device. Your others may show that request again/)).toBeInTheDocument();
 });
 
 it('keeps what a later version stored in the same record', async () => {
   w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: `sealed:${btoa(JSON.stringify({ decidedWishes: ['old'], later: 1 }))}` }, mySk)];
   await open();
-  await press('ignore');
+  await press('decide');
   const newest = (w.stored as Event[]).at(-1)!;
   expect(JSON.parse(atob(newest.content.slice(7)))).toEqual({ later: 1, decidedWishes: ['old', (w.sent as Event[])[0].id] });
 });
@@ -147,6 +147,41 @@ it.each([
   expect(desk()).toBe('0 unseen, in 0, out 0');
 });
 
+it('added on the phone and removed on the laptop, nobody stands there wanting to join again', async () => {
+  // The phone adds her, which settles her request.
+  const phone = await open();
+  await press('decide');
+  phone.unmount();
+  // The laptop was open all along and never saw the request: she was a member.
+  localStorage.clear();
+  w.groups = [project({ memberPubkeys: [ME, MIA] })];
+  const { rerender } = await open();
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+  // It removes her. Never shown on the way, not even for a moment.
+  w.groups = [project()];
+  const shown: (string | null)[] = [];
+  const watch = new MutationObserver(() => shown.push(desk()));
+  watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+  rerender(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
+  await act(async () => void (await new Promise((x) => setTimeout(x, 20))));
+  watch.disconnect();
+  expect([...shown, desk()].every((t) => t === '0 unseen, in 0, out 0')).toBe(true);
+});
+
+it('two decisions at once are both kept', async () => {
+  const other = generateSecretKey();
+  w.sent = [ask(9021, 100), finalizeEvent({ kind: 9021, content: '', created_at: 101, tags: [['h', ID]] }, other)];
+  function Two() {
+    const d = useWishDesk();
+    return <button onClick={() => [MIA, getPublicKey(other)].forEach((p) => d.settle(ID, p))}>both</button>;
+  }
+  render(<MembershipWishesProvider><Two /></MembershipWishesProvider>);
+  await act(async () => void (await new Promise((x) => setTimeout(x, 20))));
+  await press('both');
+  const newest = (w.stored as Event[]).reduce((a, b) => (b.created_at > a.created_at ? b : a));
+  expect(JSON.parse(atob(newest.content.slice(7))).decidedWishes.sort()).toEqual((w.sent as Event[]).map((e) => e.id).sort());
+});
+
 it('asks about every project of someone who has many, ten to a question', async () => {
   const ids = Array.from({ length: 23 }, (_, n) => `p${n}-${'a'.repeat(16)}-0a0b0c0d`);
   w.groups = ids.map((identifier) => project({ group: { identifier, name: identifier } }));
@@ -159,7 +194,7 @@ it('asks about every project of someone who has many, ten to a question', async 
 it('shows the next account nothing of this one', async () => {
   const { rerender } = await open();
   expect(desk()).toBe('1 unseen, in 1, out 0');
-  await press('ignore');
+  await press('decide');
   who.me = 'f'.repeat(64);
   rerender(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
   expect(localStorage.getItem(`cloistr:decided-wishes:${who.me}`)).toBeNull();

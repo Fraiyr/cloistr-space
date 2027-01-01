@@ -198,7 +198,7 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
           isBusy={admin.isBusy}
           onAdd={canAddMember ? (pk) => void addWisher(pk) : undefined}
           onRemove={canRemoveMember ? (pk) => void doRemove(pk) : undefined}
-          onIgnore={(pk) => desk.ignore(groupId, pk)}
+          onIgnore={(pk) => desk.settle(groupId, pk)}
         />
       )}
       {desk.error && (

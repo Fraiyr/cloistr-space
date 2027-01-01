@@ -1,5 +1,5 @@
 /**
- * @fileoverview Requests the owner ignored, on all their devices.
+ * @fileoverview Requests the owner has dealt with, on all their devices.
  *
  * One addressable event (kind:30078) of their own, sealed to themselves: who was
  * ignored is nobody else's business, least of all that person's, so the name of

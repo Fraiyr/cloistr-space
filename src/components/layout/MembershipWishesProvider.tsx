@@ -22,8 +22,8 @@ interface Kept {
   me: string | null;
   decided: ReadonlySet<string>;
   seen: ReadonlySet<string>;
-  /** The other devices' word has come, or is not coming. */
-  recordRead: boolean;
+  /** Requests held against the other devices' word, or whose answer is not coming. */
+  checked: ReadonlySet<string>;
   error: string | null;
 }
 
@@ -31,7 +31,7 @@ const keptFor = (me: string | null): Kept => ({
   me,
   decided: me ? decidedShelf.read(me) : new Set(),
   seen: me ? seenShelf.read(me) : new Set(),
-  recordRead: false,
+  checked: new Set(),
   error: null,
 });
 
@@ -44,7 +44,7 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   // A new person starts with nothing of the last one's. Not with a `key`: that
   // would restart the header in the middle of a switch.
   if (kept.me !== me) setKept(keptFor(me));
-  const { decided, seen, recordRead, error } = kept;
+  const { decided, seen, checked, error } = kept;
   /** Only while it is still about the same person. */
   const change = useCallback(
     (to: (prev: Kept) => Partial<Kept>) => setKept((prev) => (prev.me === me ? { ...prev, ...to(prev) } : prev)),
@@ -90,24 +90,56 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
     [me, change],
   );
 
-  // What was ignored on another device. Asked only when there is a request to
-  // show, since reading the record may need the person's approval.
-  const needsRecord = open.size > 0;
-  const askedRecord = useRef<unknown>(null);
+  // What was decided on another device. Read again for every new request, before
+  // it is shown: someone added on the phone and removed on the laptop must not
+  // stand here as wanting to join, one tap away from being let back in. Asked only
+  // when there is a request, since reading may need the person's approval.
+  const unchecked = [...open.values()]
+    .flatMap((p) => [...p.joining, ...p.leaving])
+    .map((w) => w.id)
+    .filter((id) => !checked.has(id))
+    .sort()
+    .join(',');
   useEffect(() => {
-    if (!needsRecord || !record || askedRecord.current === record) return;
-    askedRecord.current = record;
-    const ready = () => change(() => ({ recordRead: true }));
+    if (!unchecked || !record) return;
+    const ids = unchecked.split(',');
+    const ready = () => change((prev) => ({ checked: new Set([...prev.checked, ...ids]) }));
     const late = setTimeout(ready, RECORD_WAIT_MS);
+    let gone = false;
     record
       .load()
       .then((state) => keep(state.decidedWishes))
-      .catch(() => {}) // Then a request ignored elsewhere shows again; no harm.
+      .catch(() => {}) // Then one decided elsewhere shows again; the owner still decides.
       .finally(() => {
         clearTimeout(late);
-        ready();
+        if (!gone) ready();
       });
-  }, [needsRecord, record, keep, change]);
+    return () => {
+      gone = true;
+      clearTimeout(late);
+    };
+  }, [unchecked, record, keep, change]);
+
+  // One after another, each on the record as it is then: two at once would both
+  // build on the same one, and the later would drop the earlier.
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  const save = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      change(() => ({ error: null }));
+      saving.current = saving.current.then(async () => {
+        try {
+          if (!record) throw new Error('Not connected.');
+          await record.load();
+          await record.write({ decidedWishes: ids });
+        } catch (err) {
+          const why = err instanceof Error ? err.message : 'it could not be saved.';
+          change(() => ({ error: `Decided on this device. Your others may show that request again: ${why}` }));
+        }
+      });
+    },
+    [record, change],
+  );
 
   const idsOf = useCallback(
     (groupId: string, who: string) =>
@@ -116,7 +148,17 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   );
 
   const desk = useMemo<WishDesk>(() => {
-    const projects = recordRead ? open : new Map<string, ProjectWishes>();
+    const projects = new Map<string, ProjectWishes>();
+    for (const [id, p] of open) {
+      const joining = p.joining.filter((w) => checked.has(w.id));
+      const leaving = p.leaving.filter((w) => checked.has(w.id));
+      if (joining.length + leaving.length > 0) projects.set(id, { ...p, joining, leaving });
+    }
+    const settle = (groupId: string, who: string) => {
+      const gone = idsOf(groupId, who);
+      keep(gone);
+      save(gone);
+    };
     const ids = [...projects.values()].flatMap((p) => [...p.joining, ...p.leaving]).map((w) => w.id);
     return {
       projects,
@@ -126,25 +168,10 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
         if (me) seenShelf.write(me, next);
         change(() => ({ seen: next }));
       },
-      settle: (groupId, who) => keep(idsOf(groupId, who)),
-      ignore: (groupId, who) => {
-        const gone = idsOf(groupId, who);
-        keep(gone);
-        change(() => ({ error: null }));
-        void (async () => {
-          try {
-            if (!record) throw new Error('Not connected.');
-            if (!record.isLoaded()) await record.load();
-            await record.write({ decidedWishes: gone });
-          } catch (err) {
-            const why = err instanceof Error ? err.message : 'it could not be saved.';
-            change(() => ({ error: `Ignored on this device. It may show again on your others: ${why}` }));
-          }
-        })();
-      },
+      settle,
       error,
     };
-  }, [recordRead, open, seen, me, keep, change, idsOf, record, error]);
+  }, [checked, open, seen, me, keep, save, change, idsOf, error]);
 
   return <WishDeskContext.Provider value={desk}>{children}</WishDeskContext.Provider>;
 }

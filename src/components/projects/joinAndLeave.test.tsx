@@ -16,7 +16,7 @@ vi.mock('@/services/groups', () => ({ useGroups: () => ({ groups: w.groups, left
 vi.mock('@/services/groups/useGroups', () => ({ useGroups: () => ({ groups: w.groups, left: w.left }) }));
 vi.mock('@/services/groups/useGroupActions', () => ({ useGroupActions: () => ({ joinGroup: w.joinGroup, leaveGroup: vi.fn(), canAct: true }) }));
 vi.mock('@/services/groups/useMembershipWishes', () => ({ useMyWishes: () => w.mine, useWishDesk: () => desk }));
-const desk = { projects: new Map(), settle: vi.fn(), ignore: vi.fn(), error: null };
+const desk = { projects: new Map(), settle: vi.fn(), error: null };
 vi.mock('@/services/groups/useGroupAdmin', () => ({ useGroupAdmin: () => ({ addMember: w.addMember, removeMember: w.removeMember, isBusy: false, error: null, notice: null }) }));
 vi.mock('@/services/groups/useGroupOwner', () => ({ useGroupOwner: () => ({ ownership: { status: 'owner', ownerPubkey: P[0] } }) }));
 vi.mock('@/services/groups/useGroupMembers', () => ({
@@ -28,7 +28,7 @@ vi.mock('@/services/social/strangerMedia', () => ({ useLoadsMediaOf: () => false
 vi.mock('@/services/cloistr/useMirrorSign', () => ({ useMirrorSign: () => ({ sign: async () => {}, mirrorMap: new Map() }) }));
 vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: P[0] }) }));
 vi.mock('./SharePrivateThread', () => ({ SharePrivateThread: () => null }));
-vi.mock('@/services/nostr', () => ({ useNdk: () => ({ fetchFromOwnRelays, isConnected: true }), profilePath: (p: string) => `/p/${p}` }));
+vi.mock('@/services/nostr', () => ({ useNdk: () => ({ fetchFromOwnRelays, isConnected: true }), profilePath: (p: string) => `/p/${p}`, encodeProfile: (p: string) => `npub${p}`, abbreviate: (x: string) => x.slice(0, 8) }));
 const fetchFromOwnRelays = vi.fn(async () => new Set(w.events));
 
 const { GroupMembers } = await import('./GroupMembers');
@@ -44,7 +44,7 @@ beforeEach(() => {
 });
 
 describe('the owner’s Members tab', () => {
-  const { settle, ignore } = desk;
+  const { settle } = desk;
   const show = () => {
     desk.projects.set(ID, { name: 'Garden', joining: [wish(P[1], 'in')], leaving: [wish(P[2], 'out')] });
     render(<MemoryRouter><GroupMembers groupId={ID} /></MemoryRouter>);
@@ -60,6 +60,11 @@ describe('the owner’s Members tab', () => {
     expect(w.removeMember).toHaveBeenCalledWith(P[2]);
   });
 
+  it('shows the key beside the name, which anyone can choose', () => {
+    show();
+    expect(screen.getByRole('region', { name: 'Wants to join' })).toHaveTextContent('Mia npub2222');
+  });
+
   it('keeps the request when adding did not work', async () => {
     w.addMember.mockResolvedValueOnce(false);
     show();
@@ -71,7 +76,7 @@ describe('the owner’s Members tab', () => {
   it('can ignore a request without adding anyone', () => {
     show();
     fireEvent.click(screen.getByRole('button', { name: 'Ignore Mia' }));
-    expect(ignore).toHaveBeenCalledWith(ID, P[1]);
+    expect(settle).toHaveBeenCalledWith(ID, P[1]);
     expect(w.addMember).not.toHaveBeenCalled();
   });
 

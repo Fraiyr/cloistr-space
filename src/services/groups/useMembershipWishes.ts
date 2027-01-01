@@ -78,14 +78,12 @@ export interface WishDesk {
   /** Undecided and not yet seen, for the bell. */
   unseen: number;
   markSeen: () => void;
-  /** Added or removed: this person's requests so far are dealt with. */
+  /** Added, removed or ignored: this person's requests so far are dealt with, on all the owner's devices. */
   settle: (groupId: string, pubkey: string) => void;
-  /** Dealt with by doing nothing, on all the owner's devices. */
-  ignore: (groupId: string, pubkey: string) => void;
-  /** Why an ignored request may show again elsewhere. */
+  /** Why one that was dealt with may show again elsewhere. */
   error: string | null;
 }
 
-export const NO_WISHES: WishDesk = { projects: new Map(), unseen: 0, markSeen: () => {}, settle: () => {}, ignore: () => {}, error: null };
+export const NO_WISHES: WishDesk = { projects: new Map(), unseen: 0, markSeen: () => {}, settle: () => {}, error: null };
 export const WishDeskContext = createContext<WishDesk>(NO_WISHES);
 export const useWishDesk = () => useContext(WishDeskContext);
