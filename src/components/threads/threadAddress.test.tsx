@@ -49,7 +49,7 @@ const privatePath = threadPath(privateThreadId({ sec: SECRET }));
 
 function Where() {
   const nav = useNavigate();
-  return <><output data-testid="at">{useLocation().pathname}</output><button onClick={() => nav(-1)}>browser back</button></>;
+  return <><output data-testid="at">{useLocation().pathname + useLocation().hash}</output><button onClick={() => nav(-1)}>browser back</button></>;
 }
 function openAt(path: string) {
   return render(
@@ -92,6 +92,14 @@ describe('a thread’s own address', () => {
     expect(screen.getByText('secret words')).toBeInTheDocument();
   });
 
+  it('keeps a private thread’s id out of the path, which a web server logs; there it opens nothing', () => {
+    expect(privatePath).toMatch(/^\/threads#[0-9a-f]{32}$/);
+    w.privateThreads = [priv('Plans')];
+    w.keys = { [TPK]: SECRET };
+    openAt(privatePath.replace('#', '/'));
+    expect(screen.queryByText('secret words')).toBeNull();
+  });
+
   it('opens a public thread that is not in the viewer’s list', () => {
     w.found = { item: pub('Elsewhere'), settled: true };
     openAt(publicPath);
@@ -105,8 +113,8 @@ describe('a thread’s own address', () => {
     expect(screen.getByRole('heading', { name: "This thread can't be opened" })).toBeInTheDocument();
     expect(w.asked.every((x) => x === null)).toBe(true);
     unmount();
-    const never = openAt(`/threads/${'0'.repeat(32)}`);
-    expect(never.container.innerHTML.replace(`/threads/${'0'.repeat(32)}`, '')).toBe(withoutAccess);
+    const never = openAt(`/threads#${'0'.repeat(32)}`);
+    expect(never.container.innerHTML.replace(`/threads#${'0'.repeat(32)}`, '')).toBe(withoutAccess);
   });
 
   it.each([['keys are being restored', { restored: false }], ['the list is loading', { list: 'loading' }], ['messages are loading', { loading: true }]])(

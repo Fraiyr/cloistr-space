@@ -36,7 +36,51 @@ export function publicThreadId(root: { id: string; pubkey: string }, kind: numbe
   return nip19.neventEncode({ id: root.id, author: root.pubkey, kind });
 }
 
-export const threadPath = (id: string): string => `/threads/${id}`;
+/**
+ * A private thread's id goes behind the `#`, which a browser never sends: in the
+ * path it would stand in the web server's log next to each visitor's internet
+ * address, and show who shares a private thread.
+ */
+export const threadPath = (id: string): string => (PRIVATE_ID.test(id) ? `/threads#${id}` : `/threads/${id}`);
+
+/** The thread an address bar names: a public one in the path, a private one behind the `#`. */
+export function addressIn(pathId: string | undefined, hash: string): string | null {
+  if (pathId) return pathId;
+  const id = hash.replace(/^#/, '');
+  return PRIVATE_ID.test(id) ? id : null;
+}
+
+interface HeldThread {
+  key: string;
+  sec: string;
+  hist?: string[];
+  addr?: string;
+  added?: number;
+}
+
+/**
+ * The address of each private thread held, one thread per address.
+ *
+ * An invitation may bring an address, and every member of a thread knows its
+ * address, so anyone could invite the reader to another thread under it. The
+ * thread whose own first key gives the address always has it. Among threads that
+ * only claim one, the one held longest does; the others keep what their own key
+ * gives.
+ */
+export function privateAddresses(threads: HeldThread[]): Map<string, string> {
+  const own = (t: HeldThread) => derivedThreadId(t.hist?.[0] ?? t.sec);
+  const out = new Map<string, string>();
+  const taken = new Set(threads.map(own));
+  const byAge = [...threads].sort((a, b) => (a.added ?? 0) - (b.added ?? 0) || (a.key < b.key ? -1 : 1));
+  for (const t of byAge) {
+    const claim = privateThreadId(t);
+    const mine = own(t);
+    const id = claim === mine || taken.has(claim) ? mine : claim;
+    taken.add(id);
+    out.set(t.key, id);
+  }
+  return out;
+}
 
 export type ThreadAddress = { type: 'private'; id: string } | { type: 'public'; rootId: string };
 

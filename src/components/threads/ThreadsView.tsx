@@ -12,7 +12,7 @@
  */
 
 import { useState, useCallback, useMemo } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import { useHeadlessAdapters } from '@/services/nostr';
 import {
@@ -26,7 +26,7 @@ import {
 import { KeyOffers, shortNpub } from './sealedParts';
 import { MemberPicker } from './MemberPicker';
 import { useThreadRows } from '@/services/threads/useThreadsList';
-import { parseThreadId, privateThreadId, publicThreadId, threadPath } from '@/services/threads/threadAddress';
+import { addressIn, parseThreadId, privateAddresses, publicThreadId, threadPath } from '@/services/threads/threadAddress';
 import { UnlistedThread } from './UnlistedThread';
 import { useCreatePrivateThread } from '@/services/threads/useCreatePrivateThread';
 import { NotAMember, OutsidersLine, UnverifiableMembers } from '@/components/projects/ProjectNotices';
@@ -62,7 +62,8 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
   // On its own page the opened thread is the address; inside a project it is
   // opened in place.
   const navigate = useNavigate();
-  const { id: addressId } = useParams();
+  const { id: pathId } = useParams();
+  const { hash } = useLocation();
   const [openHere, setOpenHere] = useState<string | null>(null);
   const keyStore = useThreadKeyStore();
   const [composing, setComposing] = useState(false);
@@ -126,6 +127,7 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
 
   const addresses = useMemo(() => {
     const out = new Map<string, string>();
+    const held: Parameters<typeof privateAddresses>[0] = [];
     for (const r of rows) {
       if (r.kind === 'public') {
         if (HEX64.test(r.item.thread.root.id)) out.set(r.key, publicThreadId(r.item.thread.root, r.item.rootKind));
@@ -133,18 +135,18 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
       }
       const tpk = r.key.slice('sealed:'.length);
       const secret = keyStore.exportHex(tpk);
-      if (secret) out.set(r.key, privateThreadId({ ...listed.find((x) => x.tpk === tpk), sec: secret }));
+      if (secret) held.push({ ...listed.find((x) => x.tpk === tpk), key: r.key, sec: secret });
     }
-    return out;
+    return new Map([...out, ...privateAddresses(held)]);
   }, [rows, listed, keyStore]);
 
-  const address = !groupId && addressId ? addressId : null;
+  const address = groupId ? null : addressIn(pathId, hash);
   const target = address ? parseThreadId(address) : null;
   const opened = address
     ? rows.find((r) =>
         target?.type === 'public'
           ? r.kind === 'public' && r.item.thread.root.id === target.rootId
-          : r.kind === 'private' && addresses.get(r.key) === address,
+          : !pathId && r.kind === 'private' && addresses.get(r.key) === address,
       )
     : rows.find((r) => r.key === openHere);
 

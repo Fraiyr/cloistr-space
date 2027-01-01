@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, type UnsignedEvent } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
-import { parseThreadId, privateThreadId, publicThreadId } from './threadAddress';
+import { derivedThreadId, parseThreadId, privateAddresses, privateThreadId, publicThreadId } from './threadAddress';
 import { computeThreadBucket } from './bucketCrypto';
 import { openSealedHandoff, wrapSealedHandoff } from './giftWrap';
 import { mergeLists } from './threadsList';
@@ -67,5 +67,27 @@ describe('parseThreadId', () => {
   });
   it('refuses anything else', () => {
     for (const bad of ['', 'x', secret, nip19.npubEncode(root.pubkey), 'nevent1junk']) expect(parseThreadId(bad)).toBeNull();
+  });
+});
+
+describe('two private threads under one address', () => {
+  const [mine, evil, later] = ['1', '2', '3'].map((c) => c.repeat(64));
+  const id = (sec: string) => derivedThreadId(sec);
+
+  it('the one whose own key gives it has it, whatever an invitation claims and however old', () => {
+    const got = privateAddresses([{ key: 'evil', sec: evil, addr: id(mine), added: 1 }, { key: 'mine', sec: mine, added: 9 }]);
+    expect(got.get('mine')).toBe(id(mine));
+    expect(got.get('evil')).toBe(id(evil));
+  });
+
+  it('a first key counts after a key change', () => {
+    const got = privateAddresses([{ key: 'evil', sec: evil, addr: id(mine), added: 1 }, { key: 'mine', sec: later, hist: [mine], added: 9 }]);
+    expect(got.get('mine')).toBe(id(mine));
+  });
+
+  it('of two that only claim it, the one held longer has it', () => {
+    const got = privateAddresses([{ key: 'evil', sec: evil, addr: id(mine), added: 9 }, { key: 'invited', sec: later, addr: id(mine), added: 1 }]);
+    expect(got.get('invited')).toBe(id(mine));
+    expect(got.get('evil')).toBe(id(evil));
   });
 });

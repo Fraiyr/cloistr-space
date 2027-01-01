@@ -16,6 +16,7 @@ const NAMED = [
   '/src/services/groups/useGroupFiles.ts',
   '/src/services/profile/useAuthorNotes.ts',
   '/src/services/profile/useAuthorProfiles.ts',
+  '/src/services/social/useEmojiSets.ts',
   '/src/services/social/useNoteThread.ts',
   '/src/services/social/useQuotedNote.ts',
   '/src/services/threads/useAllThreads.ts',
@@ -29,7 +30,6 @@ const CHOSEN: Record<string, string> = {
   '/src/services/crdt/nip0a.ts': 'the reader',
   '/src/services/profile/useProfile.ts': 'the reader',
   '/src/services/social/emojiListService.ts': 'the reader',
-  '/src/services/social/useEmojiSets.ts': "the reader, and makers of sets on the reader's own list",
   '/src/services/social/feedPrefs.ts': 'the reader',
   '/src/services/social/useFeed.ts': 'the reader and people they follow; web of trust names its relays (needsExplicitRelays)',
   '/src/services/social/useWotAuthors.ts': 'a list of people it hands on, not a question',
@@ -53,6 +53,8 @@ it('and one that may name a stranger gives a relay set to each of its subscripti
       let end = m.index + m[0].length;
       for (let depth = 1; depth > 0; end++) depth += text[end] === '(' ? 1 : text[end] === ')' ? -1 : 0;
       const call = text.slice(m.index, end);
+      // The reader's own icon list: `owner` is the signed-in account there.
+      if (path.endsWith('/useEmojiSets.ts') && /kinds: \[EMOJI_LIST_KIND\], authors: \[owner\]/.test(call)) continue;
       if (/\bauthors\b|\bfilters?\b/.test(call)) expect(call, path).toMatch(/\brelaySet\b|\bopts\b/);
     }
   }
