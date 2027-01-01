@@ -13,7 +13,7 @@ const TPK = 'c'.repeat(64);
 const SECRET = 'd'.repeat(64);
 const w = vi.hoisted(() => ({
   publicThreads: [] as unknown[], privateThreads: [] as unknown[], loading: false, restored: true, list: 'ready', keys: {} as Record<string, string>,
-  found: { item: null as unknown, settled: true }, asked: [] as (string | null)[],
+  found: { item: null as unknown, settled: true, members: 'none' }, asked: [] as (string | null)[],
 }));
 
 vi.mock('@/services/threads', async () => ({
@@ -65,7 +65,7 @@ function openAt(path: string) {
 const at = () => screen.getByTestId('at').textContent;
 
 beforeEach(() => {
-  Object.assign(w, { publicThreads: [], privateThreads: [], loading: false, restored: true, list: 'ready', keys: {}, found: { item: null, settled: true }, asked: [] });
+  Object.assign(w, { publicThreads: [], privateThreads: [], loading: false, restored: true, list: 'ready', keys: {}, found: { item: null, settled: true, members: 'none' }, asked: [] });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -101,11 +101,22 @@ describe('a thread’s own address', () => {
   });
 
   it('opens a public thread that is not in the viewer’s list', () => {
-    w.found = { item: pub('Elsewhere'), settled: true };
+    w.found = { item: pub('Elsewhere'), settled: true, members: 'none' };
     openAt(publicPath);
     expect(screen.getByRole('heading', { name: 'Elsewhere' })).toBeInTheDocument();
     expect(w.asked).toContain('e'.repeat(64));
   });
+
+  it.each([['none', null], ['known', null], ['asking', /Checking who is a member/], ['unknown', /cannot tell who is a member/], ['unverifiable', /cannot be verified/]])(
+    'when the project’s members are %s, says what that means for the marks',
+    (members, says) => {
+      w.found = { item: pub('Elsewhere'), settled: true, members };
+      openAt(publicPath);
+      expect(screen.getByRole('heading', { name: 'Elsewhere' })).toBeInTheDocument();
+      if (says) expect(screen.getByText(says)).toBeInTheDocument();
+      else expect(screen.queryByText(/member/)).toBeNull();
+    },
+  );
 
   it('shows one plain page without access, the same as for an address that never existed, and asks no relay', () => {
     const { container, unmount } = openAt(privatePath);

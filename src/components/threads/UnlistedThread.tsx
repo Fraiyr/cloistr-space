@@ -12,6 +12,7 @@ import { parseThreadId, publicThreadId, threadPath } from '@/services/threads/th
 import { usePublicThread } from '@/services/threads/usePublicThread';
 import { useThreadKeysRestored } from '@/services/threads/useThreadKeyStore';
 import { useThreadRows } from '@/services/threads/useThreadsList';
+import { UnverifiableMembers } from '@/components/projects/ProjectNotices';
 import { PublicThreadDetail } from './ThreadDetail';
 
 /** Keys come back through the signer. Past this, stop saying "opening". */
@@ -21,7 +22,7 @@ export const ACCESS_WAIT_MS = 20_000;
 export function UnlistedThread({ address, searching }: { address: string; searching: boolean }) {
   const navigate = useNavigate();
   const target = parseThreadId(address);
-  const { item, settled } = usePublicThread(target?.type === 'public' ? target.rootId : null);
+  const { item, settled, members } = usePublicThread(target?.type === 'public' ? target.rootId : null);
   const keysRestored = useThreadKeysRestored();
   const { status } = useThreadRows();
   const [waited, setWaited] = useState(false);
@@ -32,12 +33,22 @@ export function UnlistedThread({ address, searching }: { address: string; search
 
   if (item) {
     return (
-      <PublicThreadDetail
-        item={item}
-        onBack={() => navigate('/threads')}
-        repliesState={settled ? 'ready' : 'loading'}
-        path={threadPath(publicThreadId(item.thread.root, item.rootKind))}
-      />
+      <div className="space-y-3">
+        {members === 'unverifiable' && <UnverifiableMembers />}
+        {(members === 'asking' || members === 'unknown') && (
+          <p role="status" className="text-xs text-cloistr-light/60">
+            {members === 'asking'
+              ? 'Checking who is a member of this project…'
+              : 'We cannot tell who is a member of this project, so posts by others are not marked.'}
+          </p>
+        )}
+        <PublicThreadDetail
+          item={item}
+          onBack={() => navigate('/threads')}
+          repliesState={settled ? 'ready' : 'loading'}
+          path={threadPath(publicThreadId(item.thread.root, item.rootKind))}
+        />
+      </div>
     );
   }
 
