@@ -82,9 +82,8 @@ export default function App() {
                   </ErrorBoundary>
                 }
               />
-              {/* Stash's own file list (the only way to show a sealed drive
-                  without Space holding the root key), plus the Drive browser
-                  for uploads and changes. */}
+              {/* Stash's own file list, the only way to show a sealed drive
+                  without Space holding its key. */}
               <Route
                 path="files"
                 element={

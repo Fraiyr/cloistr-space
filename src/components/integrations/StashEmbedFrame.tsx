@@ -10,6 +10,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useThemeOptional } from '@cloistr/ui/components';
 import { config } from '@/config/environment';
 import {
   parseStashEmbedMessage,
@@ -35,8 +36,10 @@ interface StashEmbedFrameProps {
 
 export function StashEmbedFrame({ stashOrigin = config.driveApiUrl, ...rest }: StashEmbedFrameProps) {
   const src = stashEmbedUrl({ stashOrigin, parentOrigin: window.location.origin, mode: rest.mode });
+  const theme = useThemeOptional()?.resolvedTheme ?? '';
   // A new address is a new embed: start over rather than carry the old one's state.
-  return <EmbedFrame key={src} src={src} stashOrigin={stashOrigin} {...rest} />;
+  // So is a switch between light and dark, which the embed reads only when it loads.
+  return <EmbedFrame key={`${theme} ${src}`} src={src} stashOrigin={stashOrigin} {...rest} />;
 }
 
 function EmbedFrame({
@@ -47,7 +50,7 @@ function EmbedFrame({
 }: StashEmbedFrameProps & { src: string; stashOrigin: string }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(DEFAULT_HEIGHT);
-  const [signedIn, setSignedIn] = useState<boolean | null>(null);
+  const [answered, setAnswered] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
 
   // Latest callbacks without re-subscribing the listener on every render.
@@ -65,7 +68,10 @@ function EmbedFrame({
       if (!msg) return;
       switch (msg.type) {
         case 'ready':
-          setSignedIn(msg.signedIn);
+          // Signed out or not, the embed itself says so and offers the way in. Someone
+          // who signs in with a browser extension is signed out at each load, until
+          // they press its button, so Space claims nothing about it.
+          setAnswered(true);
           setTimedOut(false);
           break;
         case 'resize':
@@ -85,21 +91,16 @@ function EmbedFrame({
   }, [stashOrigin]);
 
   useEffect(() => {
-    if (signedIn !== null) return;
+    if (answered) return;
     const timer = setTimeout(() => setTimedOut(true), STASH_EMBED_READY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [signedIn]);
+  }, [answered]);
 
   return (
     <div className="flex flex-col gap-2">
       {timedOut && (
-        <p role="alert" className="rounded bg-red-500/10 px-3 py-2 text-sm text-red-300">
+        <p role="alert" className="rounded bg-cloistr-error/10 px-3 py-2 text-sm text-cloistr-error">
           Stash did not answer. It may be down, or it may not be set up to show your files here.
-        </p>
-      )}
-      {signedIn === false && (
-        <p className="rounded bg-cloistr-light/5 px-3 py-2 text-sm text-cloistr-light/70">
-          You are signed out of Stash. Use the sign-in link inside the panel below, then come back.
         </p>
       )}
       <iframe

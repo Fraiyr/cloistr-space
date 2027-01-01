@@ -4,13 +4,14 @@
  * rather than showing an empty box forever.
  */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STASH_EMBED_READY_TIMEOUT_MS, StashEmbedFrame } from './StashEmbedFrame';
-import { StashPicker } from './StashPicker';
 import { FilesView } from './FilesView';
+import { config } from '@/config/environment';
 
-vi.mock('./FileBrowser', () => ({ FileBrowser: () => <div>legacy drive browser</div> }));
+const theme = vi.hoisted(() => ({ now: 'dark' }));
+vi.mock('@cloistr/ui/components', async (real) => ({ ...(await real<object>()), useThemeOptional: () => ({ resolvedTheme: theme.now }) }));
 
 const STASH = 'https://stash.cloistr.xyz';
 const SHA = 'b'.repeat(64);
@@ -116,73 +117,46 @@ describe('StashEmbedFrame', () => {
 
   it('a new address starts over: the old embed’s answer does not carry across', () => {
     const { rerender } = render(<StashEmbedFrame mode="browse" stashOrigin={STASH} />);
-    post(env({ type: 'ready', signedIn: false }));
-    expect(screen.getByText(/signed out of Stash/)).toBeTruthy();
+    post(env({ type: 'ready', signedIn: true }));
     rerender(<StashEmbedFrame mode="pick" stashOrigin={STASH} />);
-    expect(screen.queryByText(/signed out of Stash/)).toBeNull();
     act(() => void vi.advanceTimersByTime(STASH_EMBED_READY_TIMEOUT_MS + 1));
     expect(screen.getByRole('alert')).toBeTruthy();
   });
 
-  it('tells a signed-out user how to sign in', () => {
+  it('loads again when the person switches between light and dark, and not otherwise', () => {
+    const { rerender } = render(<StashEmbedFrame mode="browse" stashOrigin={STASH} />);
+    const first = screen.getByTitle('Stash files');
+    rerender(<StashEmbedFrame mode="browse" stashOrigin={STASH} />);
+    expect(screen.getByTitle('Stash files')).toBe(first);
+    theme.now = 'light';
+    rerender(<StashEmbedFrame mode="browse" stashOrigin={STASH} />);
+    expect(screen.getByTitle('Stash files')).not.toBe(first);
+  });
+
+  it('a signed-out answer is an answer: an extension user is signed out at each load, and the embed says so itself', () => {
     render(<StashEmbedFrame mode="browse" stashOrigin={STASH} />);
-    expect(screen.queryByText(/signed out of Stash/)).toBeNull();
     post(env({ type: 'ready', signedIn: false }));
-    expect(screen.getByText(/signed out of Stash/)).toBeTruthy();
-  });
-});
-
-describe('StashPicker', () => {
-  it('returns the picked references and closes', () => {
-    const onPicked = vi.fn();
-    const onClose = vi.fn();
-    render(<StashPicker isOpen onClose={onClose} onPicked={onPicked} />);
-    expect(new URL((screen.getByTitle('Stash files') as HTMLIFrameElement).src).searchParams.get('mode')).toBe('pick');
-    post(env({ type: 'picked', items: [item] }));
-    expect(onPicked).toHaveBeenCalledWith([item]);
-    expect(onClose).toHaveBeenCalled();
-  });
-
-  it('closes on cancel without picking', () => {
-    const onPicked = vi.fn();
-    const onClose = vi.fn();
-    render(<StashPicker isOpen onClose={onClose} onPicked={onPicked} />);
-    post(env({ type: 'cancelled' }));
-    expect(onClose).toHaveBeenCalled();
-    expect(onPicked).not.toHaveBeenCalled();
-  });
-
-  it('renders no frame while closed', () => {
-    render(<StashPicker isOpen={false} onClose={vi.fn()} onPicked={vi.fn()} />);
-    expect(screen.queryByTitle('Stash files')).toBeNull();
+    act(() => void vi.advanceTimersByTime(STASH_EMBED_READY_TIMEOUT_MS + 1));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(/signed out/)).toBeNull();
   });
 });
 
 describe('FilesView', () => {
-  it('shows the drive through Stash in browse mode by default', () => {
+  it('is Stash, looking only, and asks no server itself', () => {
+    const fetched = vi.fn();
+    vi.stubGlobal('fetch', fetched);
     render(<FilesView />);
     const frames = screen.getAllByTitle('Stash files') as HTMLIFrameElement[];
     expect(frames).toHaveLength(1);
     expect(new URL(frames[0].src).searchParams.get('mode')).toBe('browse');
+    expect(screen.queryAllByRole('button')).toEqual([]);
+    expect(fetched).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
-  it('keeps the existing browser for uploads and changes', () => {
+  it('sends people to Stash to add or sort files', () => {
     render(<FilesView />);
-    fireEvent.click(screen.getByRole('tab', { name: /Upload/ }));
-    expect(screen.getByText('legacy drive browser')).toBeTruthy();
-  });
-
-  it('Choose from Stash lists the picked files with no link', () => {
-    render(<FilesView />);
-    fireEvent.click(screen.getByRole('button', { name: 'Choose from Stash' }));
-    const pickFrame = (screen.getAllByTitle('Stash files') as HTMLIFrameElement[]).find(
-      (f) => new URL(f.src).searchParams.get('mode') === 'pick'
-    );
-    if (!pickFrame?.contentWindow) throw new Error('no pick frame');
-    post(env({ type: 'picked', items: [item] }), { source: pickFrame.contentWindow });
-    const list = screen.getByRole('region', { name: 'Chosen from Stash' });
-    expect(list.textContent).toContain('plan.pdf');
-    expect(list.textContent).toContain('2.0 KB');
-    expect(list.querySelector('a')).toBeNull();
+    expect(new URL((screen.getByRole('link', { name: 'Upload or organise in Stash' }) as HTMLAnchorElement).href).origin).toBe(config.driveApiUrl);
   });
 });

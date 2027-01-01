@@ -1,5 +1,5 @@
 /**
- * @fileoverview Nothing on Space's home or Files page can delete a file.
+ * @fileoverview Nothing on Space's home page can delete a file. (The Files page is Stash itself.)
  *
  * Stash's delete route removes the bytes and leaves Stash listing a file nobody
  * can open. A comparison ("is this one in Stash?") cannot guard it: the list
@@ -45,13 +45,11 @@ vi.mock('@/services/activity/useTaskCards', () => ({ useTaskCards: () => ({ item
 vi.mock('@/services/profile', () => ({ useAuthorProfiles: () => new Map() }));
 vi.mock('@/services/cloistr', async () => ({
   getDrive: (await import('./drive')).getDrive,
-  useDrive: (await import('./useDrive')).useDrive,
 }));
 vi.mock('@/components/activity/FileUploadModal', () => ({ FileUploadModal: () => null }));
 vi.mock('@/components/contacts', () => ({ ImportContactsCard: () => null, RecoverContactsCard: () => null, ConflictResolutionPanel: () => null }));
 
 const { RecentFilesWidget } = await import('@/components/activity/ActivityDashboard');
-const { FileBrowser } = await import('@/components/integrations/FileBrowser');
 const { clearStoredSession } = await import('@/services/activity/fileSources');
 
 const base = { sha256: H, size: 3, created_at: 90, file_id: 'a' };
@@ -108,7 +106,6 @@ async function pressEverything(): Promise<string[]> {
 describe.each(states)('when Stash %s', (_state, answer) => {
   it.each([
     ['home page', () => <RecentFilesWidget />, 'File actions'],
-    ['Files page', () => <FileBrowser />, 'Refresh'],
   ])('no button on the %s deletes', async (_page, page, expected) => {
     stash = answer;
     render(<MemoryRouter>{page()}</MemoryRouter>);
