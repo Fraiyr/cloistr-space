@@ -4,6 +4,7 @@ import { config } from '@/config/environment';
 import { Header as UnifiedHeader, Footer } from '@cloistr/ui/components';
 import { SpaceNavLinks } from './SpaceNavLinks';
 import { MembershipWishesProvider } from './MembershipWishesProvider';
+import { NewVersionNotice } from './NewVersionNotice';
 import { SpaceNotificationProvider } from './SpaceNotifications';
 import { ToastContainer } from '@/components/common/Toast';
 import { useContactsSync } from '@/services/crdt';
@@ -77,6 +78,7 @@ export function MainLayout() {
         <MembershipWishesProvider>
         {/* h-dvh here so the inner flex column fills the AppShell content area. */}
         <div className="flex h-dvh flex-col bg-cloistr-dark">
+          <NewVersionNotice />
           {/* The shared Header draws its notification bell from this provider:
               unread mentions, linking to /notifications. */}
           <SpaceNotificationProvider>
