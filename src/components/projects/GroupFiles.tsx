@@ -3,6 +3,7 @@
  * Displays files shared with a NIP-29 group
  */
 
+import { OwnServerImage } from '@/components/common/OwnServerImage';
 import { useState, useCallback } from 'react';
 import { useGroupFiles, type GroupFile } from '@/services/groups/useGroupFiles';
 import { useFileUpload } from '@/services/cloistr/useFileUpload';
@@ -130,17 +131,16 @@ function FileRow({ file, notAMember }: { file: GroupFile; notAMember: boolean })
   const contents = (
     <>
       {/* Thumbnail or icon */}
-      {isImage && file.thumbnail && !notAMember ? (
-        <img
-          src={file.thumbnail}
-          alt=""
-          className="h-10 w-10 rounded object-cover"
-        />
-      ) : (
+      <OwnServerImage
+        src={isImage && !notAMember ? file.thumbnail : undefined}
+        alt=""
+        className="h-10 w-10 shrink-0 rounded object-cover"
+        otherwise={
         <div className="flex h-10 w-10 items-center justify-center rounded bg-cloistr-primary/10 text-cloistr-primary">
           <FileIcon mimeType={file.mimeType} />
         </div>
-      )}
+        }
+      />
 
       {/* File info */}
       <div className="flex-1 min-w-0">

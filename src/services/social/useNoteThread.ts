@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNdk, subscribeStream, useCoalesced } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
 import { toNote } from './noteProjection';
+import { useIsChosen } from './strangerMedia';
 import {
   COMMENT_KIND,
   assembleReplies,
@@ -51,7 +52,7 @@ interface ThreadState {
 }
 
 export function useNoteThread(noteId: string | null, relayHints: string[] = [], author?: string): UseNoteThreadReturn {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, isConnected, service } = useNdk();
   const { pubkey } = useAuthStore();
 
   const [state, setState] = useState<ThreadState | null>(null);
@@ -108,29 +109,22 @@ export function useNoteThread(noteId: string | null, relayHints: string[] = [], 
 
   const settle = useCallback(() => flush(), [flush]);
 
-  useEffect(() => {
-    if (!subscribe || !isConnected || !noteId) return;
-    if (ownerRef.current === noteId) return;
+  const chosen = useIsChosen(author ?? '');
+  const askedAsRef = useRef<boolean | null>(null);
 
-    ownerRef.current = noteId;
-    rootRef.current = null;
-    repliesRef.current = new Map();
-    engagementRef.current = { reactions: 0, reposts: 0, zapAmount: 0, zapCount: 0 };
-    reactedRef.current = false;
-    seenRef.current = new Set();
-    rootSettledRef.current = false;
-
-    // The note itself.
-    //
-    // Including `authors` when the pubkey is known lets NDK use outbox routing
-    // to query the author's own write relays, which is where the note lives.
-    // Without it the filter has no authors, NDK routes to explicitRelayUrls
-    // alone (one relay), and a note published only to the author's relay eoses
-    // with nothing -- triggering notFound on a note that is visibly in the feed.
+  /**
+   * The note itself. Naming the `author` lets NDK look on the relays they write
+   * to, so it is done only for someone the reader chose. A stranger's relays
+   * would see the reader's address; their note is looked for on relays Space
+   * already uses, which is where the feed found it.
+   */
+  const askForRoot = useCallback(() => {
+    if (!subscribe || !noteId || askedAsRef.current === true || askedAsRef.current === chosen) return;
+    askedAsRef.current = chosen;
     subsRef.current.push(
       subscribeStream(
         subscribe,
-        [{ ids: [noteId], ...(author ? { authors: [author] } : {}) }],
+        [{ ids: [noteId], ...(chosen && author ? { authors: [author] } : {}) }],
         {
           onEvent: (event: NDKEvent) => {
             const note = toNote(event);
@@ -146,9 +140,25 @@ export function useNoteThread(noteId: string | null, relayHints: string[] = [], 
             settle();
           },
         },
-        { closeOnEose: false }
+        { closeOnEose: false, relaySet: chosen ? undefined : service?.getKnownRelaySet() }
       )
     );
+  }, [subscribe, service, noteId, author, chosen, flush, settle]);
+
+  useEffect(() => {
+    if (!subscribe || !isConnected || !noteId) return;
+    if (ownerRef.current === noteId) return;
+
+    ownerRef.current = noteId;
+    rootRef.current = null;
+    repliesRef.current = new Map();
+    engagementRef.current = { reactions: 0, reposts: 0, zapAmount: 0, zapCount: 0 };
+    reactedRef.current = false;
+    seenRef.current = new Set();
+    rootSettledRef.current = false;
+
+    askedAsRef.current = null;
+    askForRoot();
 
     // Replies, both conventions, one subscription.
     //
@@ -216,7 +226,13 @@ export function useNoteThread(noteId: string | null, relayHints: string[] = [], 
     );
     // No cleanup here on purpose -- stopping on a dependency change kills the
     // subscription before its opening burst arrives. See useAuthorProfiles.
-  }, [subscribe, isConnected, noteId, pubkey, flush, settle, relayHints, author]);
+  }, [subscribe, isConnected, noteId, pubkey, flush, settle, relayHints, askForRoot]);
+
+  // The contact list can arrive after the note was asked for; once it names the
+  // author, their own relays are asked too.
+  useEffect(() => {
+    if (isConnected && noteId && ownerRef.current === noteId) askForRoot();
+  }, [isConnected, noteId, askForRoot]);
 
   useEffect(() => {
     return () => {

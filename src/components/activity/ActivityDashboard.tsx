@@ -1,3 +1,5 @@
+import { Avatar } from '@/components/social/Avatar';
+import { OwnServerImage } from '@/components/common/OwnServerImage';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -218,25 +220,16 @@ function FileRow({ file }: { file: FileMetadata }) {
   return (
     <div className="flex items-center justify-between gap-2 rounded-lg p-3 hover:bg-cloistr-light/5">
       <div className="flex min-w-0 items-center gap-3">
-        {thumbnailUrl ? (
-          <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-cloistr-light/10">
-            <img
-              src={thumbnailUrl}
-              alt={file.name}
-              className="h-full w-full object-cover"
-              loading="lazy"
-              onError={(e) => {
-                // Hide image on error, show placeholder
-                e.currentTarget.style.display = 'none';
-                e.currentTarget.parentElement?.classList.add('flex', 'items-center', 'justify-center', 'text-cloistr-primary', 'bg-cloistr-primary/10');
-              }}
-            />
-          </div>
-        ) : (
+        <OwnServerImage
+          src={thumbnailUrl ?? undefined}
+          alt={file.name}
+          className="h-10 w-10 shrink-0 rounded-lg object-cover"
+          otherwise={
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cloistr-primary/10 text-cloistr-primary">
             <FileIcon type={fileType} />
           </div>
-        )}
+          }
+        />
         <div className="min-w-0">
           <p className="truncate text-sm font-medium text-cloistr-light" title={file.name}>
             {file.name}
@@ -514,15 +507,7 @@ function MentionRow({
     >
       <div className="mb-2 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          {author?.picture ? (
-            <img
-              src={author.picture}
-              alt=""
-              className="h-6 w-6 rounded-full"
-            />
-          ) : (
-            <div className="h-6 w-6 rounded-full bg-cloistr-primary/20" />
-          )}
+          <Avatar pubkey={mention.pubkey} name={displayName} picture={author?.picture} className="h-6 w-6 shrink-0 text-[10px]" />
           <span className="text-sm font-medium text-cloistr-light">{displayName}</span>
           <span className="text-xs text-cloistr-light/60">{timeAgo}</span>
         </div>

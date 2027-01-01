@@ -3,6 +3,7 @@
  * Displays members and admins of a NIP-29 group
  */
 
+import { Avatar } from '@/components/social/Avatar';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useGroupMembers, type GroupMember } from '@/services/groups/useGroupMembers';
@@ -50,19 +51,17 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
     [members, pubkey]
   );
 
-  const canAddMember = can(myPermissions, 'add-user');
-  const canRemoveMember = can(myPermissions, 'remove-user');
+  // An id that names no owner: the relay refuses every change (OlderProject).
+  const older = unverifiable;
+  const canAddMember = !older && can(myPermissions, 'add-user');
+  const canRemoveMember = !older && can(myPermissions, 'remove-user');
   // For pubkey-aware groups (ownerPubkey is resolved), only the owner can edit
   // permissions. The read path (trustedWriters.ts) accepts only owner-signed
   // kind:39001, so a delegated admin's edit would be published and silently
   // ignored by every reader. Showing the button to someone whose change will
   // not stick is the bug this fixes.
   //
-  // For legacy groups (ownerPubkey undefined), keep the permission-based gate:
-  // the read path accepts any signer, so delegated edits actually work.
-  const canSetPermissions = ownerPubkey
-    ? pubkey === ownerPubkey
-    : can(myPermissions, 'add-permission') || can(myPermissions, 'remove-permission');
+  const canSetPermissions = !older && ownerPubkey !== undefined && pubkey === ownerPubkey;
 
   const [editing, setEditing] = useState<string | null>(null);
 
@@ -114,8 +113,8 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
           <p className="font-medium">This list cannot be verified.</p>
           <p className="mt-1 text-amber-200/80">
             This project was created before group identifiers carried their owner, so there is no
-            way to tell which of these entries were published by someone entitled to. Anyone can
-            add themselves to a list like this. Create the project again to get a verifiable one.
+            way to tell which of these entries were published by someone entitled to. It is
+            read-only now: create a new project to go on.
           </p>
         </div>
       )}
@@ -334,25 +333,11 @@ function MemberRow({
   // the owner gets a disabled button, not an absent one — affordance, not silence.
   const removeBlocked = isOwner && editorPubkey !== ownerPubkey;
   const displayName = profile?.displayName || profile?.name || formatPubkey(member.pubkey);
-  const initials = displayName.slice(0, 2).toUpperCase();
 
   return (
     <div className="rounded-lg p-1">
       <div className="flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-cloistr-light/5">
-      {profile?.picture ? (
-        <img
-          src={profile.picture}
-          alt=""
-          className="h-10 w-10 rounded-full object-cover"
-          onError={(e) => {
-            e.currentTarget.style.display = 'none';
-          }}
-        />
-      ) : (
-        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-cloistr-primary/20 text-sm font-medium text-cloistr-primary">
-          {initials}
-        </div>
-      )}
+      <Avatar pubkey={member.pubkey} name={displayName} picture={profile?.picture} className="h-10 w-10 shrink-0 text-sm" />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <Link

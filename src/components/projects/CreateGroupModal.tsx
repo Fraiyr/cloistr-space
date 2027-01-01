@@ -9,12 +9,14 @@ import type { PendingGroup } from '@/services/groups/groupService';
 import { useToast } from '@/components/common/Toast';
 
 interface CreateGroupModalProps {
+  /** Read when the form is first shown; give another `key` to change it. */
+  initialName?: string;
   isOpen: boolean;
   onClose: () => void;
   onGroupCreated?: (groupId: string) => void;
 }
 
-export function CreateGroupModal({ isOpen, onClose, onGroupCreated }: CreateGroupModalProps) {
+export function CreateGroupModal({ isOpen, onClose, onGroupCreated, initialName = '' }: CreateGroupModalProps) {
   const { beginGroupCreation, createGroup, canAct } = useGroupActions();
   // The group being created, and the name it was begun under. Kept across a
   // failed attempt so submitting the same name again finishes that group
@@ -29,7 +31,7 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated }: CreateGrou
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialName);
   const [description, setDescription] = useState('');
   const [picture, setPicture] = useState('');
   const [isPublic, setIsPublic] = useState(true);

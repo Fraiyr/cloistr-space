@@ -15,7 +15,7 @@ const world = vi.hoisted(() => ({ project: [] as unknown[], events: [] as unknow
 const OWN = { own: true };
 const ndk = {
   isConnected: true,
-  service: { getOwnRelaySet: () => OWN },
+  service: { getOwnRelaySet: () => OWN, getKnownRelaySet: () => OWN },
   subscribe: () => ({ stop: () => {} }),
   fetchFromOwnRelays: async () => new Set(world.project),
   publish: async () => {},
