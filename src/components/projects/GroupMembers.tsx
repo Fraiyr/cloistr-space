@@ -81,6 +81,7 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
 
   const admin = useGroupAdmin(groupId);
   const [adding, setAdding] = useState(false);
+  const [decidedElsewhere, setDecidedElsewhere] = useState(false);
   const [newPubkey, setNewPubkey] = useState('');
 
   const admins = members.filter((m) => m.isAdmin);
@@ -99,6 +100,11 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
   // Their wishes so far are dealt with, or removing them later would bring the
   // old request to join back.
   const addWisher = async (pubkey: string) => {
+    if (!(await desk.stillOpen(groupId, pubkey))) {
+      setDecidedElsewhere(true);
+      return;
+    }
+    setDecidedElsewhere(false);
     if (await admin.addMember(pubkey)) desk.settle(groupId, pubkey);
     refresh();
   };
@@ -203,6 +209,11 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
           onRemove={canRemoveMember ? (pk) => void doRemove(pk) : undefined}
           onIgnore={(pk) => desk.settle(groupId, pk)}
         />
+      )}
+      {decidedElsewhere && (
+        <p role="status" className="border-b border-cloistr-light/10 px-4 py-2 text-xs text-cloistr-light/70">
+          You have dealt with that request already, on another device. Nobody was added. To add them all the same, use Add member.
+        </p>
       )}
       {desk.error && (
         <p role="alert" className="border-b border-cloistr-light/10 px-4 py-2 text-xs text-cloistr-error">

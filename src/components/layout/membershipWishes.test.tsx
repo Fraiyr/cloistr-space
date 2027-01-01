@@ -44,11 +44,14 @@ vi.mock('@/components/auth/AuthProvider', () => ({ useAuth: () => ({ signer }) }
 const who = vi.hoisted(() => ({ me: '' }));
 vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: who.me }) }));
 vi.mock('@/services/groups/useGroups', () => ({ useGroups: () => ({ groups: w.groups }) }));
+const taken = vi.hoisted(() => [] as string[]);
+vi.mock('@/services/groups/useGroupOwner', () => ({ useTakeOver: (id: string) => void taken.push(id) }));
 const { MembershipWishesProvider, RETRY_MS } = await import('./MembershipWishesProvider');
 // `Event` is a Nostr event in this file.
 const Event_ = window.Event;
 
 const project = (over = {}) => ({ group: { identifier: ID, name: 'Garden' }, isOwner: true, permissions: [], memberPubkeys: [ME], ...over });
+const stillOpen: boolean[] = [];
 function Desk() {
   const d = useWishDesk();
   const p = d.projects.get(ID);
@@ -58,6 +61,7 @@ function Desk() {
       <button onClick={() => d.settle(ID, MIA)}>decide</button>
       <button onClick={d.markSeen}>seen</button>
       <p>{d.error}</p>
+      <button onClick={() => void d.stillOpen(ID, MIA).then((x) => stillOpen.push(x))}>still open?</button>
     </>
   );
 }
@@ -231,6 +235,32 @@ it('a record that could not be read is asked for again, not taken for read', asy
   }
 });
 
+it('a page that missed both decisions in plain sight finds out before it acts', async () => {
+  await open();
+  expect(desk()).toBe('1 unseen, in 1, out 0');
+  w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: `sealed:${btoa(JSON.stringify({ decidedWishes: [(w.sent as Event[])[0].id] }))}` }, mySk)];
+  await press('still open?');
+  expect(stillOpen.splice(0)).toEqual([false]);
+  expect(desk()).toBe('0 unseen, in 0, out 0');
+});
+
+it.each([['no relay answers: ever more rarely', false, 5], ['the person said no in their signer: not again by itself', true, 1]] as const)('while %s', async (_what, says, asks) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const decrypt = vi.spyOn(signer, 'nip44Decrypt');
+  try {
+    w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: 'sealed:e30=' }, mySk)];
+    if (says) decrypt.mockRejectedValue(new Error('User rejected'));
+    else w.answeredBy = 0;
+    render(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
+    // Ten minutes: after 30 s, 1, 2 and 4 min; every 30 s it would have been twenty.
+    for (let min = 0; min < 20; min++) await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(w.reads).toBe(asks);
+  } finally {
+    decrypt.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 it('two decisions at once are both kept', async () => {
   const other = generateSecretKey();
   w.sent = [ask(9021, 100), finalizeEvent({ kind: 9021, content: '', created_at: 101, tags: [['h', ID]] }, other)];
@@ -265,4 +295,12 @@ it('shows the next account nothing of this one', async () => {
   rerender(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
   await act(async () => void (await new Promise((x) => setTimeout(x, 20))));
   expect(desk()).toBe('0 unseen, in 0, out 0');
+});
+
+it('a project handed to someone is taken over when they open Space, on whatever page; one of somebody else’s is not', async () => {
+  taken.length = 0;
+  const other = `other-${'b'.repeat(16)}-0a0b0c0d`;
+  w.groups = [project(), project({ isOwner: false, group: { identifier: other, name: 'Other' } })];
+  await open();
+  expect([...new Set(taken)]).toEqual([ID]);
 });

@@ -16,7 +16,7 @@ vi.mock('@/services/groups', () => ({ useGroups: () => ({ groups: w.groups, left
 vi.mock('@/services/groups/useGroups', () => ({ useGroups: () => ({ groups: w.groups, left: w.left }) }));
 vi.mock('@/services/groups/useGroupActions', () => ({ useGroupActions: () => ({ joinGroup: w.joinGroup, leaveGroup: vi.fn(), canAct: true }) }));
 vi.mock('@/services/groups/useMembershipWishes', () => ({ useMyWishes: () => w.mine, useWishDesk: () => desk }));
-const desk = { projects: new Map(), settle: vi.fn(), error: null };
+const desk = { projects: new Map(), settle: vi.fn(), stillOpen: vi.fn(async () => true), error: null };
 vi.mock('@/services/groups/useGroupAdmin', () => ({ useGroupAdmin: () => ({ addMember: w.addMember, removeMember: w.removeMember, isBusy: false, error: null, notice: null }) }));
 vi.mock('@/services/groups/useGroupOwner', () => ({ useGroupOwner: () => ({ ownership: { status: 'owner', ownerPubkey: P[0] } }) }));
 vi.mock('@/services/groups/useGroupMembers', () => ({
@@ -79,6 +79,14 @@ describe('the owner’s Members tab', () => {
     fireEvent.change(screen.getByPlaceholderText(/npub1/), { target: { value: P[1].toUpperCase() } });
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(settle).toHaveBeenCalledWith(ID, P[1]));
+  });
+
+  it('adds nobody whose request was dealt with on another device meanwhile, and says so', async () => {
+    desk.stillOpen.mockResolvedValueOnce(false);
+    show();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Mia' }));
+    expect(await screen.findByText(/dealt with that request already, on another device/)).toBeInTheDocument();
+    expect(w.addMember).not.toHaveBeenCalled();
   });
 
   it('can ignore a request without adding anyone', () => {

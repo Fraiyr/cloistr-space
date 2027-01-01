@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { extractOwnerPrefix } from '@/services/groups/ownership';
 import { can } from '@/services/groups/permissions';
 import { useGroups } from '@/services/groups/useGroups';
+import { useTakeOver } from '@/services/groups/useGroupOwner';
 import { openDecidedWishes } from '@/services/groups/decidedWishes';
 import { decidedShelf, newestWishes, openWishes, seenShelf } from '@/services/groups/membershipRequests';
 import { useWishesFor, WishDeskContext, type ProjectWishes, type WishDesk } from '@/services/groups/useMembershipWishes';
@@ -17,8 +18,9 @@ import type { ListSigner } from '@/services/threads/threadsList';
 
 /** Show requests without the other devices' word if it has not come by then. */
 export const RECORD_WAIT_MS = 8000;
-/** A record that could not be read is asked for again. */
+/** A record that could not be read is asked for again, each time after twice as long. */
 export const RETRY_MS = 30_000;
+const RETRY_AT_MOST_MS = 30 * 60_000;
 /** Out of sight this long, a page may have missed what other devices did. */
 export const AWAY_MS = 60_000;
 
@@ -49,7 +51,8 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   // would restart the header in the middle of a switch.
   if (kept.me !== me) setKept(keptFor(me));
   const { decided, seen, checked, error } = kept;
-  /** How often in a row the record could not be read. */
+  /** How often in a row the record could not be read. Infinity: the person said no
+   *  in their signer, who is not asked again until they do something. */
   const [unheard, setUnheard] = useState(0);
   /** Only while it is still about the same person. */
   const change = useCallback(
@@ -83,7 +86,7 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   }, [mine, wishes, decided, me]);
 
   const record = useMemo(
-    () => (signer && relay ? openDecidedWishes(signer as unknown as ListSigner, relay) : null),
+    () => (signer && relay ? openDecidedWishes(signer as unknown as ListSigner, relay, () => setUnheard(Infinity)) : null),
     [signer, relay],
   );
   const keep = useCallback(
@@ -145,7 +148,7 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   }, [needsCheck, unchecked, record, keep, change]);
 
   useEffect(() => {
-    if (!unheard || !record || !openKey) return;
+    if (!unheard || unheard === Infinity || !record || !openKey) return;
     const again = setTimeout(() => {
       record
         .load()
@@ -154,7 +157,7 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
           setUnheard(0);
         })
         .catch(() => setUnheard((n) => n + 1));
-    }, RETRY_MS);
+    }, Math.min(RETRY_MS * 2 ** (unheard - 1), RETRY_AT_MOST_MS));
     return () => clearTimeout(again);
   }, [unheard, openKey, record, keep]);
 
@@ -211,9 +214,40 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
         change(() => ({ seen: next }));
       },
       settle,
+      stillOpen: async (groupId, who) => {
+        setUnheard(0);
+        const ids = idsOf(groupId, who);
+        if (!record || ids.length === 0) return true;
+        try {
+          const known = new Set((await record.load()).decidedWishes);
+          keep(known);
+          return !ids.some((id) => known.has(id));
+        } catch {
+          return true; // Nothing says otherwise, and the owner decides.
+        }
+      },
       error,
     };
-  }, [checked, open, seen, me, keep, save, change, idsOf, error]);
+  }, [checked, open, seen, me, keep, save, change, idsOf, error, record]);
 
-  return <WishDeskContext.Provider value={desk}>{children}</WishDeskContext.Provider>;
+  return (
+    <WishDeskContext.Provider value={desk}>
+      {groups.filter((m) => m.isOwner).map((m) => (
+        <TakeOver key={`${me} ${m.group.identifier}`} groupId={m.group.identifier} />
+      ))}
+      {children}
+    </WishDeskContext.Provider>
+  );
+}
+
+const nothing = () => {};
+/**
+ * A project handed to the reader: its lists become theirs as soon as they open
+ * Space, not only when they open the project. A relay that gives a private project
+ * to its members goes by the lists of today's owner, so until then it would give
+ * it to nobody else.
+ */
+function TakeOver({ groupId }: { groupId: string }) {
+  useTakeOver(groupId, nothing);
+  return null;
 }
