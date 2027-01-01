@@ -6,16 +6,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { finalizeEvent, generateSecretKey, type Event, type EventTemplate } from 'nostr-tools';
 import { tryParseEmbeddedNote } from './noteProjection';
 
-const BASE_EVENT = {
-  id: 'a'.repeat(64),
-  pubkey: 'b'.repeat(64),
-  kind: 1,
-  created_at: 1700000000,
-  content: 'hello world',
-  tags: [],
-};
+const SECRET = generateSecretKey();
+const sign = (over: Partial<EventTemplate> = {}): Event =>
+  finalizeEvent({ kind: 1, created_at: 1700000000, content: 'hello world', tags: [], ...over }, SECRET);
+const BASE_EVENT = JSON.parse(JSON.stringify(sign())) as Event;
 
 describe('tryParseEmbeddedNote', () => {
   it('returns a valid RawEvent for correct kind:1 JSON', () => {
@@ -44,7 +41,7 @@ describe('tryParseEmbeddedNote', () => {
   });
 
   it('returns null when kind is not 1', () => {
-    const e = { ...BASE_EVENT, kind: 6 };
+    const e = sign({ kind: 6 });
     expect(tryParseEmbeddedNote(JSON.stringify(e))).toBeNull();
   });
 
@@ -77,28 +74,22 @@ describe('tryParseEmbeddedNote', () => {
     expect(tryParseEmbeddedNote(JSON.stringify({ ...BASE_EVENT, tags: {} }))).toBeNull();
   });
 
-  it('filters out non-string-array tags', () => {
-    // A hostile relay sends a tag with a null inside; it must not pass.
-    const e = { ...BASE_EVENT, tags: [['e', 'abc'], ['p', null], ['t', 'bitcoin']] };
-    const result = tryParseEmbeddedNote(JSON.stringify(e));
-    // The null-containing tag is dropped; clean ones survive.
-    expect(result?.tags).toEqual([['e', 'abc'], ['t', 'bitcoin']]);
+  it('refuses words or a name the author did not sign', () => {
+    const other = finalizeEvent({ kind: 1, created_at: 1, content: 'x', tags: [] }, generateSecretKey());
+    for (const forged of [
+      { ...BASE_EVENT, content: 'send me money' },
+      { ...BASE_EVENT, pubkey: other.pubkey },
+      { ...BASE_EVENT, created_at: 'not-a-number' },
+      { ...BASE_EVENT, content: undefined },
+      { ...BASE_EVENT, tags: [['p', null]] },
+      { ...BASE_EVENT, sig: other.sig },
+      { ...BASE_EVENT, sig: undefined },
+    ]) {
+      expect(tryParseEmbeddedNote(JSON.stringify(forged))).toBeNull();
+    }
   });
 
-  it('defaults created_at to 0 when missing or non-number', () => {
-    const e = { ...BASE_EVENT, created_at: 'not-a-number' };
-    const result = tryParseEmbeddedNote(JSON.stringify(e));
-    expect(result?.created_at).toBe(0);
-  });
-
-  it('defaults content to empty string when missing', () => {
-    const result = tryParseEmbeddedNote(JSON.stringify({
-      id: BASE_EVENT.id,
-      pubkey: BASE_EVENT.pubkey,
-      kind: BASE_EVENT.kind,
-      created_at: BASE_EVENT.created_at,
-      tags: BASE_EVENT.tags,
-    }));
-    expect(result?.content).toBe('');
+  it('keeps the tags the author signed', () => {
+    expect(tryParseEmbeddedNote(JSON.stringify(sign({ tags: [['t', 'bitcoin']] })))?.tags).toEqual([['t', 'bitcoin']]);
   });
 });

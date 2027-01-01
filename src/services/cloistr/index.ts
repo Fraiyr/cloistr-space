@@ -12,7 +12,6 @@ export type { UploadState, UseFileUploadReturn, UploadOptions } from './useFileU
 export { DriveClient, getDrive } from './drive';
 export type { AuthSigner } from './drive';
 
-export { useDrive } from './useDrive';
 
 export { DocsClient, getDocs } from './docs';
 

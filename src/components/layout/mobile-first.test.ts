@@ -147,26 +147,6 @@ describe('tap targets — min-h-[44px] on critical icon buttons', () => {
       expect(src(m), `close button in ${m}`).toContain('min-h-[44px]');
     }
   });
-
-  it('FileBrowser file action buttons have min-h-[44px]', () => {
-    const content = src('src/components/integrations/FileBrowser.tsx');
-    expect(content).toContain('min-h-[44px]');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Desktop-only affordances: FileBrowser must NOT hide actions behind hover.
-// opacity-0 group-hover:opacity-100 makes those buttons invisible on touch
-// (hover never fires on capacitive screens). They must always be reachable.
-// ---------------------------------------------------------------------------
-
-describe('FileBrowser — no hover-only action visibility', () => {
-  it('does not use opacity-0 group-hover:opacity-100 to hide action buttons', () => {
-    const content = src('src/components/integrations/FileBrowser.tsx');
-    // This pattern makes buttons invisible on touch; it must be absent.
-    expect(content).not.toContain('opacity-0 group-hover:opacity-100');
-    expect(content).not.toContain('opacity-0 hover:opacity-100');
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -216,7 +196,7 @@ describe('SpaceNavLinks tap targets', () => {
 // No hover-only action visibility anywhere in src/components.
 // opacity-0 group-hover:opacity-100 makes action buttons permanently invisible
 // on touch (hover events never fire on capacitive screens). This was present
-// in FileBrowser and DocumentList; scan every component file so it cannot
+// in DocumentList and in the former FileBrowser; scan every component file so it cannot
 // silently recur in a new file.
 // ---------------------------------------------------------------------------
 

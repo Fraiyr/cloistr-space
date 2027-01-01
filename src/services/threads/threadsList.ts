@@ -41,6 +41,8 @@ export interface ThreadRow {
   owner?: string;
   /** The opening message's rumor id. Set together with owner. */
   root?: string;
+  /** The thread's permanent address, when its key alone cannot give it. Set once, by the owner's word. */
+  addr?: string;
   /** Set only from the owner's own seal. */
   status?: ThreadStatusMark;
   /** On the owner's row: who was invited, to tell them of an archive. */
@@ -102,6 +104,7 @@ function mergeRow(a: ThreadRow, b: ThreadRow): ThreadRow {
     tid: a.tid ?? b.tid,
     owner: owned.owner,
     root: owned.root,
+    addr: a.addr ?? b.addr,
     status: newerStatus(a.status, b.status),
     added: Math.min(a.added ?? b.added, b.added ?? a.added),
     left: b.left ?? a.left ?? null,

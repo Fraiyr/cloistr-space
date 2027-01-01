@@ -58,7 +58,7 @@ export function noteInvitation(threadPubkey: string, about: Partial<ThreadRow>):
   if (!row || !me) return;
   const change = { ...row, ...said, name: row.name || said.name || '', status: said.status ?? row.status };
   const [next] = mergeLists({ v: 1, threads: [row] }, { v: 1, threads: [change] }).threads;
-  if (next.owner !== row.owner || next.status?.at !== row.status?.at) void writeRows([next], me).catch(() => {});
+  if (next.owner !== row.owner || next.addr !== row.addr || next.status?.at !== row.status?.at) void writeRows([next], me).catch(() => {});
 }
 
 const keeping = new Set<string>();

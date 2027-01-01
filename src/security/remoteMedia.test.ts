@@ -17,6 +17,7 @@ const GUARDED: Record<string, string> = {
   '/src/components/social/CustomEmoji.tsx': "Cloistr's copy only",
   '/src/components/social/ReactionPicker.tsx': "Cloistr's copy only",
   '/src/components/social/VideoLinkPreview.tsx': 'after a tap',
+  '/src/components/integrations/StashEmbedFrame.tsx': "Stash's own page",
   '/src/components/profile/ProfileView.tsx': "the reader's own profile form",
   '/src/services/cloistr/useFileUpload.ts': "the reader's own file, before upload",
 };

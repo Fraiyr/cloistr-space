@@ -20,10 +20,13 @@ import { ZapButton } from './ZapButton';
 import { ownRelayHints } from './ShareMenu';
 import { useNdk } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
+import { useContactsStore } from '@/stores/contactsStore';
 import { QuoteComposer } from './QuoteComposer';
 import { OwnNoteMenu } from './OwnNoteMenu';
 import { RelayAuthOffNotice } from './RelayAuthOffNotice';
 import { NoteContent, OVER_CARD_LINK } from './NoteContent';
+import { FindPeople } from './FindPeople';
+import { ContactsUnreadNotice } from './ContactsUnreadNotice';
 import { useAuthorProfiles } from '@/services/profile';
 import { ACTION_BLOCKED_MESSAGE } from '@/services/social/useNoteActions';
 import { firstLinkUrl, displayUrl } from '@/services/social/noteContent';
@@ -48,6 +51,7 @@ export function SocialFeed() {
     getOwnReactionId,
     getOwnRepostId,
     markReposted,
+    wot,
   } = useFeed();
   const { post, isPosting, error: composeError, canPost } = useCompose();
   const { react, repost, undo, canAct, blockedReason } = useNoteActions();
@@ -243,6 +247,12 @@ export function SocialFeed() {
     [canAct, undo, removeNote, restoreNote]
   );
 
+  const contacts = useContactsStore((s) => s.contacts);
+  const follows = useMemo(
+    () => new Set([...contacts.values()].filter((c) => c.isFollowing).map((c) => c.pubkey)),
+    [contacts],
+  );
+
   const handleModeChange = useCallback(
     (newMode: FeedMode) => {
       setMode(newMode);
@@ -295,9 +305,9 @@ export function SocialFeed() {
       </div>
 
       {/* Filter bar */}
-      <div className="flex items-center gap-4 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 px-4 py-2">
-        <span className="text-sm text-cloistr-light/60">Filter:</span>
-        <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 px-4 py-2">
+        <span className="hidden text-sm text-cloistr-light/60 sm:inline">Filter:</span>
+        <div className="flex gap-1 sm:gap-2">
           <FilterButton active={mode === 'following'} onClick={() => handleModeChange('following')}>
             Following
           </FilterButton>
@@ -319,7 +329,15 @@ export function SocialFeed() {
             Refresh
           </button>
         </div>
+        {mode === 'wot' && <p className="w-full text-xs text-cloistr-light/60">{wotCaption(wot, followingCount)}</p>}
       </div>
+
+      {(mode === 'wot' || mode === 'following') &&
+        (wot.contacts === 'unread' ? (
+          <ContactsUnreadNotice />
+        ) : (
+          wot.contacts === 'ready' && followingCount === 0 && <FindPeople />
+        ))}
 
       <RelayAuthOffNotice />
 
@@ -391,26 +409,41 @@ export function SocialFeed() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
             </svg>
           </div>
-          {(mode === 'following' || mode === 'wot') && followingCount === 0 ? (
+          {mode === 'wot' && wot.status === 'unreachable' ? (
             <>
-              {/* Not "no notes" -- we never ran a query. The following and wot
-                  filters need authors, so with no contacts they are skipped
-                  entirely. Saying "follow some people" here is wrong and
+              <h3 className="mb-2 font-medium text-cloistr-light">Could not build this feed</h3>
+              <p className="text-sm text-cloistr-light/60">
+                None of your relays answered, so Space could not see who the people you follow are following.
+              </p>
+              <button onClick={refresh} className="mt-3 text-sm text-cloistr-primary underline hover:no-underline">
+                Try again
+              </button>
+            </>
+          ) : mode === 'following' && followingCount === 0 && wot.contacts !== 'ready' ? (
+            <p className="text-sm text-cloistr-light/60">
+              {wot.contacts === 'loading' ? 'Reading your contact list…' : 'Nothing to show without your contact list.'}
+            </p>
+          ) : mode === 'following' && followingCount === 0 ? (
+            <>
+              {/* Not "no notes" -- we never ran a query. The following filter
+                  needs authors, so with no contacts it is skipped entirely.
+                  Saying "follow some people" here is wrong and
                   actively misleading for the common case: the user very likely
                   does follow people, in a kind:3 list that this app has not
                   imported into its kind:33000 store yet. */}
               <h3 className="mb-2 font-medium text-cloistr-light">No contacts yet</h3>
               <p className="text-sm text-cloistr-light/60">
                 This feed is built from your contact list, which is empty. If you already follow
-                people with another Nostr app, import them from the Activity page to see their
-                notes here.
+                people with another Nostr app, import them above to see their notes here.
               </p>
             </>
           ) : (
             <>
               <h3 className="mb-2 font-medium text-cloistr-light">No notes yet</h3>
               <p className="text-sm text-cloistr-light/60">
-                {mode === 'following' || mode === 'wot'
+                {mode === 'wot'
+                  ? 'Nobody in your web of trust has posted anything these relays still have.'
+                  : mode === 'following'
                   ? `Nothing found from the ${followingCount} ${
                       followingCount === 1 ? 'contact' : 'contacts'
                     } in your list.`
@@ -428,6 +461,7 @@ export function SocialFeed() {
             key={note.id}
             note={note}
             profile={authorProfiles.get(note.pubkey)}
+            reason={mode === 'wot' ? wotReason(note.repostBy?.pubkey ?? note.pubkey, pubkey, follows, wot.mutuals) : undefined}
             reposterProfile={note.repostBy ? authorProfiles.get(note.repostBy.pubkey) : undefined}
             canAct={canAct}
             onReact={() => handleReact(note)}
@@ -475,9 +509,41 @@ export function SocialFeed() {
   );
 }
 
+type WotState = ReturnType<typeof useFeed>['wot'];
+
+function wotCaption(wot: WotState, followingCount: number): string {
+  if (wot.status === 'loading') return 'Finding the people your follows follow…';
+  if (wot.contacts === 'unread') {
+    return wot.usedFallback ? 'Suggested accounts for now.' : 'The people in your feed as Space last knew them.';
+  }
+  if (wot.status === 'unreachable') return 'No relay answered, so this shows only the people you follow.';
+  if (followingCount === 0) {
+    return wot.authors.length > 0
+      ? "Suggested accounts, because you don't follow anyone yet."
+      : "Recent posts from everyone, because you don't follow anyone yet.";
+  }
+  return wot.toppedUp
+    ? 'People you follow, people they follow, and some suggested accounts.'
+    : 'People you follow, and people they follow.';
+}
+
+/** Why a post is here, when its author (or who boosted it) is not someone the viewer follows. */
+function wotReason(
+  who: string,
+  me: string | null,
+  follows: ReadonlySet<string>,
+  mutuals: ReadonlyMap<string, number>,
+): string | undefined {
+  if (who === me || follows.has(who)) return undefined;
+  const n = mutuals.get(who);
+  if (n) return `Followed by ${n} ${n === 1 ? 'person' : 'people'} you follow`;
+  return follows.size > 0 ? 'Suggested account' : undefined;
+}
+
 export function NoteCard({
   note,
   profile,
+  reason,
   reposterProfile,
   canAct,
   onReact,
@@ -493,6 +559,8 @@ export function NoteCard({
 }: {
   note: Note;
   profile?: AuthorProfile;
+  /** One line on why this post is in the feed. */
+  reason?: string;
   /** Only present when note.repostBy is set. */
   reposterProfile?: AuthorProfile;
   canAct: boolean;
@@ -547,6 +615,7 @@ export function NoteCard({
 
   return (
     <article className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-4">
+      {reason && <p className="mb-2 truncate text-xs text-cloistr-light/50">{reason}</p>}
 
       {/* Repost attribution: only for kind:6-sourced notes.
           Quieter than the author row -- smaller text, muted colour -- so it
@@ -632,7 +701,7 @@ export function NoteCard({
           className="absolute inset-0 z-0"
         />
         <div className={OVER_CARD_LINK}>
-          <NoteContent content={note.content} media={note.media} />
+          <NoteContent content={note.content} media={note.media} author={note.pubkey} />
         </div>
       </div>
 

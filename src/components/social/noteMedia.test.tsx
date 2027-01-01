@@ -23,6 +23,7 @@ vi.mock('./ShareMenu', () => ({ ShareMenu: () => null, ownRelayHints: () => [] }
 
 import { NoteCard } from './SocialFeed';
 import { NoteContent } from './NoteContent';
+import { useStrangerMediaPref } from '@/services/social/strangerMedia';
 
 const IMG = 'https://cdn.test/cat.jpg';
 
@@ -63,6 +64,10 @@ function card(n: Note) {
     </MemoryRouter>
   );
 }
+// These are about drawing a picture once, not about whose load by themselves
+// (strangerMedia.test.tsx).
+useStrangerMediaPref.getState().setAlways(true);
+
 const pictures = (root: HTMLElement, src: string) => root.querySelectorAll(`img[src="${src}"]`).length;
 
 afterEach(cleanup);

@@ -46,6 +46,11 @@ vi.mock('@/services/nostr', async () => {
       relayStatuses: new Map(),
       service: { getRelaySetFor: (urls: string[]) => ({ urls }) },
     }),
+    // useFeed now resolves its mode via useFeedModePref -> useHeadlessAdapters,
+    // which otherwise needs a real NdkProvider (NdkProvider.useNdk, imported
+    // directly rather than through this index, is not touched by the mock
+    // above). Neither signer nor relay is exercised by these tests.
+    useHeadlessAdapters: () => ({ signer: null, relay: null }),
     // Mirrors the real subscribeStream's call shape: subscribe(filters, opts, handlers).
     subscribeStream: (
       _sub: unknown,
