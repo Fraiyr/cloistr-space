@@ -6,7 +6,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44, type Event, type UnsignedEvent } from 'nostr-tools';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
-import { computeHandoffBucket, ecdhHex, getWindowId } from './bucketCrypto';
+import { computeHandoffBucket, ecdhHex } from './bucketCrypto';
 import { openSealedHandoff, tryUnwrapMessage, wrapSealedHandoff, wrapSealedMessageWithKey } from './giftWrap';
 import { archivePrivateThread, createPrivateThread } from './privateThreadService';
 import { acceptWrapped, groupStandalone, sealedLabels, withQuietThreads } from './standaloneThreads';
