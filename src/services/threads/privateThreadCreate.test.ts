@@ -120,11 +120,10 @@ describe('createPrivateThread', () => {
   });
 
   it('names who was not invited, and keeps the thread', async () => {
-    const carolsBox = computeHandoffBucket(ecdhHex(alice.sk, carol.pk), getWindowId(NOW));
-    const bobsBox = computeHandoffBucket(ecdhHex(alice.sk, bob.pk), getWindowId(NOW));
-    const { opts } = relays((e) => e.tags.some((t) => t[1] === carolsBox) && carolsBox !== bobsBox);
+    // By who can open it: a mailbox is one byte, and another's may be the same.
+    const { opts } = relays((e) => openOuter(e, carol) !== null);
     const { notInvited } = await createPrivateThread(asSigner(alice), { title: 'T', body: '', members: [bob.pk, carol.pk] }, async () => {}, opts);
-    expect(notInvited).toEqual(carolsBox === bobsBox ? [] : [carol.pk]);
+    expect(notInvited).toEqual([carol.pk]);
   });
 
   it('continues the same thread when publishing failed and the person tries again', async () => {
