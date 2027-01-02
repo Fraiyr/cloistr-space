@@ -373,9 +373,9 @@ function MemberRow({
   onRemove: () => void;
 }) {
   const isOwner = !!ownerPubkey && member.pubkey === ownerPubkey;
-  // The owner cannot be removed by anyone else. A non-owner attempting to remove
-  // the owner gets a disabled button, not an absent one — affordance, not silence.
-  const removeBlocked = isOwner && editorPubkey !== ownerPubkey;
+  // The owner cannot be removed, not by themselves either: they would still own it
+  // and not be in it. A disabled button, not an absent one — affordance, not silence.
+  const removeBlocked = isOwner;
   const displayName = profile?.displayName || profile?.name || formatPubkey(member.pubkey);
 
   return (

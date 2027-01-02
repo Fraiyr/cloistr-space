@@ -70,7 +70,12 @@ export class HomeSignIn {
     );
   }
 
-  /** The relay asks who this is; NDK answers right after. */
+  /** Whether it wanted to know who this is, on the connection there is now. */
+  hasAsked(): boolean {
+    return this.challenged;
+  }
+
+  /** The relay asks who this is; NDK answers right after. It asks once per connection. */
   challengedBy(relay: NDKRelay): void {
     this.challenged = true;
     this.asksNobody = false;
@@ -79,10 +84,15 @@ export class HomeSignIn {
     this.looking = setInterval(() => {
       if (relay.status === NDKRelayStatus.AUTHENTICATED) {
         this.stopLooking();
+        this.failed = false;
         for (const told of [...this.onSigned]) told();
-      } else if (relay.status === NDKRelayStatus.AUTH_REQUESTED || relay.status < NDKRelayStatus.CONNECTED || --left === 0) {
-        // Refused, gone, or nobody answers at the signer.
-        this.stopLooking();
+      } else if (relay.status < NDKRelayStatus.CONNECTED || --left === 0) {
+        this.stopLooking(); // Gone, or nobody answers at the signer.
+        this.failed = true;
+      } else if (relay.status === NDKRelayStatus.AUTH_REQUESTED && !this.failed) {
+        // Refused, which ends the waiting but not the looking: after a switch of
+        // accounts NDK may sign for a connection that is gone already, and the real
+        // sign-in succeeds a moment later.
         this.failed = true;
       } else return;
       this.settle();
@@ -91,7 +101,6 @@ export class HomeSignIn {
 
   /** The signer said no. NDK only logs that, and the status goes on saying "connected". */
   refused(): void {
-    this.stopLooking();
     this.failed = true;
     this.settle();
   }
@@ -128,7 +137,7 @@ export class HomeSignIn {
       const sameConnection = connection === this.connection;
       const asStranger = !(sameConnection && (known || !this.challenged));
       // Waiting a second time for the same signer would not change the answer.
-      if (!asStranger || again || gaveUp) return { answer, asStranger };
+      if (!asStranger || again || (gaveUp && sameConnection)) return { answer, asStranger };
     }
   }
 

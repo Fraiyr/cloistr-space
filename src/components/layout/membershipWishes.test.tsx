@@ -244,12 +244,14 @@ it('a page that missed both decisions in plain sight finds out before it acts', 
   expect(desk()).toBe('0 unseen, in 0, out 0');
 });
 
-it.each([['no relay answers: ever more rarely', false, 5], ['the person said no in their signer: not again by itself', true, 1]] as const)('while %s', async (_what, says, asks) => {
+it.each([
+  ['no relay answers: ever more rarely', null, 5], ['the person said no in their signer: not again by itself', 'REMOTE_ERROR', 1], ['their signer does not answer in time: that is no no', 'TIMEOUT', 5],
+] as const)('while %s', async (_what, says, asks) => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const decrypt = vi.spyOn(signer, 'nip44Decrypt');
   try {
     w.stored = [finalizeEvent({ kind: 30078, created_at: 5, tags: [['d', 'cloistr-space-state']], content: 'sealed:e30=' }, mySk)];
-    if (says) decrypt.mockRejectedValue(new Error('User rejected'));
+    if (says) decrypt.mockRejectedValue(Object.assign(new Error('no'), { code: says }));
     else w.answeredBy = 0;
     render(<MembershipWishesProvider><Desk /></MembershipWishesProvider>);
     // Ten minutes: after 30 s, 1, 2 and 4 min; every 30 s it would have been twenty.

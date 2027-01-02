@@ -13,7 +13,7 @@
  * a publish that wipes the group's name.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useRef, useState, useEffect, useCallback } from 'react';
 import { create } from 'zustand';
 import { useHeadlessAdapters, useNdk } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
@@ -160,44 +160,69 @@ export function useGroupOwner(groupId: string): UseGroupOwnerReturn {
   };
 }
 
-/** Done or under way, per person and project. A failed try is taken out, so the next opening tries again. */
+/** Done or under way, per person and project. A failed try is taken out. */
 const takenOver = new Set<string>();
 
-/** Why the last try failed, for Settings to say. */
-const useTakeOverStore = create<{ failed: Record<string, string> }>(() => ({ failed: {} }));
+interface TakeOvers {
+  /** Why the last try failed. */
+  failed: Record<string, string>;
+  /** When the lists were written, for everything that shows them. */
+  done: Record<string, number>;
+  tries: number;
+}
+const useTakeOverStore = create<TakeOvers>(() => ({ failed: {}, done: {}, tries: 0 }));
 const setFailed = (key: string, reason?: string) =>
   useTakeOverStore.setState(({ failed: { [key]: _, ...rest } }) => ({ failed: reason ? { ...rest, [key]: reason } : rest }));
 
-/** What to tell a new owner whose lists are not theirs yet, or null. */
-export function useTakeOverFailure(groupId: string): string | null {
+/** What to tell a new owner whose lists are not theirs yet, or null; and the way to try again at once. */
+export function useTakeOverFailure(groupId: string): { reason: string; tryAgain: () => void } | null {
   const pubkey = useAuthStore((s) => s.pubkey);
-  return useTakeOverStore((s) => s.failed[`${pubkey}:${groupId}`] ?? null);
+  const key = `${pubkey}:${groupId}`;
+  const reason = useTakeOverStore((s) => s.failed[key]);
+  if (!reason) return null;
+  return {
+    reason,
+    tryAgain: () => {
+      setFailed(key);
+      useTakeOverStore.setState(({ tries }) => ({ tries: tries + 1 }));
+    },
+  };
 }
 
 /**
- * Makes the project's lists the new owner's when they first open it; see
- * takeOverProject. `onDone` runs only if something was written. Until it works
- * the lists in force are still the right ones.
+ * Makes the project's lists the new owner's as soon as they are here; see
+ * takeOverProject. Several places may ask for it: one does it, and `onDone` runs in
+ * all of them, if something was written. Until it works the lists in force are still
+ * the right ones.
  */
 export function useTakeOver(groupId: string, onDone: () => void) {
   const { ownership, isOwner } = useGroupOwner(groupId);
   const { signer, relay } = useHeadlessAdapters();
   const pubkey = useAuthStore((s) => s.pubkey);
   const due = isOwner && ownership?.status === 'owner' && ownership.fromTransfer;
+  const key = `${pubkey}:${groupId}`;
+  const tries = useTakeOverStore((s) => s.tries);
 
   useEffect(() => {
-    const key = `${pubkey}:${groupId}`;
     if (!due || !signer || !relay || takenOver.has(key)) return;
     takenOver.add(key);
     takeOverProject(signer, relay, groupId).then(
       (wrote) => {
         setFailed(key);
-        if (wrote) onDone();
+        if (wrote) useTakeOverStore.setState(({ done }) => ({ done: { ...done, [key]: Date.now() } }));
       },
       (e: unknown) => {
         takenOver.delete(key);
         setFailed(key, e instanceof Error ? e.message : 'It could not be saved.');
       },
     );
-  }, [due, signer, relay, pubkey, groupId, onDone]);
+  }, [due, signer, relay, key, groupId, tries]);
+
+  const doneAt = useTakeOverStore((s) => s.done[key]);
+  const seenAt = useRef(doneAt);
+  useEffect(() => {
+    if (!doneAt || doneAt === seenAt.current) return;
+    seenAt.current = doneAt;
+    onDone();
+  }, [doneAt, onDone]);
 }

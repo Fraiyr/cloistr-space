@@ -11,6 +11,7 @@ import type { UnsignedEvent } from 'nostr-tools';
 import { createLoadThenWrite, type LoadThenWrite } from '@cloistr/threads';
 import type { RelayClient } from '../headless';
 import type { ListSigner } from '../threads/threadsList';
+import { classifySignerError } from '@cloistr/ui';
 
 export const STATE_KIND = 30078;
 export const STATE_D = 'cloistr-space-state';
@@ -48,7 +49,8 @@ export function openDecidedWishes(signer: ListSigner, relay: RelayClient, onRefu
     decode: async (content, event) => {
       if (!signer.nip44Decrypt) throw new Error('This sign-in method cannot open the record.');
       const text = await signer.nip44Decrypt(event.pubkey, content).catch((err: unknown) => {
-        onRefused?.();
+        // A signer that did not answer in time has not said no.
+        if (classifySignerError(err) === 'terminal') onRefused?.();
         throw err;
       });
       const doc: unknown = JSON.parse(text);

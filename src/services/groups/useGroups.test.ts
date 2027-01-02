@@ -270,6 +270,18 @@ describe('useGroups adminPubkeys for a plain member', () => {
     expect(await listed([owner, member])).toEqual({ in: isIn ? [id] : [], left: isIn ? [] : [id] });
   });
 
+  it('after a switch of accounts nothing of the last one’s is listed, also when the next one has no projects', async () => {
+    me = owner;
+    const { result, rerender } = renderHook(() => useGroups({ autoSubscribe: true }));
+    await act(async () => { vi.advanceTimersByTime(0); });
+    act(() => capturedStream!.handlers.onEvent(memberList([owner, member])));
+    act(() => [...capturedOnce].forEach(({ handlers }) => [metadata(ownerSk), adminList([owner]), memberList([owner, member])].forEach((e) => handlers.onEvent(e))));
+    expect(result.current.groups).toHaveLength(1);
+    me = 'f'.repeat(64);
+    rerender();
+    expect(result.current.groups).toEqual([]);
+  });
+
   it('never lets an owner lose their own project that way', async () => {
     me = owner;
     myWishes.now = new Map([[id, { wants: 'out' }]]);

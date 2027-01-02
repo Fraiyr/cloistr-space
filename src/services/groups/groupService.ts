@@ -6,7 +6,8 @@
  * NDK-backed implementations; a headless caller provides its own.
  */
 
-import { signAndPublish, type SignerInterface, type RelayClient } from '../headless';
+import type { Event } from 'nostr-tools';
+import { publishOrThrow, signAndPublish, type SignerInterface, type RelayClient } from '../headless';
 import type { AdminPermission } from '@/types/groups';
 import {
   GROUP_METADATA_KIND,
@@ -15,7 +16,7 @@ import {
   GROUP_JOIN_REQUEST_KIND,
   GROUP_LEAVE_REQUEST_KIND,
 } from '@/types/groups';
-import { buildGroupIdentifier, buildTransferTags, carriedTags } from './ownership';
+import { buildGroupIdentifier, buildTransferTags, carriedTags, isAboutProject } from './ownership';
 import { buildAdminTags } from './permissions';
 import { hasFirstRecord, withFirstRecord } from './firstRecord';
 import { resolveTrustedWriters, authoritativeMembers, authoritativeMetadata } from './trustedWriters';
@@ -217,9 +218,13 @@ type TrustEvents = Parameters<typeof resolveTrustedWriters>[1];
  * 39000; finding none means the read did not reach it, not that it is empty, and
  * an edit built on that would replace a whole list (sweep #7).
  */
-async function loadProject(relay: RelayClient, groupId: string, everyRelay = false) {
+async function loadProject(relay: RelayClient, groupId: string, everyRelay = false, editing: number[] = []) {
   const kinds = [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND];
-  const own = await readForEdit(relay, groupId, kinds, everyRelay);
+  // Both at once: an edit should not wait for the same relay twice.
+  const [own, home] = await Promise.all([
+    readForEdit(relay, groupId, kinds, everyRelay),
+    editing.length > 0 && relay.atHome ? relay.atHome({ kinds, '#d': [groupId] }) : null,
+  ]);
   const { events, found, homeSilent } = await withFirstRecord(groupId, own, relay.readHome, (e) => e);
   // Safe cast: these read only kind, pubkey, tags, created_at and id.
   const trust = events as unknown as TrustEvents;
@@ -233,11 +238,42 @@ async function loadProject(relay: RelayClient, groupId: string, everyRelay = fal
     throw new ProjectUnreadable(unanswered.length > 0 || hasFirstRecord(groupId, all) ? 'read-failed' : 'no-first-record');
   }
   if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) throw new ProjectUnreadable('read-failed');
-  return { events, trust, writers, found };
+  const toMove = home ? missingAtHome(home.filter((e) => isAboutProject(groupId, e)), events, writers, editing) : [];
+  return { events, trust, writers, found, toMove };
+}
+
+/**
+ * Projects are written to Cloistr's relay alone, so what others have may be old.
+ *
+ * It holds the project's details but not the list being changed: that list is lost
+ * there or held back, and an older one from elsewhere must not take its place.
+ * It does not have the details: the project was never there, and what the others
+ * have is all there is. Returned then, to be taken along before the first change,
+ * or the next one would find half a project.
+ */
+function missingAtHome(
+  home: Event[],
+  events: Awaited<ReturnType<typeof readForEdit>>,
+  writers: ReturnType<typeof resolveTrustedWriters>,
+  editing: number[],
+) {
+  const holds = (kind: number) => home.some((e) => e.kind === kind);
+  if (!holds(GROUP_METADATA_KIND)) {
+    if (writers.status !== 'resolved') return [];
+    // Anybody can have put a list for this id on another relay, and ours would refuse it.
+    const counts = (e: { kind?: number; pubkey: string }) =>
+      e.pubkey === writers.owner ||
+      writers.pastEras.some((era) => era.owner === e.pubkey || (e.kind === GROUP_MEMBERS_KIND && era.memberWriters.has(e.pubkey))) ||
+      (e.kind === GROUP_METADATA_KIND && writers.metadataWriters.has(e.pubkey)) ||
+      (e.kind === GROUP_MEMBERS_KIND && writers.memberWriters.has(e.pubkey));
+    return events.filter((e) => counts(e) && !home.some((h) => h.id === e.id)).map((event) => ({ event, needed: !editing.includes(event.kind) || event.kind === GROUP_METADATA_KIND }));
+  }
+  if (editing.some((kind) => !holds(kind) && events.some((e) => e.kind === kind))) throw new ProjectUnreadable('list-missing');
+  return [];
 }
 
 class ProjectUnreadable extends Error {
-  constructor(readonly refusal: 'read-failed' | 'no-first-record' | 'home-silent') {
+  constructor(readonly refusal: 'read-failed' | 'no-first-record' | 'home-silent' | 'list-missing') {
     super(REFUSAL_MESSAGE[refusal]);
   }
 }
@@ -249,8 +285,16 @@ const refusalOf = (e: unknown) => (e instanceof ProjectUnreadable ? e.refusal : 
  * author; anyone may pass it on. Only from an edit, never from looking: this
  * copies a project's name to more relays, as the edit itself is about to.
  */
-async function passOnFirstRecord(relay: RelayClient, { found }: Project) {
-  if (found) await relay.publish(found).catch(() => 0);
+async function passOnFirstRecord(relay: RelayClient, { found, toMove }: Project) {
+  // The details first: who may write the lists follows from them.
+  const order = [...toMove].sort((a, b) => a.event.kind - b.event.kind || a.event.created_at - b.event.created_at);
+  for (const { event, needed } of order) {
+    // The list being changed is about to be written anew anyway.
+    await publishOrThrow(relay, event).catch((e: unknown) => {
+      if (needed) throw e;
+    });
+  }
+  if (found && !order.some(({ event }) => event.id === found.id)) await relay.publish(found).catch(() => 0);
 }
 type Project = Awaited<ReturnType<typeof loadProject>>;
 
@@ -291,7 +335,7 @@ async function editMembers(
 ): Promise<{ ok: true } | { ok: false; reason: EditRefusal }> {
   let project: Project;
   try {
-    project = await loadProject(relay, groupId);
+    project = await loadProject(relay, groupId, false, [GROUP_MEMBERS_KIND]);
   } catch (e) {
     return { ok: false, reason: refusalOf(e) };
   }
@@ -301,6 +345,10 @@ async function editMembers(
   const { writers } = project;
   if (writers.status === 'resolved' && !writers.memberWriters.has(await signer.getPublicKey())) {
     return { ok: false, reason: 'not-allowed' };
+  }
+  // They would still own it and not be in it.
+  if (writers.status === 'resolved' && membersOf(project).members.includes(writers.owner) && !result.members.includes(writers.owner)) {
+    return { ok: false, reason: 'is-owner' };
   }
   await passOnFirstRecord(relay, project);
   await signAndPublish(signer, relay, {
@@ -359,7 +407,7 @@ export async function setGroupPermissions(
   pubkey: string,
   permissions: AdminPermission[],
 ): Promise<{ ok: boolean; reason?: string }> {
-  const project = await loadProject(relay, groupId).catch(refusalOf);
+  const project = await loadProject(relay, groupId, false, [GROUP_ADMINS_KIND]).catch(refusalOf);
   if (typeof project === 'string') return { ok: false, reason: REFUSAL_MESSAGE[project] };
   const read = adminsOf(project);
   if (!read.ok) {
@@ -403,6 +451,9 @@ async function writeOwnLists(signer: SignerInterface, relay: RelayClient, groupI
   const admins = adminsOf(project);
   if (!members.ok || !admins.ok) return null;
   let latest = 0;
+  // Both signed before either is sent. With the first of them our relay stops going
+  // by the previous owner's lists, so a no to the second must come before that.
+  const signed: Event[] = [];
   for (const [kind, tags] of [
     [GROUP_MEMBERS_KIND, buildMemberTags(groupId, members.members)],
     [GROUP_ADMINS_KIND, buildAdminTags(groupId, admins.entries)],
@@ -410,9 +461,11 @@ async function writeOwnLists(signer: SignerInterface, relay: RelayClient, groupI
     const after = supersedes(project, kind);
     latest = Math.max(latest, after);
     if (own(kind)) continue;
-    await signAndPublish(signer, relay, { kind, content: '', tags, after });
-    latest = Math.max(latest, after + 1, Math.floor(Date.now() / 1000));
+    const created_at = Math.max(after + 1, Math.floor(Date.now() / 1000));
+    signed.push(await signer.signEvent({ kind, content: '', tags, created_at, pubkey: writers.owner }));
+    latest = Math.max(latest, created_at);
   }
+  for (const event of signed) await publishOrThrow(relay, event);
   return latest;
 }
 
@@ -425,13 +478,14 @@ async function writeOwnLists(signer: SignerInterface, relay: RelayClient, groupI
  * Throws when it could not be done, so that it is said and tried again.
  */
 export async function takeOverProject(signer: SignerInterface, relay: RelayClient, groupId: string): Promise<boolean> {
-  const project = await loadProject(relay, groupId, true);
+  const project = await loadProject(relay, groupId, true, [GROUP_MEMBERS_KIND, GROUP_ADMINS_KIND]);
   if (project.writers.status !== 'resolved' || project.writers.pastEras.length === 0) return false;
   if (project.writers.owner !== (await signer.getPublicKey())) return false;
   const { events, writers } = project;
   const done = [GROUP_MEMBERS_KIND, GROUP_ADMINS_KIND].every((kind) =>
     events.some((e) => e.kind === kind && e.pubkey === writers.owner && e.created_at > writers.since));
   if (done) return false;
+  await passOnFirstRecord(relay, project);
   if ((await writeOwnLists(signer, relay, groupId, project)) === null) throw new ProjectUnreadable('read-failed');
   return true;
 }
@@ -452,7 +506,7 @@ export async function updateGroupMetadata(
   // the current one from someone allowed to write it, carrying every tag the
   // edit does not change (private/public, closed/open, ...). No such event
   // read: publish nothing (sweep #7).
-  const project = await loadProject(relay, groupId).catch(refusalOf);
+  const project = await loadProject(relay, groupId, false, [GROUP_METADATA_KIND]).catch(refusalOf);
   if (typeof project === 'string') return { ok: false, reason: REFUSAL_MESSAGE[project] };
   if (project.writers.status !== 'resolved') return UNREAD;
   const { writers, trust } = project;
@@ -499,7 +553,7 @@ export async function transferGroup(
   groupId: string,
   successor: string,
 ): Promise<{ ok: boolean; reason?: string }> {
-  const project = await loadProject(relay, groupId, true).catch((e: Error) => e.message);
+  const project = await loadProject(relay, groupId, true, [GROUP_METADATA_KIND, GROUP_MEMBERS_KIND]).catch((e: Error) => e.message);
   if (typeof project === 'string') {
     return { ok: false, reason: `Could not read the project from all your relays, so nothing was changed. ${project}` };
   }

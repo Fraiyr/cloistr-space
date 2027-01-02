@@ -84,17 +84,21 @@ describe('the new owner opens a project handed to them', () => {
       return useTakeOverFailure(ID);
     });
 
-  it('says why its lists could not be saved in their name, and does it at the next opening', async () => {
+  it('says why its lists could not be saved in their name, and does it when asked again, once for everybody who waits', async () => {
     ndk.found = [by(39000, [['name', 'P'], ['transfer-to', ME]]), by(39001, [['p', FROM, 'add-user']]), by(39002, [['p', FROM], ['p', ME]])];
     Object.assign(adapters.relay, { readEvery: async () => ({ events: ndk.found, unanswered: ['wss://gone.example'] }) });
+    const done = [vi.fn(), vi.fn()];
     const first = open();
-    await waitFor(() => expect(first.result.current).toMatch(/gone\.example/));
+    renderHook(() => useTakeOver(ID, done[0]));
+    renderHook(() => useTakeOver(ID, done[1]));
+    await waitFor(() => expect(first.result.current?.reason).toMatch(/gone\.example/));
     expect(ndk.published).toEqual([]);
-    first.unmount();
 
     Object.assign(adapters.relay, { readEvery: async () => ({ events: ndk.found, unanswered: [] }) });
-    const second = open();
-    await waitFor(() => expect(second.result.current).toBeNull());
-    expect(ndk.published).toHaveLength(2);
+    act(() => first.result.current!.tryAgain());
+    await waitFor(() => expect(ndk.published).toHaveLength(2));
+    expect(first.result.current).toBeNull();
+    // The Members tab too, which was not the one that did it.
+    await waitFor(() => expect(done.map((d) => d.mock.calls.length)).toEqual([1, 1]));
   });
 });
