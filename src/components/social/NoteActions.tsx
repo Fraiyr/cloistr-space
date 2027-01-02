@@ -63,6 +63,9 @@ function useNoteOwnEngagement(noteId: string, seen: NoteEngagementSeen | undefin
   const listed = seen !== undefined;
   const ownReactionIdRef = useRef<string | undefined>(undefined);
   const ownRepostIdRef = useRef<string | undefined>(undefined);
+  // `seen` goes on listing an event for a while after it was undone.
+  const undoneRef = useRef(new Set<string>());
+  const stillThere = (id: string | undefined) => (id && !undoneRef.current.has(id) ? id : undefined);
 
   useEffect(() => {
     // A list asks once for all its notes and passes the answer in.
@@ -100,14 +103,16 @@ function useNoteOwnEngagement(noteId: string, seen: NoteEngagementSeen | undefin
     setReacted,
     reposted: repostedHere ?? Boolean(seen?.ownRepostId),
     setReposted,
-    getOwnReactionId: () => ownReactionIdRef.current ?? seen?.ownReactionId,
+    getOwnReactionId: () => stillThere(ownReactionIdRef.current) ?? stillThere(seen?.ownReactionId),
     setOwnReactionId: (id: string | undefined) => {
       ownReactionIdRef.current = id;
     },
-    getOwnRepostId: () => ownRepostIdRef.current ?? seen?.ownRepostId,
+    getOwnRepostId: () => stillThere(ownRepostIdRef.current) ?? stillThere(seen?.ownRepostId),
     setOwnRepostId: (id: string | undefined) => {
       ownRepostIdRef.current = id;
     },
+    /** From the tap on, not from the relay's answer: what is sent meanwhile is another event. */
+    markUndone: (id: string, undone: boolean) => void (undone ? undoneRef.current.add(id) : undoneRef.current.delete(id)),
   };
 }
 
@@ -158,6 +163,7 @@ function ActionRow({ note, authorProfile, seen }: NoteActionsProps) {
     setOwnReactionId,
     getOwnRepostId,
     setOwnRepostId,
+    markUndone,
   } = useNoteOwnEngagement(note.id, seen);
   const counts = seen ?? note.engagement;
 
@@ -181,14 +187,14 @@ function ActionRow({ note, authorProfile, seen }: NoteActionsProps) {
         setActionError(null);
         setReacted(false);
 
+        markUndone(reactionId, true);
         try {
           await undo(reactionId);
-          setOwnReactionId(undefined);
         } catch (err) {
           // Revert visibly. A heart left empty after a failed retraction
           // claims something that did not happen.
           setReacted(true);
-          setOwnReactionId(reactionId);
+          markUndone(reactionId, false);
           setActionError(
             err instanceof Error
               ? `Reaction not removed. ${err.message}`
@@ -220,7 +226,7 @@ function ActionRow({ note, authorProfile, seen }: NoteActionsProps) {
         );
       }
     },
-    [canAct, react, undo, settled, reacted, getOwnReactionId, setReacted, setOwnReactionId, note.id, note.pubkey]
+    [canAct, react, undo, settled, reacted, getOwnReactionId, setReacted, setOwnReactionId, markUndone, note.id, note.pubkey]
   );
 
   const handleRepost = useCallback(async () => {
@@ -238,12 +244,12 @@ function ActionRow({ note, authorProfile, seen }: NoteActionsProps) {
       setActionError(null);
       setReposted(false);
 
+      markUndone(repostId, true);
       try {
         await undo(repostId);
-        setOwnRepostId(undefined);
       } catch (err) {
         setReposted(true);
-        setOwnRepostId(repostId);
+        markUndone(repostId, false);
         setActionError(
           err instanceof Error
             ? `Repost not removed. ${err.message}`
@@ -270,7 +276,7 @@ function ActionRow({ note, authorProfile, seen }: NoteActionsProps) {
         err instanceof Error ? `Repost not sent. ${err.message}` : 'Repost not sent.'
       );
     }
-  }, [canAct, repost, undo, settled, reposted, getOwnRepostId, setReposted, setOwnRepostId, note.id, note.pubkey]);
+  }, [canAct, repost, undo, settled, reposted, getOwnRepostId, setReposted, setOwnRepostId, markUndone, note.id, note.pubkey]);
 
   // Plain click sends the default heart. Hold, right-click or ArrowDown
   // open the emoji picker.

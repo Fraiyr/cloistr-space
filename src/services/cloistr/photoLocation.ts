@@ -22,16 +22,27 @@ const PHOTO_NAME = /\.(jpe?g|png|webp|gif|heic|heif|avif|tiff?|dng|cr[23]|nef|ar
 /** Drawings and icons have no place for a location. */
 const NOT_PHOTO = /^image\/(svg|bmp|x-icon|vnd\.microsoft\.icon)/;
 
-export const isPhoto = (file: File) =>
-  file.type ? file.type.startsWith('image/') && !NOT_PHOTO.test(file.type) : PHOTO_NAME.test(file.name);
-
 const VIDEO_NAME = /\.(mp4|m4v|mov|qt|3gp|3g2|mkv|webm|avi|mts|m2ts|insv|360)$/i;
-/** Voice memos are kept the way videos are. Other sound files have no field for a place. */
-const RECORDING = /^audio\/(mp4|x-m4a|m4a|aac|3gpp2?|quicktime)$/;
+/** How a file begins: JPEG, PNG, GIF, TIFF and raw photos, WebP, then the iPhone's and newer formats. */
+// eslint-disable-next-line no-control-regex
+const PHOTO_BYTES = /^(\xff\xd8\xff|\x89PNG|GIF8|II\*\0|MM\0\*|RIFF.{4}WEBP|.{4}ftyp(hei|hev|mif1|msf1|avi))/s;
+// eslint-disable-next-line no-control-regex
+const VIDEO_BYTES = /^(.{4}(ftyp(?!M4A)|moov|mdat|wide)|\x1a\x45\xdf\xa3|RIFF.{4}AVI )/s;
 
-function filmed(file: File): 'video' | 'recording' | null {
-  if (file.type ? file.type.startsWith('video/') : VIDEO_NAME.test(file.name)) return 'video';
-  return RECORDING.test(file.type) || /\.m4a$/i.test(file.name) ? 'recording' : null;
+/**
+ * By any sign of it: what the browser calls it, its name, how it begins. A browser
+ * that does not know a file calls it "application/octet-stream" or nothing.
+ */
+async function sortOf(file: File): Promise<'photo' | 'video' | 'recording' | null> {
+  const start = new TextDecoder('latin1').decode(await file.slice(0, 16).arrayBuffer());
+  if (PHOTO_BYTES.test(start)) return 'photo';
+  // Voice memos are kept the way videos are. Other sound files have no field for a place.
+  const sound = file.type.startsWith('audio/');
+  if (/^.{4}ftypM4A/s.test(start) || (sound && /^.{4}ftyp/s.test(start)) || /^audio\/(mp4|x-m4a|m4a)$/.test(file.type) || (!file.type && /\.m4a$/i.test(file.name))) return 'recording';
+  if (sound) return null;
+  if (file.type.startsWith('video/') || VIDEO_BYTES.test(start)) return 'video';
+  if (file.type.startsWith('image/')) return NOT_PHOTO.test(file.type) ? null : 'photo';
+  return VIDEO_NAME.test(file.name) ? 'video' : PHOTO_NAME.test(file.name) ? 'photo' : null;
 }
 
 /** Names used for a place in XMP and in the video a "live" photo carries. */
@@ -55,11 +66,21 @@ function spelledOut(text: string): Uint8Array | null {
 /** Throws when a piece cannot be read, so it cannot be ruled out. */
 function saysWhere(piece: Uint8Array): boolean {
   const text = new TextDecoder('latin1').decode(piece);
-  if (PLACE_WORDS.test(text)) return true;
+  // Also where every letter takes two bytes (UTF-16).
+  // eslint-disable-next-line no-control-regex
+  if (PLACE_WORDS.test(text) || PLACE_WORDS.test(text.replace(/\0/g, ''))) return true;
   const spelled = spelledOut(text);
-  if (spelled) return IPTC_PLACE.test(new TextDecoder('latin1').decode(spelled)) || saysWhere(spelled);
+  if (spelled) {
+    const said = new TextDecoder('latin1').decode(spelled);
+    // Called EXIF without the usual start: read as such, which throws if it is not.
+    // eslint-disable-next-line no-control-regex
+    if (/Raw profile type (exif|APP1)\0/i.test(text) && !/^(Exif\0\0|http)/.test(said)) return exifHasPlace(spelled);
+    return IPTC_PLACE.test(said) || saysWhere(spelled);
+  }
   // Only in the block that holds it: three bytes turn up by chance elsewhere.
   if (text.startsWith('\xff\xed') && IPTC_PLACE.test(text)) return true;
+  // A photo's details written into a PNG as digits.
+  if (text.includes('Raw profile type ')) throw new Error('Written as digits');
   // Compressed text: what it says is not visible here.
   // eslint-disable-next-line no-control-regex
   if (/^.{4}(zTXt|iTXt[^\0]*\0\x01)/s.test(text)) throw new Error('Compressed text');
@@ -71,15 +92,15 @@ function saysWhere(piece: Uint8Array): boolean {
 }
 
 export async function checkPhoto(file: File): Promise<PhotoCheck> {
-  const what = filmed(file);
-  if (what) {
+  const sort = await sortOf(file).catch(() => 'photo' as const);
+  if (!sort) return { kind: 'fine' };
+  if (sort !== 'photo') {
     try {
-      return (await videoSaysWhere(file, saysWhere)) ? { kind: 'stays', what } : { kind: 'fine' };
+      return (await videoSaysWhere(file, saysWhere)) ? { kind: 'stays', what: sort } : { kind: 'fine' };
     } catch {
-      return { kind: 'unknown', what };
+      return { kind: 'unknown', what: sort };
     }
   }
-  if (!isPhoto(file)) return { kind: 'fine' };
   try {
     const { bytes, removed } = stripImageMetadata(new Uint8Array(await file.arrayBuffer()));
     let unreadable = false;
