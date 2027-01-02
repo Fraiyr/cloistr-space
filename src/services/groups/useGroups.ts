@@ -3,7 +3,7 @@
  * Subscribes to NIP-29 group events to list user's groups
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import { useNdk, subscribeOnce, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
@@ -12,6 +12,7 @@ import { GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND } from '@/ty
 import { verifyFresh } from '@/services/nostr/verifyFresh';
 import { extractOwnerPrefix, isAboutProject, TRANSFER_TAG } from './ownership';
 import { hasFirstRecord, withFirstRecordNdk } from './firstRecord';
+import { useMyWishes } from './useMembershipWishes';
 import {
   authoritativeMembers,
   authoritativeMetadata,
@@ -123,6 +124,7 @@ function parseGroupEvent(event: NDKEvent): Group | null {
     isOpen,
     relay,
     createdAt: event.created_at || Math.floor(Date.now() / 1000),
+    sentElsewhere: !tags.some((t) => t[0] === 'created'),
   };
 }
 
@@ -132,7 +134,10 @@ interface UseGroupsOptions {
 }
 
 interface UseGroupsReturn {
+  /** The projects the user is in and has not left. */
   groups: GroupMembership[];
+  /** Left, but the owner has not taken the user off the member list yet. */
+  left: GroupMembership[];
   isLoading: boolean;
   error: string | null;
   refresh: () => void;
@@ -189,6 +194,7 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
           group,
           isMember,
           isAdmin,
+          isOwner: owner === pubkey,
           permissions,
           // The owner counts even when their own list leaves them out.
           adminPubkeys: [...new Set([...(owner ? [owner] : []), ...(adminList?.keys() ?? [])])],
@@ -456,8 +462,18 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     return () => sub.stop();
   }, [autoSubscribe, isAuthenticated, subscribe, isConnected, service, liveIdsKey, onGroupEvent]);
 
+  // Leaving takes effect here at once; the member list is the owner's to change.
+  // An owner cannot leave: the project would have nobody who can change it.
+  const myWishes = useMyWishes();
+  const { groups: staying, left } = useMemo(() => {
+    const isLeft = (m: GroupMembership) =>
+      !m.isOwner && myWishes.get(m.group.identifier)?.wants === 'out';
+    return { groups: groups.filter((m) => !isLeft(m)), left: groups.filter(isLeft) };
+  }, [groups, myWishes]);
+
   return {
-    groups,
+    groups: staying,
+    left,
     isLoading,
     error,
     refresh: startSubscription,

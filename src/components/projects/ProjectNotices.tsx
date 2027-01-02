@@ -3,6 +3,8 @@
  * member list cannot be checked, and that some things are not from members.
  */
 
+import { useState } from 'react';
+
 /**
  * A project whose id names no owner. The relay takes changes to a project only
  * from its owner, so for these it refuses everybody's.
@@ -44,4 +46,61 @@ export function OutsidersLine({ count, what, open, onToggle }: { count: number; 
 
 export function NotAMember() {
   return <span className="shrink-0 rounded bg-cloistr-warning/20 px-1.5 py-0.5 text-xs text-cloistr-light">not a member</span>;
+}
+
+/** Until 2027-01-01; see projectRelays.ts. They cannot be called back. */
+const EARLIER = 'Earlier messages were also sent to other public relays.';
+
+/**
+ * What a project does not hide. Marking one private only keeps it off the Browse
+ * page: relays give its chat, threads, files and member list to anyone who asks.
+ */
+export function WhoCanRead({ existing = false }: { existing?: boolean }) {
+  return (
+    <p className="text-xs text-cloistr-light/70">
+      Listed or not, anyone who knows how can read a project&apos;s chat, public threads, files and member list. For
+      something confidential, start a private thread.{existing && ` ${EARLIER}`}
+    </p>
+  );
+}
+
+const noticeKey = (groupId: string) => `cloistr:not-private-seen:${groupId}`;
+
+export function closeNotPrivate(groupId: string): void {
+  try {
+    localStorage.setItem(noticeKey(groupId), '1');
+  } catch {
+    // Blocked storage: it shows again on the next visit.
+  }
+}
+
+function wasClosed(groupId: string): boolean {
+  try {
+    return localStorage.getItem(noticeKey(groupId)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** For the owner of a project marked private, which Space never said hides nothing. Key by project. */
+export function NotPrivate({ groupId }: { groupId: string }) {
+  const [closed, setClosed] = useState(() => wasClosed(groupId));
+  if (closed) return null;
+  return (
+    <div role="status" className="flex items-start gap-3 border-b border-cloistr-warning/30 bg-cloistr-warning/10 px-4 py-2 text-sm text-cloistr-light/80">
+      <p className="flex-1">
+        This project is marked private, but anyone who knows how can read its chat, files and member list. Space should have
+        told you. It is only kept off the Browse page. {EARLIER} For something confidential, start a private thread.
+      </p>
+      <button
+        onClick={() => {
+          closeNotPrivate(groupId);
+          setClosed(true);
+        }}
+        className="min-h-[44px] shrink-0 px-2 text-cloistr-primary hover:underline"
+      >
+        Close
+      </button>
+    </div>
+  );
 }

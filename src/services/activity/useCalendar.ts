@@ -143,7 +143,7 @@ export function useCalendar(options: UseCalendarOptions = {}): UseCalendarReturn
     daysAhead = 7,
     autoSubscribe = true,
   } = options;
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const unreachable = useUnreachable(isConnected);
   const { pubkey, isAuthenticated } = useAuthStore();
 
@@ -231,7 +231,12 @@ export function useCalendar(options: UseCalendarOptions = {}): UseCalendarReturn
         // Nobody answered: an error, never "nothing here". Items that did arrive stay.
         setState((prev) => ({ ...prev, isLoading: false, error: prev.items.length ? prev.error : NO_RELAY_ANSWERED }))
       );
-      const subscription = subscribeStream(subscribe, filters, tracked.handlers, { closeOnEose: false });
+      const subscription = subscribeStream(subscribe, filters, tracked.handlers, {
+        closeOnEose: false,
+        // By author alone NDK would ask only the person's own list, and a project's
+        // meetings are on Cloistr's relay.
+        relaySet: service?.getKnownRelaySet(),
+      });
 
 
 
@@ -250,7 +255,7 @@ export function useCalendar(options: UseCalendarOptions = {}): UseCalendarReturn
         lastUpdated: Date.now(),
       });
     }
-  }, [subscribe, isConnected, pubkey, groupId, filterAndSort]);
+  }, [subscribe, service, isConnected, pubkey, groupId, filterAndSort]);
 
   // Auto-subscribe on mount
   useEffect(() => {

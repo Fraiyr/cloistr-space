@@ -30,8 +30,6 @@ export interface FileMetadata {
   blurhash?: string;
   /** Associated group (h tag) */
   groupId?: string;
-  /** Listed by Stash, where it can be opened. */
-  inStash?: boolean;
   /** Created timestamp */
   createdAt: number;
 }

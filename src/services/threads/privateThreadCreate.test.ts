@@ -6,7 +6,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44, type Event, type UnsignedEvent } from 'nostr-tools';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
-import { computeHandoffBucket, ecdhHex, getWindowId } from './bucketCrypto';
+import { computeHandoffBucket, ecdhHex } from './bucketCrypto';
 import { openSealedHandoff, tryUnwrapMessage, wrapSealedHandoff, wrapSealedMessageWithKey } from './giftWrap';
 import { archivePrivateThread, createPrivateThread } from './privateThreadService';
 import { acceptWrapped, groupStandalone, sealedLabels, withQuietThreads } from './standaloneThreads';
@@ -120,11 +120,10 @@ describe('createPrivateThread', () => {
   });
 
   it('names who was not invited, and keeps the thread', async () => {
-    const carolsBox = computeHandoffBucket(ecdhHex(alice.sk, carol.pk), getWindowId(NOW));
-    const bobsBox = computeHandoffBucket(ecdhHex(alice.sk, bob.pk), getWindowId(NOW));
-    const { opts } = relays((e) => e.tags.some((t) => t[1] === carolsBox) && carolsBox !== bobsBox);
+    // By who can open it: a mailbox is one byte, and another's may be the same.
+    const { opts } = relays((e) => openOuter(e, carol) !== null);
     const { notInvited } = await createPrivateThread(asSigner(alice), { title: 'T', body: '', members: [bob.pk, carol.pk] }, async () => {}, opts);
-    expect(notInvited).toEqual(carolsBox === bobsBox ? [] : [carol.pk]);
+    expect(notInvited).toEqual([carol.pk]);
   });
 
   it('continues the same thread when publishing failed and the person tries again', async () => {

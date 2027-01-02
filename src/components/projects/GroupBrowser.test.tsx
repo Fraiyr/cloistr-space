@@ -17,6 +17,8 @@ import { render, screen } from '@testing-library/react';
 const fetchFromOwnRelays = vi.fn().mockResolvedValue(new Set());
 let connected = true;
 
+vi.mock('@/services/groups/useGroups', () => ({ useGroups: () => ({ groups: [], left: [] }) }));
+vi.mock('@/services/groups/useMembershipWishes', () => ({ useMyWishes: () => new Map() }));
 vi.mock('@/services/nostr', () => ({
   useNdk: () => ({
     fetchFromOwnRelays,

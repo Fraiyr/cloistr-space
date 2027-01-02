@@ -27,6 +27,12 @@ const env = (data: Record<string, unknown>) => ({ source: 'cloistr-stash-embed',
 const parse = (e: ReturnType<typeof msg>) => parseStashEmbedMessage(e, { stashOrigin: STASH, frame });
 
 describe('stashEmbedUrl', () => {
+  it('asks for the recent view by name, and never otherwise', () => {
+    const at = { stashOrigin: STASH, parentOrigin: 'https://space.cloistr.xyz', mode: 'browse' as const };
+    expect(new URL(stashEmbedUrl({ ...at, view: 'recent', limit: 3 })).search).toContain('view=recent&limit=3');
+    expect(new URL(stashEmbedUrl({ ...at, view: 'files' })).search).not.toContain('view');
+  });
+
   it('names the exact parent origin and the mode', () => {
     const url = new URL(stashEmbedUrl({ stashOrigin: STASH, parentOrigin: 'https://space.cloistr.xyz', mode: 'pick' }));
     expect(url.origin).toBe(STASH);

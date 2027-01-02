@@ -4,7 +4,8 @@
  * The bell itself belongs to @cloistr/ui's Header, which draws it from
  * whatever NotificationProvider sits above it. Space supplies three things:
  *
- * - unreadCount: unread mentions. Notifications are a property of the user,
+ * - unreadCount: unread mentions, and people who want to join or have left a
+ *   project of the user's. Notifications are a property of the user,
  *   not the page, so this wraps the header on every route. The bell renders
  *   no number at zero and caps at 99+ (both in @cloistr/ui).
  * - href: the notifications page, so the bell is a real link and a
@@ -17,12 +18,14 @@ import { useMemo, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { NotificationProvider } from '@cloistr/ui/components';
 import { useMentions } from '@/services/activity/useMentions';
+import { useWishDesk } from '@/services/groups/useMembershipWishes';
 
 export const NOTIFICATIONS_PATH = '/notifications';
 
 export function SpaceNotificationProvider({ children }: { children: ReactNode }) {
   // A count, not a list: the bell only needs to know whether there is anything.
-  const { unreadCount } = useMentions({ limit: 50 });
+  const { unreadCount: mentions } = useMentions({ limit: 50 });
+  const unreadCount = mentions + useWishDesk().unseen;
   const navigate = useNavigate();
 
   const value = useMemo(

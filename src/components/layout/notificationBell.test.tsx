@@ -114,6 +114,6 @@ describe('notifications page', () => {
   it('mark-all is only offered when there is something to mark', () => {
     // A permanently available "mark all read" on an empty list is a control
     // that cannot do anything.
-    expect(view).toMatch(/unreadCount > 0 && \(/);
+    expect(view).toMatch(/unreadCount \+ desk\.unseen > 0 && \(/);
   });
 });

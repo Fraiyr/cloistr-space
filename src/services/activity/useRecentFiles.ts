@@ -1,13 +1,13 @@
 /**
- * @fileoverview Recent files hook using NDK subscriptions
- * Subscribes to kind:1063 (NIP-94 file metadata) events
+ * @fileoverview Files the person shared from Space: public files, announced with
+ * a kind:1063 (NIP-94) event. Not what is in Stash, which Stash shows itself.
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import { useNdk, useHeadlessAdapters, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
-import { listStashFiles, listStored, isGone, isOnOurStore, mergeFiles, type StoredFiles } from './fileSources';
+import { listStored, isGone, isOnOurStore, newestFiles, type StoredFiles } from './fileSources';
 import { trackAnswers, useUnreachable, withReachability, NO_RELAY_ANSWERED } from './widgetReads';
 import type { FileMetadata, WidgetState } from '@/types/activity';
 
@@ -92,21 +92,11 @@ interface UseRecentFilesOptions {
   /** Auto-subscribe on mount */
   autoSubscribe?: boolean;
   /**
-   * Also list the user's Stash files, and leave out announced files that no
-   * longer exist (default: on, except for a group's files). Both need a signed
-   * request, so this runs only where the widget is actually shown.
+   * Leave out announced files that no longer exist (default: on, except for a
+   * group's files). Needs a signed request, so this runs only where shown.
    */
-  includeServices?: boolean;
+  checkStored?: boolean;
 }
-
-interface ServiceFiles {
-  items: FileMetadata[];
-  unnamed: number;
-  isLoading: boolean;
-  error: string | null;
-}
-
-const NO_SERVICES = (isLoading: boolean): ServiceFiles => ({ items: [], unnamed: 0, isLoading, error: null });
 
 /**
  * Hook for subscribing to recent files
@@ -117,9 +107,9 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
   /** Said beside the files when the list may not be all of them. */
   notice: string | null;
 } {
-  const { limit = MAX_FILES, groupId, autoSubscribe = true, includeServices = !groupId } = options;
+  const { limit = MAX_FILES, groupId, autoSubscribe = true, checkStored = !groupId } = options;
   const { signer } = useHeadlessAdapters();
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const unreachable = useUnreachable(isConnected);
   const { pubkey, isAuthenticated } = useAuthStore();
 
@@ -189,7 +179,12 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
         // Nobody answered: an error, never "nothing here". Items that did arrive stay.
         setState((prev) => ({ ...prev, isLoading: false, error: prev.items.length ? prev.error : NO_RELAY_ANSWERED }))
       );
-      const subscription = subscribeStream(subscribe, [filter], tracked.handlers, { closeOnEose: false });
+      const subscription = subscribeStream(subscribe, [filter], tracked.handlers, {
+        closeOnEose: false,
+        // By author alone NDK would ask only the person's own list, and a project's
+        // files are on Cloistr's relay.
+        relaySet: service?.getKnownRelaySet(),
+      });
 
 
 
@@ -208,7 +203,7 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
         lastUpdated: Date.now(),
       });
     }
-  }, [subscribe, isConnected, pubkey, limit, groupId]);
+  }, [subscribe, service, isConnected, pubkey, limit, groupId]);
 
   // Auto-subscribe on mount
   useEffect(() => {
@@ -227,30 +222,7 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
     };
   }, [autoSubscribe, isAuthenticated, isConnected, startSubscription]);
 
-  // Stash. Failing is said, never shown as "no files".
-  const [services, setServices] = useState<ServiceFiles>(NO_SERVICES(includeServices));
-  const [servicesRun, setServicesRun] = useState(0);
-
-  useEffect(() => {
-    if (!includeServices || !pubkey || !signer) return;
-    let cancelled = false;
-    const start = setTimeout(() => {
-      setServices((prev) => ({ ...prev, isLoading: true, error: null }));
-      listStashFiles(signer, pubkey).then(
-        ({ files, unnamed }) => {
-          if (!cancelled) setServices({ items: files, unnamed, isLoading: false, error: null });
-        },
-        (err) => {
-          if (cancelled) return;
-          setServices({ items: [], unnamed: 0, isLoading: false, error: `Could not list your Stash files: ${sentence(reason(err))}` });
-        },
-      );
-    }, 0);
-    return () => {
-      cancelled = true;
-      clearTimeout(start);
-    };
-  }, [includeServices, pubkey, signer, servicesRun]);
+  const [run, setRun] = useState(0);
 
   // Announced files that have since been deleted. Asked only when there is one
   // to ask about: the request may need the user's approval. A refusal is not
@@ -258,7 +230,7 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
   const [stored, setStored] = useState<{ for: string; list: StoredFiles | null; failed: boolean } | null>(null);
   const hasAnnounced = state.items.some(isOnOurStore);
   useEffect(() => {
-    if (!includeServices || !hasAnnounced || !pubkey || !signer) return;
+    if (!checkStored || !hasAnnounced || !pubkey || !signer) return;
     let cancelled = false;
     listStored(signer, pubkey).then(
       (list) => !cancelled && setStored({ for: pubkey, list, failed: false }),
@@ -267,46 +239,29 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
     return () => {
       cancelled = true;
     };
-  }, [includeServices, hasAnnounced, pubkey, signer, servicesRun]);
+  }, [checkStored, hasAnnounced, pubkey, signer, run]);
 
   const refresh = useCallback(() => {
     startSubscription();
-    setServicesRun((n) => n + 1);
+    setRun((n) => n + 1);
   }, [startSubscription]);
 
   const relays = withReachability(state, unreachable);
   const known = stored && stored.for === pubkey ? stored : null;
   const announced = known?.list ? relays.items.filter((f) => !isGone(f, known.list!)) : relays.items;
-  const items = mergeFiles([announced, services.items], limit);
-  const servicesPending = includeServices && services.isLoading;
+  const items = newestFiles(announced, limit);
   // Not shown until checked, or a deleted file would flash up and vanish.
-  const checking = includeServices && Boolean(signer) && hasAnnounced && !known;
-  const isLoading = checking || (items.length === 0 && (relays.isLoading || servicesPending));
-  const failure = relays.error ?? (includeServices ? services.error : null);
+  const checking = checkStored && Boolean(signer) && hasAnnounced && !known;
+  const isLoading = checking || (items.length === 0 && relays.isLoading);
   const notice =
-    failure ??
-    (services.unnamed > 0
-      ? `${services.unnamed} of your Stash files can be read only in Stash.`
-      : known?.failed
-        ? 'Space could not check whether all of these files still exist.'
-        : null);
+    relays.error ?? (known?.failed ? 'Space could not check whether all of these files still exist.' : null);
   return {
     items,
     isLoading,
     // With files to show, a source that failed does not hide them; the notice says so.
-    error: items.length === 0 && !isLoading ? (failure ?? (services.unnamed > 0 ? notice : null)) : null,
+    error: items.length === 0 && !isLoading ? relays.error : null,
     notice: items.length > 0 ? notice : null,
     lastUpdated: relays.lastUpdated,
     refresh,
   };
-}
-
-/** End a message with a full stop, so two failures read as two sentences. */
-function sentence(text: string): string {
-  const t = text.trim();
-  return /[.!?]$/.test(t) ? t : `${t}.`;
-}
-
-function reason(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

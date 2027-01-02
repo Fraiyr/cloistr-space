@@ -44,7 +44,7 @@ function world() {
     make: async () => (id = await createGroup(as(ANNA), relay, { name: 'Boat', description: 'plans', isPublic: false })),
     id: () => id,
     owner: () => (resolveOwnership(id, events().filter((e: Event) => e.kind === 39000)) as { ownerPubkey?: string }).ownerPubkey,
-    details: () => authoritativeMetadata(resolveTrustedWriters(id, events()), events())?.tags.filter((t) => t[0] !== 'd').sort(),
+    details: () => authoritativeMetadata(resolveTrustedWriters(id, events()), events())?.tags.filter((t) => t[0] !== 'd').sort().map((t) => (t[0] === 'created' ? ['created'] : t)),
     members: async () => (await readGroupMembers(relay, id)).members.slice().sort(),
     hand: (from: string, to: string) => transferGroup(as(from), relay, id, to),
     add: (by: string, who: string) => addGroupMember(as(by), relay, id, who),
@@ -60,7 +60,8 @@ const handedToBen = async () => {
   expect(await w.hand(ANNA, BEN)).toEqual({ ok: true });
   return w;
 };
-const marks = [['about', 'plans'], ['closed'], ['private']];
+// The day it was made too, or Space would say that its messages once went elsewhere.
+const marks = [['about', 'plans'], ['closed'], ['created'], ['private']];
 
 describe('the new owner', () => {
   it('holds every permission from the hand-over itself', async () => {

@@ -12,6 +12,8 @@
  */
 
 export type StashEmbedMode = 'browse' | 'pick';
+/** 'recent': only the files changed last, newest first, without folders. */
+export type StashEmbedView = 'files' | 'recent';
 
 /** A picked file. sha256 names the ENCRYPTED blob: it identifies the file, it does not open it. */
 export interface StashPickedItem {
@@ -32,10 +34,14 @@ const VERSION = 1;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** The embed's address. parentOrigin must be Space's exact origin; Stash refuses anything else. */
-export function stashEmbedUrl(opts: { stashOrigin: string; parentOrigin: string; mode: StashEmbedMode }): string {
+export function stashEmbedUrl(opts: { stashOrigin: string; parentOrigin: string; mode: StashEmbedMode; view?: StashEmbedView; limit?: number }): string {
   const url = new URL('/embed/files', new URL(opts.stashOrigin).origin);
   url.searchParams.set('parent', opts.parentOrigin);
   url.searchParams.set('mode', opts.mode);
+  if (opts.view === 'recent') {
+    url.searchParams.set('view', 'recent');
+    url.searchParams.set('limit', String(opts.limit ?? 5));
+  }
   return url.href;
 }
 

@@ -137,6 +137,16 @@ describe('metadata edits', () => {
     expect(relay.published).toEqual([]);
   });
 
+  it.each([
+    ['left alone', undefined, ['private']], ['listed', true, ['public']], ['not listed', false, ['private']],
+  ] as const)('a project is %s as asked, with one mark and everything else kept', async (_what, isPublic, mark) => {
+    const relay = relayWith([metadata]);
+    expect((await updateGroupMetadata(signer, relay, GROUP, { name: 'My project', about: 'old', isPublic })).ok).toBe(true);
+    const tags = relay.published[0].tags;
+    expect(tags.filter((t) => t[0] === 'public' || t[0] === 'private')).toEqual([[...mark]]);
+    expect(tags).toEqual(expect.arrayContaining([['closed'], ['name', 'My project'], ['about', 'old']]));
+  });
+
   it('a metadata event from someone who may not edit is not the base', async () => {
     const forged = ev(GROUP_METADATA_KIND, [['name', 'Forged'], ['public'], ['open']], BOB, 2000);
     const relay = relayWith([metadata, forged]);

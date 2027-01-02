@@ -11,6 +11,7 @@ import { useMemo, useEffect, useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useMentions } from '@/services/activity/useMentions';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
+import { useWishDesk } from '@/services/groups/useMembershipWishes';
 import { NOTIFICATION_VERB, showsContent } from '@/services/activity/notificationKinds';
 import { profilePath, notePath, abbreviate, encodeProfile, useNdk, type NDKFilter } from '@/services/nostr';
 import { NoteContent } from '@/components/social/NoteContent';
@@ -79,7 +80,14 @@ export function NotificationsView() {
     limit: 100,
   });
 
-  const authors = useMemo(() => items.map((m) => m.pubkey), [items]);
+  const desk = useWishDesk();
+  const wishes = useMemo(
+    () =>
+      [...desk.projects].flatMap(([groupId, p]) => [...p.joining, ...p.leaving].map((w) => ({ ...w, groupId, project: p.name })))
+        .sort((a, b) => b.createdAt - a.createdAt),
+    [desk.projects],
+  );
+  const authors = useMemo(() => [...new Set([...items, ...wishes].map((m) => m.pubkey))], [items, wishes]);
   const profiles = useAuthorProfiles(authors);
   const noteContent = useReferencedNotes(items);
 
@@ -89,15 +97,18 @@ export function NotificationsView() {
         <div>
           <h1 className="text-xl font-medium text-cloistr-light">Notifications</h1>
           <p className="mt-1 text-sm text-cloistr-light/60">
-            Replies, mentions, reactions, reposts and zaps.
+            Replies, mentions, reactions, reposts, zaps, and who wants to join your projects.
           </p>
         </div>
         {/* Only offered when there is something to mark. A permanently
             available "mark all read" on an empty list is a control that
             cannot do anything. */}
-        {unreadCount > 0 && (
+        {unreadCount + desk.unseen > 0 && (
           <button
-            onClick={markAllAsRead}
+            onClick={() => {
+              markAllAsRead();
+              desk.markSeen();
+            }}
             className="shrink-0 rounded border border-cloistr-light/20 px-3 py-1.5 text-sm text-cloistr-light/80 hover:bg-cloistr-light/5"
           >
             Mark all read
@@ -114,19 +125,45 @@ export function NotificationsView() {
         </div>
       )}
 
-      {isLoading && items.length === 0 && (
+      {isLoading && items.length + wishes.length === 0 && (
         <p className="text-sm text-cloistr-light/50">Looking for activity…</p>
       )}
 
       {/* Said only once the subscription has settled: before that, an empty
           list and a loading list are the same picture. */}
-      {!isLoading && items.length === 0 && !error && (
+      {!isLoading && items.length + wishes.length === 0 && !error && (
         <div className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-6 text-center">
           <h2 className="mb-1 font-medium text-cloistr-light">Nothing yet</h2>
           <p className="text-sm text-cloistr-light/60">
             When someone replies to you, mentions you, or reacts to your posts, it shows up here.
           </p>
         </div>
+      )}
+
+      {wishes.length > 0 && (
+        <section aria-label="Your projects">
+          <h2 className="mb-2 text-sm font-medium text-cloistr-light/80">Your projects</h2>
+          <ul className="space-y-2">
+            {wishes.map((w) => {
+              const p = profiles.get(w.pubkey);
+              return (
+                <li key={w.id} className="rounded-lg border border-cloistr-primary/30 bg-cloistr-primary/5 p-3 text-sm text-cloistr-light/80">
+                  <Link to={profilePath(w.pubkey)} className="font-medium text-cloistr-light hover:underline">
+                    {p?.displayName || p?.name || 'Someone'}{' '}
+                    <span className="text-xs font-normal text-cloistr-light/60">{abbreviate(encodeProfile(w.pubkey))}</span>
+                  </Link>{' '}
+                  {w.wants === 'in' ? 'wants to join' : 'has left'} {w.project}.{' '}
+                  <Link
+                    to={`/projects/${encodeURIComponent(w.groupId)}?tab=members`}
+                    className="inline-flex min-h-[44px] items-center text-cloistr-primary hover:underline"
+                  >
+                    {w.wants === 'in' ? 'Decide' : 'Take them off the list'}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
 
       <ul className="space-y-2">

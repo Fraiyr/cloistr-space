@@ -191,7 +191,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Skip if the key hasn't actually changed
     if (prevActivePubkeyRef.current === activePubkey) return;
 
-    console.log('[Auth] Key switch detected:', prevActivePubkeyRef.current, '→', activePubkey);
     prevActivePubkeyRef.current = activePubkey;
 
     // 1. Update signer for the new key

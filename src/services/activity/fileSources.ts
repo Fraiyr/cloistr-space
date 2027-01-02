@@ -1,51 +1,18 @@
 /**
- * @fileoverview Which files to show on the home page, besides those announced
- * with a kind:1063 event.
+ * @fileoverview Does a file Space announced (kind:1063) still exist?
  *
- * Stash knows a user's files by name and lists them for a request the user
- * signed. The file store under it (files.cloistr.xyz) also lists by signed
- * request, but holds nameless pieces: parts of encrypted files, document
- * states, and files already deleted in Stash. Those are not files anyone would
- * recognise, so that list only answers one question here: does a file Space
- * announced still exist?
- *
- * A source that fails is said to have failed, never shown as an empty list.
+ * The file store (files.cloistr.xyz) lists by signed request, but holds nameless
+ * pieces: parts of encrypted files, document states, and files already deleted in
+ * Stash. Those are not files anyone would recognise, so its list answers this one
+ * question and is never shown. What is in Stash, only Stash shows.
  */
 
 import type { SignerInterface } from '@/services/headless';
 import { config } from '@/config/environment';
-import { getDrive } from '@/services/cloistr/drive';
 import type { FileMetadata } from '@/types/activity';
 
 /** Blossom/Nostr HTTP auth kind (BUD-01). */
 const BLOSSOM_AUTH_KIND = 24242;
-
-export interface StashFiles {
-  files: FileMetadata[];
-  /** How many have a name only Stash can read. */
-  unnamed: number;
-}
-
-export async function listStashFiles(signer: SignerInterface, pubkey: string): Promise<StashFiles> {
-  const drive = getDrive();
-  const all = await drive.listFiles(pubkey, undefined, signer);
-  const named = all.filter((f) => f.name);
-  return {
-    unnamed: all.length - named.length,
-    files: named.map((f) => ({
-      id: `drive:${f.sha256}`,
-      pubkey,
-      name: f.name,
-      // The stored bytes of an encrypted file are unreadable outside Stash.
-      url: f.encrypted ? config.driveApiUrl : drive.getDownloadUrl(f.sha256),
-      mimeType: f.mimeType || 'application/octet-stream',
-      size: f.size,
-      hash: f.sha256,
-      inStash: true,
-      createdAt: f.createdAt || 0,
-    })),
-  };
-}
 
 /** A Blossom list could not be authorised: the signer refused or failed. */
 export class BlossomListNotSigned extends Error {
@@ -123,18 +90,12 @@ export function clearStoredSession(): void {
   storedSession.clear();
 }
 
-/**
- * Merge file lists, newest first, one entry per content hash. Earlier lists
- * win on a tie, so a NIP-94 event (with its name and thumbnail) beats the
- * Stash entry for the same content.
- */
-export function mergeFiles(lists: FileMetadata[][], limit: number): FileMetadata[] {
+/** Newest first, one entry per content: the same file announced twice is one file. */
+export function newestFiles(files: FileMetadata[], limit: number): FileMetadata[] {
   const byKey = new Map<string, FileMetadata>();
-  for (const list of lists) {
-    for (const f of list) {
-      const key = f.hash ?? f.id;
-      if (!byKey.has(key)) byKey.set(key, f);
-    }
+  for (const f of [...files].sort((a, b) => b.createdAt - a.createdAt)) {
+    const key = f.hash ?? f.id;
+    if (!byKey.has(key)) byKey.set(key, f);
   }
-  return [...byKey.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+  return [...byKey.values()].slice(0, limit);
 }
