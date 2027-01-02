@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "@cloistr/auth": "^2.0.4",
-    "@cloistr/collab-common": "^0.11.0",
+    "@cloistr/collab-common": "^0.11.1",
     "@cloistr/threads": "^0.4.0",
     "@cloistr/ui": "^0.60.0",
     "@noble/hashes": "^2.4.0",

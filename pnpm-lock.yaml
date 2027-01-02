@@ -12,8 +12,8 @@ importers:
         specifier: ^2.0.4
         version: 2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
       '@cloistr/collab-common':
-        specifier: ^0.11.0
-        version: 0.11.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
+        specifier: ^0.11.1
+        version: 0.11.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
       '@cloistr/threads':
         specifier: ^0.4.0
         version: 0.4.0(typescript@5.9.3)
@@ -252,28 +252,22 @@ packages:
   '@cacheable/utils@2.5.0':
     resolution: {integrity: sha512-buipgOVDkkPXNR5+xBpDw7Zk2n1EvU7qBJCNUcL7rhQ//kfpOXPAvQ511Os0vpLYJ1pZnvudNytkQt2hst3wqA==}
 
-  '@cloistr/auth@1.4.2':
-    resolution: {integrity: sha1-ik4q0SoPLa+AH7wGiucKAM8ZRmY=, tarball: https://git.aegis-hq.xyz/api/v4/projects/175/packages/npm/@cloistr/auth/-/@cloistr/auth-1.4.2.tgz}
-    peerDependencies:
-      react: ^18.0.0 || ^19.0.0
-      react-dom: ^18.0.0 || ^19.0.0
-
   '@cloistr/auth@2.0.4':
     resolution: {integrity: sha1-myDOTov9ulhRLxiOYXOB2ul82IM=, tarball: https://git.aegis-hq.xyz/api/v4/projects/175/packages/npm/@cloistr/auth/-/@cloistr/auth-2.0.4.tgz}
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
       react-dom: ^18.0.0 || ^19.0.0
-
-  '@cloistr/collab-common@0.11.0':
-    resolution: {integrity: sha1-EGJbAAtmr1RzntVqx9KSDSyjQ8Y=, tarball: https://git.aegis-hq.xyz/api/v4/projects/44/packages/npm/@cloistr/collab-common/-/@cloistr/collab-common-0.11.0.tgz}
-    peerDependencies:
-      react: ^18.3.1
-      react-dom: ^18.3.1
     peerDependenciesMeta:
       react:
         optional: true
       react-dom:
         optional: true
+
+  '@cloistr/collab-common@0.11.1':
+    resolution: {integrity: sha1-qKi8qjRp036Tta287FUAJcvxSbQ=, tarball: https://git.aegis-hq.xyz/api/v4/projects/44/packages/npm/@cloistr/collab-common/-/@cloistr/collab-common-0.11.1.tgz}
+    peerDependencies:
+      react: ^18.3.1
+      react-dom: ^18.3.1
 
   '@cloistr/tailwind-config@0.1.0':
     resolution: {integrity: sha1-gfdaQxSYEglLTTjzkZjrkmE6GIA=, tarball: https://git.aegis-hq.xyz/api/v4/projects/185/packages/npm/@cloistr/tailwind-config/-/@cloistr/tailwind-config-0.1.0.tgz}
@@ -2520,36 +2514,28 @@ snapshots:
       hashery: 1.5.1
       keyv: 5.6.0
 
-  '@cloistr/auth@1.4.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)':
-    dependencies:
-      nostr-tools: 2.25.2(typescript@5.9.3)
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-    transitivePeerDependencies:
-      - typescript
-
   '@cloistr/auth@2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)':
     dependencies:
       nostr-tools: 2.25.2(typescript@5.9.3)
+    optionalDependencies:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
       - typescript
 
-  '@cloistr/collab-common@0.11.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)':
+  '@cloistr/collab-common@0.11.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)':
     dependencies:
-      '@cloistr/auth': 1.4.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
+      '@cloistr/auth': 2.0.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
       '@noble/hashes': 2.4.0
       '@types/libsodium-wrappers': 0.8.2
       lib0: 0.2.120
       libsodium-wrappers: 0.8.4
       nostr-tools: 2.25.2(typescript@5.9.3)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
       y-indexeddb: 9.0.12(yjs@13.6.33)
       y-protocols: 1.0.7(yjs@13.6.33)
       yjs: 13.6.33
-    optionalDependencies:
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
       - typescript
 

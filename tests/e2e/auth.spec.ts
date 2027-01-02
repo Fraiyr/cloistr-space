@@ -56,10 +56,10 @@ test.describe('Authentication', () => {
       await page.addInitScript(() => {
         window.nostr = {
           async getPublicKey() {
-            return 'npub1mockextensionkey123456789';
+            throw new Error('Not allowed');
           },
-          async signEvent(event: any) {
-            return { ...event, sig: 'mock-extension-signature' };
+          async signEvent() {
+            throw new Error('Not allowed');
           }
         };
       });
