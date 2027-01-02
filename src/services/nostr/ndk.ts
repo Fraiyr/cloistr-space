@@ -321,11 +321,11 @@ export class NdkService {
     }
   }
 
-  private readonly polite = new WeakMap<NDKRelay, () => void>();
-  private politely(relay: NDKRelay): () => void {
-    const lost = this.polite.get(relay) ?? askPolitely(relay);
-    this.polite.set(relay, lost);
-    return lost;
+  private readonly polite = new WeakMap<NDKRelay, ReturnType<typeof askPolitely>>();
+  private politely(relay: NDKRelay): ReturnType<typeof askPolitely> {
+    const ended = this.polite.get(relay) ?? askPolitely(relay);
+    this.polite.set(relay, ended);
+    return ended;
   }
 
   /**
@@ -340,7 +340,8 @@ export class NdkService {
     if (this.heard.has(relay)) return;
     this.heard.add(relay);
     for (const what of ['connect', 'ready', 'disconnect', 'authed', 'auth', 'notice'] as const) relay.on(what, () => {});
-    relay.on('disconnect', this.politely(relay));
+    const ended = this.politely(relay); // now, before it connects
+    relay.on('disconnect', () => ended('lost'));
   }
 
   private setupRelayListeners(): void {
@@ -421,6 +422,7 @@ export class NdkService {
     relay.disconnect();
     this.lost.delete(relay);
     own.onDisconnect();
+    this.politely(relay)('closed'); // after it: that passes for a lost one
   }
 
   /** Only a connection that holds starts the count anew: one that accepts and hangs up would be dialled without end. */

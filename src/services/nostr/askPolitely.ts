@@ -25,13 +25,19 @@ const COMING_BACK_MS = 10_000;
 /** What is used of NDK's connection; private there. */
 interface Question {
   subId: string;
-  items?: Map<string, unknown>;
+  items?: Map<string, { subscription?: { closeOnEose?: boolean } }>;
 }
 interface Connection {
   openSubs: Map<string, Question>;
   onMessage(event: { data: string }): void;
   req(question: Question): void;
 }
+
+/** A reading that ends with its answer: somebody waits for it, and not for ever. */
+const isReading = (question?: Question) => {
+  const askers = [...(question?.items?.values() ?? [])];
+  return askers.length > 0 && askers.every((a) => a.subscription?.closeOnEose === true);
+};
 
 const refusedForNow = (data: string): string | null => {
   if (!data.startsWith('["CLOSED"')) return null;
@@ -45,9 +51,10 @@ const refusedForNow = (data: string): string | null => {
 
 /**
  * Before the relay connects: NDK hands its message handler to the socket there.
- * @returns to be called whenever the connection is lost.
+ * @returns to be called whenever the connection has ended: lost, and all tabs come back
+ *   together, or closed by this page, and the next one is asked at once like the first.
  */
-export function askPolitely(relay: NDKRelay): () => void {
+export function askPolitely(relay: NDKRelay): (how: 'lost' | 'closed') => void {
   const connection = relay.connectivity as unknown as Connection;
   // NDK's questions go through the relay's own copy of the connection's `req`.
   const way = relay as unknown as Pick<Connection, 'req'>;
@@ -56,36 +63,38 @@ export function askPolitely(relay: NDKRelay): () => void {
 
   /**
    * Still wanted? NDK keeps an ended question until the relay has answered it, which
-   * it never did here.
+   * it never did here. Asked anew after a sign-in it has another id, and the old one
+   * still leads to it: sent for both, it would be asked twice.
    */
   const wanted = (id: string): Question | undefined => {
     const question = connection.openSubs.get(id);
-    if (question?.items?.size !== 0) return question;
+    if (question?.subId === id && question.items?.size !== 0) return question;
     connection.openSubs.delete(id);
     return undefined;
   };
 
+  const readings: string[] = [];
   const line: string[] = [];
   let atOnce = Infinity;
   let backAt: number | undefined;
   let pacing: ReturnType<typeof setInterval> | undefined;
   const next = () => {
-    for (let n = 0; n < THEN && line.length > 0; ) {
-      const question = wanted(line.shift()!);
+    for (let n = 0; n < THEN && readings.length + line.length > 0; ) {
+      const question = wanted((readings.shift() ?? line.shift())!);
       if (!question) continue;
       send(question);
       n++;
     }
-    if (line.length > 0) return;
+    if (readings.length + line.length > 0) return;
     clearInterval(pacing);
     pacing = undefined;
   };
   way.req = (question) => {
     backAt ??= Date.now();
     if (Date.now() - backAt > COMING_BACK_MS) atOnce = Infinity;
-    if (line.length === 0 && atOnce-- > 0) return send(question);
+    if (readings.length + line.length === 0 && atOnce-- > 0) return send(question);
     connection.openSubs.set(question.subId, question); // so that it can be ended
-    line.push(question.subId);
+    (isReading(question) ? readings : line).push(question.subId);
     pacing ??= setInterval(next, EVERY_MS);
   };
 
@@ -109,7 +118,8 @@ export function askPolitely(relay: NDKRelay): () => void {
     }
     tooSoon = false;
     for (const id of sentAgain) if (!connection.openSubs.has(id)) sentAgain.delete(id);
-    for (const id of [...waiting].slice(0, atATime)) {
+    const first = (id: string) => Number(isReading(connection.openSubs.get(id)));
+    for (const id of [...waiting].sort((a, b) => first(b) - first(a)).slice(0, atATime)) {
       waiting.delete(id);
       const question = wanted(id);
       if (!question) continue;
@@ -132,16 +142,16 @@ export function askPolitely(relay: NDKRelay): () => void {
     later();
   };
   // A new connection is asked everything anew.
-  return () => {
+  return (how) => {
     waiting.clear();
     sentAgain.clear();
     clearTimeout(timer);
     timer = undefined;
     pause = FIRST_PAUSE_MS;
-    line.length = 0;
+    readings.length = line.length = 0;
     clearInterval(pacing);
     pacing = undefined;
-    atOnce = FIRST_ONES;
+    atOnce = how === 'lost' ? FIRST_ONES : Infinity;
     backAt = undefined;
   };
 }

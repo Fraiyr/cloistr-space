@@ -469,3 +469,16 @@ it('after a restart the open questions come a few at a time, and all of them', a
   at.say(make(9, 'after it', [['h', 'open']]));
   await vi.waitFor(() => expect(logs.every((l) => l.includes('after it'))).toBe(true), 3000);
 }, 30_000);
+
+it('signing in is not a restart: all is asked at once on the new connection', async () => {
+  const at = await relay('at once');
+  const service = await space(at, null);
+  const logs = Array.from({ length: 40 }, (_, n) => listen(service, [{ kinds: [9], '#h': ['open'], limit: n + 1 }]).log);
+  await vi.waitFor(() => expect(logs.every((l) => l.includes('that was all'))).toBe(true), 5000);
+  const before = at.questions;
+  const back = new Promise((r) => service.getNdk().pool.once('relay:connect', r));
+  service.setSigner(signer(memberSk, 50));
+  await back;
+  await sleep(800);
+  expect(at.questions - before).toBeGreaterThanOrEqual(40);
+}, 20_000);
