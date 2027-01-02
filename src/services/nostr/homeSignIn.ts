@@ -27,6 +27,8 @@ export const SIGN_IN_WAIT_MS = 8000;
 export class HomeSignIn {
   /** It has answered a question about projects on this connection. */
   private knocked = false;
+  /** It has really answered one, and wanted to know nothing. */
+  private asksNobody = false;
   private connection = 0;
   private challenged = false;
   private failed = false;
@@ -42,10 +44,12 @@ export class HomeSignIn {
   constructor(
     private readonly relay: () => NDKRelay | undefined,
     private readonly knock: () => Promise<void>,
+    private readonly hasSigner: () => boolean,
   ) {}
 
   connected(): void {
     this.knocked = false;
+    this.asksNobody = false;
     this.challenged = false;
     this.failed = false;
     this.stopLooking();
@@ -56,12 +60,20 @@ export class HomeSignIn {
       this.settle();
     };
     setTimeout(heard, KNOCK_WAIT_MS);
-    void this.knock().then(() => setTimeout(heard, BESIDE_MS), () => {});
+    void this.knock().then(
+      () =>
+        setTimeout(() => {
+          if (mine === this.connection) this.asksNobody = !this.challenged;
+          heard();
+        }, BESIDE_MS),
+      () => {},
+    );
   }
 
   /** The relay asks who this is; NDK answers right after. */
   challengedBy(relay: NDKRelay): void {
     this.challenged = true;
+    this.asksNobody = false;
     this.stopLooking();
     let left = MAX_LOOKS;
     this.looking = setInterval(() => {
@@ -77,21 +89,47 @@ export class HomeSignIn {
     }, LOOK_EVERY_MS);
   }
 
+  /** The signer said no. NDK only logs that, and the status goes on saying "connected". */
+  refused(): void {
+    this.stopLooking();
+    this.failed = true;
+    this.settle();
+  }
+
   private stopLooking(): void {
     clearInterval(this.looking);
   }
 
   /** True while it is still worth waiting for the sign-in. */
   isPending(): boolean {
+    if (!this.hasSigner()) return false; // Nobody who could sign in.
     const relay = this.relay();
     if (!relay || relay.status < NDKRelayStatus.CONNECTED) return true;
     if (relay.status === NDKRelayStatus.AUTHENTICATED || this.failed) return false;
     return this.challenged || !this.knocked;
   }
 
-  /** It asked who this is and has not been told: what it leaves out, it does not say. */
-  isUnknownToIt(): boolean {
-    return this.challenged && this.relay()?.status !== NDKRelayStatus.AUTHENTICATED;
+  /**
+   * Ask something, and learn whether the answer was meant for a stranger.
+   *
+   * What counts is who the relay took us for when it was ASKED. Looking only before
+   * asking misses a slow relay, whose first answer and "who are you?" come together;
+   * looking only afterwards misses a sign-in that finished in between. An answer for
+   * a stranger leaves out private projects without a word, so it is asked once more.
+   */
+  async ask<T>(question: () => Promise<T>): Promise<{ answer: T; asStranger: boolean }> {
+    for (let again = false; ; again = true) {
+      await this.settled();
+      const gaveUp = this.isPending() || this.failed;
+      const connection = this.connection;
+      const known = this.relay()?.status === NDKRelayStatus.AUTHENTICATED;
+      const answer = await question();
+      if (!known && !this.asksNobody) await new Promise((r) => setTimeout(r, BESIDE_MS));
+      const sameConnection = connection === this.connection;
+      const asStranger = !(sameConnection && (known || !this.challenged));
+      // Waiting a second time for the same signer would not change the answer.
+      if (!asStranger || again || gaveUp) return { answer, asStranger };
+    }
   }
 
   /** Resolves once signed in, or once it is clear that it will not happen soon. Never rejects. */
