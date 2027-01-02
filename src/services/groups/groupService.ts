@@ -192,6 +192,14 @@ export class RelaysSilent extends Error {
   }
 }
 
+/** The same, before the first change to a project Cloistr's relay never had. */
+class NotAllAnswered extends RelaysSilent {
+  constructor(relays: string[]) {
+    super(relays);
+    this.message = `Cloistr's relay does not have this project yet. This change would take it there, and for that all your relays have to answer, or people added last could be lost. ${this.message} Nothing was changed.`;
+  }
+}
+
 /**
  * The group's events, for an edit. Throws when no relay answered: a plain fetch
  * comes back empty then too, and an edit built on that replaces a whole list.
@@ -221,10 +229,20 @@ type TrustEvents = Parameters<typeof resolveTrustedWriters>[1];
 async function loadProject(relay: RelayClient, groupId: string, everyRelay = false, editing: number[] = []) {
   const kinds = [GROUP_METADATA_KIND, GROUP_ADMINS_KIND, GROUP_MEMBERS_KIND];
   // Both at once: an edit should not wait for the same relay twice.
-  const [own, home] = await Promise.all([
-    readForEdit(relay, groupId, kinds, everyRelay),
-    editing.length > 0 && relay.atHome ? relay.atHome({ kinds, '#d': [groupId] }) : null,
-  ]);
+  const reading = readForEdit(relay, groupId, kinds, everyRelay);
+  const asked = editing.length > 0 && relay.atHome ? relay.atHome({ kinds, '#d': [groupId] }) : null;
+  // Either may fail while the other is waited for.
+  for (const question of [reading, asked]) question?.catch(() => {});
+  if (everyRelay) await reading; // names who did not answer
+  const home = asked && (await asked).filter((e) => isAboutProject(groupId, e));
+  // Never there, so today's state is on some other relay, maybe a slow one. The
+  // change takes it to ours, where it counts from then on: only from all of them.
+  const notOurs = home && !everyRelay && relay.readEvery && !home.some((e) => e.kind === GROUP_METADATA_KIND);
+  const own = notOurs
+    ? await readForEdit(relay, groupId, kinds, true).catch((e: unknown) => {
+        throw e instanceof RelaysSilent ? new NotAllAnswered(e.relays) : e;
+      })
+    : await reading;
   const { events, found, homeSilent } = await withFirstRecord(groupId, own, relay.readHome, (e) => e);
   // Safe cast: these read only kind, pubkey, tags, created_at and id.
   const trust = events as unknown as TrustEvents;
@@ -238,7 +256,7 @@ async function loadProject(relay: RelayClient, groupId: string, everyRelay = fal
     throw new ProjectUnreadable(unanswered.length > 0 || hasFirstRecord(groupId, all) ? 'read-failed' : 'no-first-record');
   }
   if (!events.some((e) => e.kind === GROUP_METADATA_KIND)) throw new ProjectUnreadable('read-failed');
-  const toMove = home ? missingAtHome(home.filter((e) => isAboutProject(groupId, e)), events, writers, editing) : [];
+  const toMove = home ? missingAtHome(home, events, writers, editing) : [];
   return { events, trust, writers, found, toMove };
 }
 
@@ -278,6 +296,8 @@ class ProjectUnreadable extends Error {
   }
 }
 const refusalOf = (e: unknown) => (e instanceof ProjectUnreadable ? e.refusal : 'read-failed');
+/** In words a user can act on. */
+const messageOf = (e: unknown) => (e instanceof NotAllAnswered ? e.message : REFUSAL_MESSAGE[refusalOf(e)]);
 
 /**
  * Put the creator's event on the user's relays when only Space's relay had it,
@@ -332,12 +352,12 @@ async function editMembers(
   relay: RelayClient,
   groupId: string,
   edit: (read: MemberRead) => MemberEdit,
-): Promise<{ ok: true } | { ok: false; reason: EditRefusal }> {
+): Promise<{ ok: true } | { ok: false; reason: EditRefusal; message?: string }> {
   let project: Project;
   try {
     project = await loadProject(relay, groupId, false, [GROUP_MEMBERS_KIND]);
   } catch (e) {
-    return { ok: false, reason: refusalOf(e) };
+    return { ok: false, reason: refusalOf(e), ...(e instanceof NotAllAnswered ? { message: e.message } : {}) };
   }
   const result = edit(membersOf(project));
   if (!result.ok) return result;
@@ -407,8 +427,8 @@ export async function setGroupPermissions(
   pubkey: string,
   permissions: AdminPermission[],
 ): Promise<{ ok: boolean; reason?: string }> {
-  const project = await loadProject(relay, groupId, false, [GROUP_ADMINS_KIND]).catch(refusalOf);
-  if (typeof project === 'string') return { ok: false, reason: REFUSAL_MESSAGE[project] };
+  const project = await loadProject(relay, groupId, false, [GROUP_ADMINS_KIND]).catch(messageOf);
+  if (typeof project === 'string') return { ok: false, reason: project };
   const read = adminsOf(project);
   if (!read.ok) {
     return { ok: false, reason: REFUSAL_MESSAGE['read-failed'] };
@@ -506,8 +526,8 @@ export async function updateGroupMetadata(
   // the current one from someone allowed to write it, carrying every tag the
   // edit does not change (private/public, closed/open, ...). No such event
   // read: publish nothing (sweep #7).
-  const project = await loadProject(relay, groupId, false, [GROUP_METADATA_KIND]).catch(refusalOf);
-  if (typeof project === 'string') return { ok: false, reason: REFUSAL_MESSAGE[project] };
+  const project = await loadProject(relay, groupId, false, [GROUP_METADATA_KIND]).catch(messageOf);
+  if (typeof project === 'string') return { ok: false, reason: project };
   if (project.writers.status !== 'resolved') return UNREAD;
   const { writers, trust } = project;
   const current = authoritativeMetadata(writers, trust);
