@@ -4,6 +4,7 @@
  * zaps) on our relays and the user's declared read relays. See inboxRelays.ts.
  */
 
+import { defaultRelays } from '@/config/environment';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
@@ -220,7 +221,9 @@ export function useMentions(options: UseMentionsOptions = {}): UseMentionsReturn
 
     const run = ++runRef.current;
     if (!inboxRef.current || inboxRef.current.pubkey !== pubkey) {
-      const own = service?.getOwnRelayUrls() ?? [];
+      // Cloistr's relay too, also when their list leaves it out: what names them in
+      // a project is there and nowhere else.
+      const own = [...defaultRelays, ...(service?.getOwnRelayUrls() ?? [])];
       const forKey = pubkey;
       const read = fetchEvents
         ? readRelayList(fetchEvents, forKey)

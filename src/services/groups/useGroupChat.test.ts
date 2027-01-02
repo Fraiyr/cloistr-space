@@ -44,6 +44,11 @@ const publish = vi.fn().mockResolvedValue(undefined);
 
 let connected = true;
 
+vi.mock('./useProjectAuthors', () => ({
+  useProjectAuthors: () => ({ authorsKey: 'a'.repeat(64), isLoading: false, unknown: false, refresh: noRefresh }),
+}));
+const noRefresh = vi.hoisted(() => () => {});
+
 vi.mock('@/services/nostr', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@/services/nostr');
   return {
@@ -97,12 +102,11 @@ describe('useGroupChat relay routing', () => {
       vi.advanceTimersByTime(0);
     });
 
-    expect(subscribe).toHaveBeenCalledTimes(1);
+    // Members' messages, and apart from them everyone else's.
+    expect(subscribe).toHaveBeenCalledTimes(2);
 
     // subscribe(filters, opts, handlers): the second arg carries relaySet.
-    const opts = subscribe.mock.calls[0][1] as Record<string, unknown>;
-    expect(opts).toBeDefined();
-    expect(opts.relaySet).toBe(fakeRelaySet);
+    for (const [, opts] of subscribe.mock.calls) expect((opts as Record<string, unknown>).relaySet).toBe(fakeRelaySet);
   });
 
   it('calls getOwnRelaySet to build the relay set', async () => {
@@ -163,7 +167,7 @@ describe('useGroupChat message handling', () => {
     act(() => {
       onEvent!({
         id: 'evt-1',
-        pubkey: 'b'.repeat(64),
+        pubkey: 'a'.repeat(64),
         content: 'hello',
         tags: [['h', 'other-group']],
         created_at: 1000,
@@ -176,7 +180,7 @@ describe('useGroupChat message handling', () => {
     act(() => {
       onEvent!({
         id: 'evt-2',
-        pubkey: 'b'.repeat(64),
+        pubkey: 'a'.repeat(64),
         content: 'world',
         tags: [['h', 'my-group']],
         created_at: 1001,

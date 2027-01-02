@@ -16,6 +16,7 @@
  *   - Feed notes (kind:1) per mode/pubkey, capped at 100
  *   - Author profiles (kind:0) by pubkey
  *   - Contact list snapshot for instant filter construction
+ *   - The web-of-trust author set, one per account
  *
  * What it deliberately does NOT do:
  *   - Feed NDK. NDK still hits relays for the authoritative answer.
@@ -27,13 +28,14 @@ import type { Note } from '@/types/social';
 import type { AuthorProfile } from '@/services/profile/useAuthorProfiles';
 
 const DB_NAME = 'cloistr-space-cache';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 // Store names
 const NOTES_STORE = 'notes';
 const PROFILES_STORE = 'profiles';
 const CONTACTS_STORE = 'contacts';
 const META_STORE = 'meta';
+const WOT_STORE = 'wot';
 
 /** Max notes per feed key. Two screens of content, enough to look instant. */
 const MAX_NOTES_PER_FEED = 100;
@@ -99,6 +101,11 @@ function openDb(): Promise<IDBDatabase | null> {
         // Meta: key-value for bookkeeping (last prune timestamp, etc).
         if (!db.objectStoreNames.contains(META_STORE)) {
           db.createObjectStore(META_STORE, { keyPath: 'key' });
+        }
+
+        // Web-of-trust author set: one row per owning pubkey (since version 2).
+        if (!db.objectStoreNames.contains(WOT_STORE)) {
+          db.createObjectStore(WOT_STORE, { keyPath: 'pubkey' });
         }
       };
 
@@ -375,6 +382,54 @@ export async function loadContacts(
     return entry?.following ?? null;
   } catch (err) {
     console.warn('[cache] loadContacts failed:', err);
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+// ---- Web-of-trust author set ----
+
+export interface CachedWotSet {
+  /** The owning pubkey. */
+  pubkey: string;
+  authors: string[];
+  /** [author, how many of the owner's follows follow them] */
+  mutuals: [string, number][];
+  toppedUp: boolean;
+  usedFallback: boolean;
+  /** Whom the owner followed when this was made, to notice any change since. */
+  follows: string[];
+  computedAt: number;
+}
+
+export async function saveWotSet(set: CachedWotSet): Promise<boolean> {
+  const db = await openDb();
+  if (!db) return false;
+  try {
+    const t = txn(db, WOT_STORE, 'readwrite');
+    t.objectStore(WOT_STORE).put(set);
+    await new Promise<void>((resolve, reject) => {
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+    });
+    return true;
+  } catch (err) {
+    console.warn('[cache] saveWotSet failed:', err);
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadWotSet(pubkey: string): Promise<CachedWotSet | null> {
+  const db = await openDb();
+  if (!db) return null;
+  try {
+    const t = txn(db, WOT_STORE, 'readonly');
+    return ((await req(t.objectStore(WOT_STORE).get(pubkey))) as CachedWotSet | undefined) ?? null;
+  } catch (err) {
+    console.warn('[cache] loadWotSet failed:', err);
     return null;
   } finally {
     db.close();

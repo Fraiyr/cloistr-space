@@ -1,3 +1,5 @@
+import { Avatar } from '@/components/social/Avatar';
+import { OwnServerImage } from '@/components/common/OwnServerImage';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -5,12 +7,12 @@ import {
   RecoverContactsCard,
   ConflictResolutionPanel,
 } from '@/components/contacts';
+import { StashEmbedFrame } from '@/components/integrations/StashEmbedFrame';
 import { useRecentFiles, useCalendar, useMentions } from '@/services/activity';
 import { useTaskCards } from '@/services/activity/useTaskCards';
 import type { TaskCard } from '@/services/activity/taskCards';
 import { useNdk } from '@/services/nostr';
 import { useAuthorProfiles } from '@/services/profile';
-import { getDrive } from '@/services/cloistr';
 import { config } from '@/config/environment';
 import { getFileType } from '@/types/activity';
 import type { FileMetadata, CalendarEvent, Mention } from '@/types/activity';
@@ -29,11 +31,6 @@ export function ActivityDashboard() {
     setIsUploadModalOpen(false);
   }, []);
 
-  const handleUploadComplete = useCallback((url: string, filename: string) => {
-    console.log('File uploaded:', { url, filename });
-    // The recent files widget will automatically pick up the new file via NDK subscription
-  }, []);
-
   const handleOpenEvent = useCallback(() => {
     setIsEventModalOpen(true);
   }, []);
@@ -49,11 +46,6 @@ export function ActivityDashboard() {
 
   const handleCloseEvent = useCallback(() => {
     setIsEventModalOpen(false);
-  }, []);
-
-  const handleEventCreated = useCallback(() => {
-    console.log('Event created');
-    // The calendar widget will automatically pick up the new event via NDK subscription
   }, []);
 
   return (
@@ -99,22 +91,22 @@ export function ActivityDashboard() {
       {/* Dashboard grid */}
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Recent files - spans 2 columns */}
-        <div className="lg:col-span-2">
+        <div className="min-w-0 lg:col-span-2">
           <RecentFilesWidget />
         </div>
 
         {/* Tasks */}
-        <div>
+        <div className="min-w-0">
           <TasksWidget />
         </div>
 
         {/* Mentions */}
-        <div className="lg:col-span-2">
+        <div className="min-w-0 lg:col-span-2">
           <MentionsWidget />
         </div>
 
         {/* Calendar */}
-        <div>
+        <div className="min-w-0">
           <CalendarWidget />
         </div>
       </div>
@@ -123,14 +115,12 @@ export function ActivityDashboard() {
       <FileUploadModal
         isOpen={isUploadModalOpen}
         onClose={handleCloseUpload}
-        onUploadComplete={handleUploadComplete}
       />
 
       {/* Create event modal */}
       <CreateEventModal
         isOpen={isEventModalOpen}
         onClose={handleCloseEvent}
-        onEventCreated={handleEventCreated}
       />
     </div>
   );
@@ -156,8 +146,7 @@ function QuickAction({
   );
 }
 
-function RecentFilesWidget() {
-  const { items: files, isLoading, error, refresh } = useRecentFiles({ limit: 5 });
+export function RecentFilesWidget() {
   const navigate = useNavigate();
 
   return (
@@ -165,20 +154,37 @@ function RecentFilesWidget() {
       title="Recent Files"
       action={{ label: 'View all', onClick: () => navigate('/files') }}
     >
-      {isLoading ? (
-        <WidgetSkeleton count={4} />
-      ) : error ? (
-        <WidgetError message={error} onRetry={refresh} />
-      ) : files.length === 0 ? (
-        <WidgetEmpty message="No files yet" />
-      ) : (
-        <div className="space-y-2">
-          {files.map((file) => (
-            <FileRow key={file.id} file={file} />
-          ))}
-        </div>
-      )}
+      <StashEmbedFrame mode="browse" view="recent" />
+      <SharedFromSpace />
     </WidgetCard>
+  );
+}
+
+/**
+ * Public files the person shared from Space. Apart from Stash's, and named, since
+ * Space cannot know which of them are in Stash too. Takes no room when there are none.
+ */
+function SharedFromSpace() {
+  const { items: files, isLoading, error, notice, refresh } = useRecentFiles({ limit: 5 });
+  if (files.length === 0 && (isLoading || !error)) return null;
+
+  return (
+    <section aria-label="Shared from Space" className="mt-4 space-y-2 border-t border-cloistr-light/10 pt-4">
+      <h4 className="px-3 text-sm text-cloistr-light/70">Shared from Space (public)</h4>
+      {error ? (
+        <WidgetError message={error} onRetry={refresh} />
+      ) : (
+        files.map((file) => <FileRow key={file.id} file={file} />)
+      )}
+      {notice && (
+        <p role="status" className="px-3 text-xs text-cloistr-light/60">
+          {notice}{' '}
+          <button onClick={refresh} className="text-cloistr-primary underline hover:no-underline">
+            Try again
+          </button>
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -208,97 +214,41 @@ function FileRow({ file }: { file: FileMetadata }) {
     }
   }, [file.name, file.url]);
 
-  // Deletion goes through the same DriveClient that FileBrowser uses. This was
-  // a console.log stub, so the menu item looked functional and did nothing —
-  // worse than an absent control, because the user believes the file is gone.
-  //
-  // getDrive() rather than the useDrive hook: FileRow renders once per file, and
-  // a hook here would spin up a drive instance (and its fetches) per row.
-  const [deleting, setDeleting] = useState(false);
-
-  // Optimistically hide the row. The activity feed is relay-derived and will
-  // not re-render on its own, so without this the file appears to survive a
-  // successful delete.
-  //
-  // Declared before handleDelete (rather than after, as it was) because
-  // handleDelete's closure used setDeleted before its declaration ran.
-  // react-hooks/immutability flags exactly this: with hoisting-sensitive
-  // compiler transforms, a setter referenced above its declaration can bind
-  // to a stale instance instead of the one created by this render.
-  const [deleted, setDeleted] = useState(false);
-
-  const handleDelete = useCallback(async () => {
-    // Blossom addresses blobs by content hash. `file.id` is the activity-feed
-    // event id and is NOT the blob address, so deleting by it would fail or
-    // target the wrong blob.
-    if (!file.hash) {
-      alert(`Cannot delete "${file.name}": this entry has no content hash.`);
-      return;
-    }
-    if (!confirm(`Delete "${file.name}"?`)) return;
-
-    setDeleting(true);
-    try {
-      await getDrive().deleteFile(file.hash);
-      setDeleted(true);
-    } catch (err) {
-      console.error('[space] delete failed', err);
-      alert(`Could not delete "${file.name}": ${(err as Error).message}`);
-    } finally {
-      setDeleting(false);
-    }
-  }, [file]);
-
-  if (deleted) return null;
-
   return (
-    <div className="flex items-center justify-between rounded-lg p-3 hover:bg-cloistr-light/5">
-      <div className="flex items-center gap-3">
-        {thumbnailUrl ? (
-          <div className="h-10 w-10 overflow-hidden rounded-lg bg-cloistr-light/10">
-            <img
-              src={thumbnailUrl}
-              alt={file.name}
-              className="h-full w-full object-cover"
-              loading="lazy"
-              onError={(e) => {
-                // Hide image on error, show placeholder
-                e.currentTarget.style.display = 'none';
-                e.currentTarget.parentElement?.classList.add('flex', 'items-center', 'justify-center', 'text-cloistr-primary', 'bg-cloistr-primary/10');
-              }}
-            />
-          </div>
-        ) : (
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-cloistr-primary/10 text-cloistr-primary">
+    <div className="flex items-center justify-between gap-2 rounded-lg p-3 hover:bg-cloistr-light/5">
+      <div className="flex min-w-0 items-center gap-3">
+        <OwnServerImage
+          src={thumbnailUrl ?? undefined}
+          alt={file.name}
+          className="h-10 w-10 shrink-0 rounded-lg object-cover"
+          otherwise={
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cloistr-primary/10 text-cloistr-primary">
             <FileIcon type={fileType} />
           </div>
-        )}
-        <div>
-          <p className="text-sm font-medium text-cloistr-light">{file.name}</p>
+          }
+        />
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-cloistr-light" title={file.name}>
+            {file.name}
+          </p>
           <p className="text-xs text-cloistr-light/60">{timeAgo}</p>
         </div>
       </div>
       <FileActionsMenu
         onOpen={handleOpen}
         onShare={handleShare}
-        onDelete={handleDelete}
-        busy={deleting}
       />
     </div>
   );
 }
 
+/** No delete: that belongs to Stash alone, where a file goes to the trash first. */
 function FileActionsMenu({
   onOpen,
   onShare,
-  onDelete,
-  busy = false,
 }: {
   onOpen: () => void;
   onShare: () => void;
-  onDelete: () => void;
-  /** Disables the trigger while a delete is in flight, so it cannot double-fire. */
-  busy?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -318,12 +268,11 @@ function FileActionsMenu({
   }, [isOpen]);
 
   return (
-    <div ref={menuRef} className="relative">
+    <div ref={menuRef} className="relative shrink-0">
       <button
         onClick={() => setIsOpen(!isOpen)}
-        disabled={busy}
-        aria-label={busy ? 'Deleting…' : 'File actions'}
-        className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1 text-cloistr-light/40 hover:bg-cloistr-light/10 hover:text-cloistr-light disabled:opacity-40"
+        aria-label="File actions"
+        className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1 text-cloistr-light/40 hover:bg-cloistr-light/10 hover:text-cloistr-light"
       >
         <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" />
@@ -355,19 +304,6 @@ function FileActionsMenu({
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
             </svg>
             Share
-          </button>
-          <hr className="my-1 border-cloistr-light/10" />
-          <button
-            onClick={() => {
-              onDelete();
-              setIsOpen(false);
-            }}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-cloistr-error hover:bg-cloistr-error/10"
-          >
-            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-            Delete
           </button>
         </div>
       )}
@@ -550,15 +486,7 @@ function MentionRow({
     >
       <div className="mb-2 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          {author?.picture ? (
-            <img
-              src={author.picture}
-              alt=""
-              className="h-6 w-6 rounded-full"
-            />
-          ) : (
-            <div className="h-6 w-6 rounded-full bg-cloistr-primary/20" />
-          )}
+          <Avatar pubkey={mention.pubkey} name={displayName} picture={author?.picture} className="h-6 w-6 shrink-0 text-[10px]" />
           <span className="text-sm font-medium text-cloistr-light">{displayName}</span>
           <span className="text-xs text-cloistr-light/60">{timeAgo}</span>
         </div>

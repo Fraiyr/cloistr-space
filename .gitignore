@@ -37,3 +37,4 @@ CLAUDE.md
 .claude/
 .worktrees/
 verify-grouping-ndk.mjs
+.arbiter-worktree.json

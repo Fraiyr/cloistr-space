@@ -52,10 +52,16 @@ interface NdkContextValue {
   fetchFromOwnRelays: NdkService['fetchFromOwnRelays'] | null;
   /** Like fetchFromOwnRelays, plus how many relays answered. See NdkService.readFromOwnRelays. */
   readFromOwnRelays: NdkService['readFromOwnRelays'] | null;
+  /** Asks each relay separately and names those that did not answer. */
+  readFromEveryOwnRelay: NdkService['readFromEveryOwnRelay'] | null;
+  readFromHomeRelay: NdkService['readFromHomeRelay'] | null;
+  readFromProjectRelay: NdkService['readFromProjectRelay'] | null;
   /** Create a new event */
   createEvent: () => NDKEvent | null;
   /** Publish an event */
   publish: NdkService['publish'] | null;
+  /** Goes up whenever the projects' relay has learnt who is asking: read a project once more. */
+  projectSignIns?: number;
 }
 
 const NdkContext = createContext<NdkContextValue | null>(null);
@@ -81,6 +87,8 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
   const [service, setService] = useState<NdkService | null>(null);
   const [relayStatuses, setRelayStatuses] = useState<Map<string, RelayStatus>>(new Map());
   const [isConnecting, setIsConnecting] = useState(false);
+  const [projectSignIns, setProjectSignIns] = useState(0);
+  useEffect(() => service?.onProjectSignIn(() => setProjectSignIns((n) => n + 1)), [service]);
 
   // Initialize NDK service once
   useEffect(() => {
@@ -266,6 +274,21 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
     []
   );
 
+  const readFromHomeRelay = useCallback<NdkService['readFromHomeRelay']>(async (filters) => {
+    if (!serviceRef.current) throw new Error('NDK not initialized');
+    return serviceRef.current.readFromHomeRelay(filters);
+  }, []);
+
+  const readFromProjectRelay = useCallback<NdkService['readFromProjectRelay']>(async (filters) => {
+    if (!serviceRef.current) throw new Error('NDK not connected');
+    return serviceRef.current.readFromProjectRelay(filters);
+  }, []);
+
+  const readFromEveryOwnRelay = useCallback<NdkService['readFromEveryOwnRelay']>(async (filters) => {
+    if (!serviceRef.current) throw new Error('NDK not initialized');
+    return serviceRef.current.readFromEveryOwnRelay(filters);
+  }, []);
+
   const createEvent = useCallback(() => {
     const service = serviceRef.current;
     if (!service) {
@@ -296,10 +319,14 @@ export function NdkProvider({ children, config }: NdkProviderProps) {
       fetchEvents: service ? fetchEvents : null,
       fetchFromOwnRelays: service ? fetchFromOwnRelays : null,
       readFromOwnRelays: service ? readFromOwnRelays : null,
+      readFromEveryOwnRelay: service ? readFromEveryOwnRelay : null,
+      readFromHomeRelay: service ? readFromHomeRelay : null,
+      readFromProjectRelay: service ? readFromProjectRelay : null,
       createEvent,
       publish: service ? publish : null,
+      projectSignIns,
     }),
-    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, createEvent, publish]
+    [service, isConnected, isConnecting, relayStatuses, reconnect, subscribe, fetchEvents, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, readFromProjectRelay, createEvent, publish, projectSignIns]
   );
 
   return <NdkContext.Provider value={value}>{children}</NdkContext.Provider>;

@@ -12,19 +12,29 @@
  */
 
 import { useState, useCallback, useMemo } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import { useHeadlessAdapters } from '@/services/nostr';
 import {
   useAllThreads,
+  useThreadKeyStore,
   createPublicThread,
   matchesSearch,
   type PublicThreadItem,
   type StandaloneThread,
 } from '@/services/threads';
 import { KeyOffers, shortNpub } from './sealedParts';
+import { MemberPicker } from './MemberPicker';
+import { useThreadRows } from '@/services/threads/useThreadsList';
+import { addressIn, parseThreadId, privateAddresses, publicThreadId, threadPath } from '@/services/threads/threadAddress';
+import { UnlistedThread } from './UnlistedThread';
+import { useCreatePrivateThread } from '@/services/threads/useCreatePrivateThread';
+import { NotAMember, OutsidersLine, UnverifiableMembers } from '@/components/projects/ProjectNotices';
+import { extractOwnerPrefix } from '@/services/groups/ownership';
 import { PublicThreadDetail, PrivateThreadDetail, SentAt } from './ThreadDetail';
 
 const NO_PROJECT = '__none__';
+const HEX64 = /^[0-9a-f]{64}$/;
 
 type Row =
   | { kind: 'public'; key: string; lastActivity: number; item: PublicThreadItem }
@@ -43,13 +53,21 @@ function privateMatches(thread: StandaloneThread, query: string): boolean {
 export function ThreadsView({ groupId }: { groupId?: string } = {}) {
   const { publicThreads, privateThreads, groups, sealedReader, isLoading, publicReplies, error } = useAllThreads();
   const { pubkey } = useAuthStore();
+  const { rows: listed, status: listStatus } = useThreadRows();
 
   // The project is a filter, not a precondition (operator ruling 2026-10-13).
   const [filter, setFilter] = useState<string>('all');
   const [archivedView, setArchivedView] = useState(false);
   const [query, setQuery] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
+  // On its own page the opened thread is the address; inside a project it is
+  // opened in place.
+  const navigate = useNavigate();
+  const { id: pathId } = useParams();
+  const { hash } = useLocation();
+  const [openHere, setOpenHere] = useState<string | null>(null);
+  const keyStore = useThreadKeyStore();
   const [composing, setComposing] = useState(false);
+  const [showOutsiders, setShowOutsiders] = useState(false);
 
   const projectFilter = groupId ?? filter;
   const groupName = useMemo(() => new Map(groups.map((g) => [g.id, g.name])), [groups]);
@@ -75,12 +93,12 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
 
   const projectOf = (r: Row) => (r.kind === 'public' ? r.item.groupId : r.thread.projectId);
   const inProject = (r: Row) => projectFilter === 'all' || (projectOf(r) ?? NO_PROJECT) === projectFilter;
-  const isArchived = (r: Row) => r.kind === 'public' && r.item.thread.status === 'archived';
+  const isArchived = (r: Row) => (r.kind === 'public' ? r.item.thread.status : r.thread.status) === 'archived';
   const searching = query.trim() !== '';
 
   // A search covers archived threads too: archived means out of the active
   // list, not out of reach.
-  const shown = rows.filter(
+  const matching = rows.filter(
     (r) =>
       inProject(r) &&
       (searching
@@ -89,7 +107,10 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
           : privateMatches(r.thread, query)
         : isArchived(r) === archivedView),
   );
-  const scoped = rows.filter(inProject);
+  const isFolded = (r: Row) => r.kind === 'public' && r.item.folded;
+  const foldedCount = matching.filter(isFolded).length;
+  const shown = showOutsiders ? matching : matching.filter((r) => !isFolded(r));
+  const scoped = rows.filter((r) => inProject(r) && !isFolded(r));
   const archivedCount = scoped.filter(isArchived).length;
 
   const chips = useMemo(() => {
@@ -104,15 +125,48 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
     return out;
   }, [groups, rows]);
 
-  const opened = open ? rows.find((r) => r.key === open) : undefined;
+  const addresses = useMemo(() => {
+    const out = new Map<string, string>();
+    const held: Parameters<typeof privateAddresses>[0] = [];
+    for (const r of rows) {
+      if (r.kind === 'public') {
+        if (HEX64.test(r.item.thread.root.id)) out.set(r.key, publicThreadId(r.item.thread.root, r.item.rootKind));
+        continue;
+      }
+      const tpk = r.key.slice('sealed:'.length);
+      const secret = keyStore.exportHex(tpk);
+      if (secret) held.push({ ...listed.find((x) => x.tpk === tpk), key: r.key, sec: secret });
+    }
+    return new Map([...out, ...privateAddresses(held)]);
+  }, [rows, listed, keyStore]);
+
+  const address = groupId ? null : addressIn(pathId, hash);
+  const target = address ? parseThreadId(address) : null;
+  const opened = address
+    ? rows.find((r) =>
+        target?.type === 'public'
+          ? r.kind === 'public' && r.item.thread.root.id === target.rootId
+          : !pathId && r.kind === 'private' && addresses.get(r.key) === address,
+      )
+    : rows.find((r) => r.key === openHere);
+
+  if (address && !opened) {
+    return (
+      <Shell embedded={false}>
+        <UnlistedThread key={address} address={address} searching={isLoading || sealedReader.isLoading} />
+      </Shell>
+    );
+  }
   if (opened) {
-    const back = () => setOpen(null);
+    const back = () => (address ? navigate('/threads') : setOpenHere(null));
+    const id = addresses.get(opened.key);
+    const path = id && threadPath(id);
     return (
       <Shell embedded={Boolean(groupId)}>
         {opened.kind === 'public' ? (
-          <PublicThreadDetail item={opened.item} onBack={back} repliesState={publicReplies} />
+          <PublicThreadDetail item={opened.item} onBack={back} repliesState={publicReplies} path={path} />
         ) : (
-          <PrivateThreadDetail thread={opened.thread} onBack={back} />
+          <PrivateThreadDetail thread={opened.thread} onBack={back} path={path} />
         )}
       </Shell>
     );
@@ -139,6 +193,7 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
         )}
       </div>
 
+      {groupId && !extractOwnerPrefix(groupId) && <UnverifiableMembers />}
       <KeyOffers reader={sealedReader} />
 
       {/* Without this, a reader that never looked renders exactly like a user
@@ -147,6 +202,13 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
         <div role="alert" className="rounded-lg border border-cloistr-error/30 bg-cloistr-error/5 p-3 text-sm text-cloistr-light/80">
           Space could not look for private threads shared with you: your signer session cannot locate thread
           keys. Private threads you have opened here before still show; new ones will not until this is fixed.
+        </div>
+      )}
+
+      {listStatus === 'failed' && (
+        <div role="alert" className="rounded-lg border border-cloistr-error/30 bg-cloistr-error/5 p-3 text-sm text-cloistr-light/80">
+          Space could not read your list of private threads, because not all of your relays answered. Threads you started on
+          another device may be missing. It tries again by itself.
         </div>
       )}
 
@@ -216,6 +278,10 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
 
       {isLoading && <p className="text-sm text-cloistr-light/50">Loading threads…</p>}
 
+      {!isLoading && (
+        <OutsidersLine count={foldedCount} what="thread" open={showOutsiders} onToggle={() => setShowOutsiders((v) => !v)} />
+      )}
+
       {/* Each empty says which empty it is: a blank panel is how Threads read
           as not-shipped once already. */}
       {!isLoading && shown.length === 0 && (
@@ -241,7 +307,11 @@ export function ThreadsView({ groupId }: { groupId?: string } = {}) {
               key={r.key}
               row={r}
               projectLabel={groupId ? null : projectLabel(projectOf(r))}
-              onOpen={() => setOpen(r.key)}
+              onOpen={() => {
+                const id = addresses.get(r.key);
+                if (groupId || !id) setOpenHere(r.key);
+                else navigate(threadPath(id));
+              }}
             />
           ))}
         </ul>
@@ -263,7 +333,7 @@ function ThreadRow({ row, projectLabel, onOpen }: { row: Row; projectLabel: stri
     row.kind === 'public'
       ? row.item.thread.root.subject || row.item.thread.root.content.slice(0, 80) || 'Untitled thread'
       : row.thread.title;
-  const archived = row.kind === 'public' && row.item.thread.status === 'archived';
+  const archived = (row.kind === 'public' ? row.item.thread.status : row.thread.status) === 'archived';
 
   return (
     <li>
@@ -280,6 +350,7 @@ function ThreadRow({ row, projectLabel, onOpen }: { row: Row; projectLabel: stri
             </span>
           )}
           <span className="min-w-0 truncate text-sm text-cloistr-light">{title}</span>
+          {row.kind === 'public' && row.item.outsiders.has(row.item.thread.root.id) && <NotAMember />}
           {archived && <span className="shrink-0 text-xs text-cloistr-warning">Archived</span>}
         </div>
         <div className="mt-1 text-xs text-cloistr-light/50">
@@ -305,9 +376,9 @@ function ThreadRow({ row, projectLabel, onOpen }: { row: Row; projectLabel: stri
 }
 
 /**
- * A new public thread. Private threads need members and a grant through the
- * signer, which is P4; until then this form says plainly that what it posts
- * is public.
+ * A new thread, public or private. The choice is fixed once posted. Private
+ * needs a project the user runs, because a member's Space only looks for
+ * invitations from the people who run their projects.
  */
 function NewThreadForm({
   fixedGroup,
@@ -316,7 +387,7 @@ function NewThreadForm({
   onDone,
 }: {
   fixedGroup?: string;
-  groups: { id: string; name: string }[];
+  groups: { id: string; name: string; isAdmin: boolean }[];
   initialGroup?: string;
   onDone: () => void;
 }) {
@@ -332,13 +403,34 @@ function NewThreadForm({
   const chosen = fixedGroup ?? project;
   const where = chosen === undefined ? null : chosen === NO_PROJECT ? null : chosen;
   const whereName = where ? groups.find((g) => g.id === where)?.name ?? where : null;
-  const canPost = Boolean(signer && relay && title.trim() && chosen !== undefined);
+
+  const { create, canCreate } = useCreatePrivateThread();
+  const noPrivate = !canCreate
+    ? 'Private threads need sign-in through the Cloistr signer.'
+    : !where || !groups.find((g) => g.id === where)?.isAdmin
+      ? 'A private thread needs a project you run: only its members can be invited.'
+      : null;
+  const [picked, setPicked] = useState<'public' | 'private' | null>(null);
+  const isPrivate = noPrivate === null && picked !== 'public';
+  const [members, setMembers] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const canPost =
+    Boolean(signer && relay && title.trim() && chosen !== undefined) && (!isPrivate || members.length > 0);
 
   const submit = useCallback(async () => {
     if (!signer || !relay || chosen === undefined) return;
     setBusy(true);
     setErr(null);
     try {
+      if (isPrivate) {
+        const { notInvited } = await create({ title, body, members });
+        if (notInvited.length > 0) {
+          setNotice(
+            `Your thread is started. ${notInvited.length} of ${members.length} invitations could not be sent yet. Space keeps trying while you have it open.`,
+          );
+        } else onDone();
+        return;
+      }
       await createPublicThread(signer, relay, { title, body, groupId: where ?? undefined });
       onDone();
     } catch (e) {
@@ -346,7 +438,18 @@ function NewThreadForm({
     } finally {
       setBusy(false);
     }
-  }, [signer, relay, chosen, title, body, where, onDone]);
+  }, [signer, relay, chosen, title, body, where, onDone, isPrivate, create, members]);
+
+  if (notice) {
+    return (
+      <div role="status" className="space-y-2 rounded-lg border border-cloistr-light/10 bg-cloistr-dark p-4 text-sm text-cloistr-light">
+        <p>{notice}</p>
+        <button onClick={onDone} className="min-h-[44px] rounded bg-cloistr-primary px-4 text-sm text-cloistr-dark">
+          Done
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2 rounded-lg border border-cloistr-light/10 bg-cloistr-dark p-4">
@@ -355,7 +458,10 @@ function NewThreadForm({
           <span className="text-xs text-cloistr-light/60">Project</span>
           <select
             value={project ?? ''}
-            onChange={(e) => setProject(e.target.value || undefined)}
+            onChange={(e) => {
+              setProject(e.target.value || undefined);
+              setMembers([]);
+            }}
             className="mt-1 w-full rounded border border-cloistr-light/10 bg-cloistr-light/5 p-2 text-sm text-cloistr-light"
           >
             <option value="" disabled>
@@ -389,11 +495,37 @@ function NewThreadForm({
       />
 
       {chosen !== undefined && (
+        <fieldset className="flex flex-wrap items-center gap-x-4">
+          <legend className="sr-only">Who can read it</legend>
+          {(['private', 'public'] as const).map((v) => (
+            <label key={v} className="flex min-h-[44px] items-center gap-2 text-sm text-cloistr-light">
+              <input
+                type="radio"
+                name="visibility"
+                checked={isPrivate === (v === 'private')}
+                disabled={v === 'private' && noPrivate !== null}
+                onChange={() => setPicked(v)}
+              />
+              {v === 'private' ? '🔒 Private' : 'Public'}
+            </label>
+          ))}
+          {noPrivate && <p className="w-full text-xs text-cloistr-light/50">{noPrivate}</p>}
+        </fieldset>
+      )}
+      {isPrivate && where && <MemberPicker groupId={where} selected={members} onChange={setMembers} />}
+      {isPrivate && (
+        <p className="text-xs text-cloistr-light/60">
+          Private: only you and the people you choose can read it. What you write is encrypted. Anyone can see how many
+          such messages exist on the relay and when they were sent, but not by whom, to whom or about what. Private
+          messages are kept for about two days for now. This cannot be changed later.
+        </p>
+      )}
+      {chosen !== undefined && !isPrivate && (
         <p className="text-xs text-cloistr-light/60">
           Public:{' '}
           {whereName
             ? `members of ${whereName} can read it, and anyone the relay serves it to.`
-            : 'anyone can read it.'}{' '}
+            : 'anyone who has its link can read it. It is not listed for others.'}{' '}
           This cannot be changed later.
         </p>
       )}

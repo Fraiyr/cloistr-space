@@ -96,8 +96,21 @@ export async function openHandoffGrants(
       const prev = grants.get(grantKey({ thread, member }));
       const first = opts.resend && prev ? prev.first : windowId;
       grants.set(grantKey({ thread, member }), { thread, member, tid, first, last: windowId });
-      return save(windowId);
+      // Someone who re-sends what is due should look again.
+      return save(windowId).then(() => {
+        if (!opts.resend) recorded.forEach((l) => l());
+      });
     },
+  };
+}
+
+const recorded = new Set<() => void>();
+
+/** Be told when a new grant is saved. Returns the unsubscribe. */
+export function onGrantRecorded(listener: () => void): () => void {
+  recorded.add(listener);
+  return () => {
+    recorded.delete(listener);
   };
 }
 

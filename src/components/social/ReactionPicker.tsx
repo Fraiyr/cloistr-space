@@ -23,8 +23,9 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { isRenderable, type EmojiEntry } from '@/services/social/emojiSets';
+import { isRenderable, resolveIcon, type EmojiEntry } from '@/services/social/emojiSets';
 import type { MirrorMap } from '@/services/cloistr/useMirrorSign';
+import { config } from '@/config/environment';
 
 interface Props {
   emoji: EmojiEntry[];
@@ -53,18 +54,20 @@ export function ReactionPicker({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    const onDown = (e: MouseEvent) => {
+    // Not mousedown: after a long press a phone sends one for the touch that opened
+    // this, and it closed at once. pointerdown comes only with a new touch or click.
+    const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
 
     document.addEventListener('keydown', onKey);
     // Capture phase: the reaction button stops propagation on its own click,
     // so a bubble-phase listener would never see a second press on it.
-    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('pointerdown', onDown, true);
 
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('pointerdown', onDown, true);
     };
   }, [onClose]);
 
@@ -76,18 +79,26 @@ export function ReactionPicker({
   const unicode = emoji.filter(isRenderable);
   const custom = emoji.filter((e) => !isRenderable(e));
 
-  // Partition custom emoji by mirror state.
+  // Partition custom emoji by how (or whether) they can be shown as a
+  // picture. resolveIcon owns "own host or mirrored ok" so this file does
+  // not re-derive that rule.
   const mirrored = custom.filter(
-    (e) => e.url && mirrorMap.get(e.url)?.state === 'ok'
+    (e) => e.url && resolveIcon(e, mirrorMap, config.blossomApiUrl).kind !== 'text'
   );
   const refused = custom.filter(
-    (e) => e.url && mirrorMap.get(e.url)?.state === 'refused'
+    (e) =>
+      e.url &&
+      resolveIcon(e, mirrorMap, config.blossomApiUrl).kind === 'text' &&
+      mirrorMap.get(e.url)?.state === 'refused'
   );
   const unreachable = custom.filter(
-    (e) => e.url && mirrorMap.get(e.url)?.state === 'unreachable'
+    (e) =>
+      e.url &&
+      resolveIcon(e, mirrorMap, config.blossomApiUrl).kind === 'text' &&
+      mirrorMap.get(e.url)?.state === 'unreachable'
   );
   const pending = custom.filter(
-    (e) => e.url && !mirrorMap.has(e.url)
+    (e) => e.url && resolveIcon(e, mirrorMap, config.blossomApiUrl).kind === 'text' && !mirrorMap.has(e.url)
   );
   // disabled: entire mirror is off — handled below by checking any entry.
   const mirrorDisabled = custom.some(
@@ -122,8 +133,8 @@ export function ReactionPicker({
           {mirrored.length > 0 && (
             <div className="mb-1 flex flex-wrap gap-1">
               {mirrored.map((entry) => {
-                const result = mirrorMap.get(entry.url!);
-                const src = result?.state === 'ok' ? result.url : undefined;
+                const resolution = resolveIcon(entry, mirrorMap, config.blossomApiUrl);
+                const src = resolution.kind === 'own' || resolution.kind === 'mirrored' ? resolution.url : undefined;
                 return (
                   <button
                     key={entry.shortcode}
@@ -135,6 +146,7 @@ export function ReactionPicker({
                   >
                     {src ? (
                       <img
+                        referrerPolicy="no-referrer"
                         src={src}
                         alt={`:${entry.shortcode}:`}
                         className="h-7 w-7 rounded object-contain"

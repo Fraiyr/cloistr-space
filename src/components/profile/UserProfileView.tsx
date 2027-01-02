@@ -27,16 +27,14 @@ import { NoteContent, OVER_CARD_LINK } from '@/components/social/NoteContent';
 import { NoteActions } from '@/components/social/NoteActions';
 import { useListEngagement } from '@/services/social/useListEngagement';
 import { FollowCounts } from './FollowCounts';
+import { Avatar } from '@/components/social/Avatar';
+import { useIsChosen, useLoadsMediaOf } from '@/services/social/strangerMedia';
+import { isPublicHttps } from '@/services/social/publicUrl';
 
-/**
- * Return src only when it has a safe absolute URL scheme (http or https).
- * A scheme-less value resolves relative to the current page.
- */
-function safeImageUrl(src: string | undefined): string | null {
-  const t = src?.trim();
-  if (!t || !/^https?:\/\//i.test(t)) return null;
-  // "https://" alone passes the check above, and is not an address.
-  return URL.canParse(t) ? t : null;
+/** An address to link to; anything else (javascript:, a path in Space) is not one. */
+function webAddress(text: string | undefined): string | null {
+  const t = text?.trim();
+  return t && /^https?:\/\//i.test(t) && URL.canParse(t) ? t : null;
 }
 
 /**
@@ -119,38 +117,37 @@ export function UserProfileView() {
 function ProfileBody({ pubkey }: { pubkey: string }) {
   const navigate = useNavigate();
   const profiles = useAuthorProfiles(useMemo(() => [pubkey], [pubkey]));
-  const { notes, isLoading } = useAuthorNotes(pubkey);
+  const chosen = useIsChosen(pubkey);
+  const [theirRelays, setTheirRelays] = useState(false);
+  const { notes, isLoading } = useAuthorNotes(pubkey, chosen || theirRelays);
   const follow = useFollow(pubkey);
   const engagement = useListEngagement(useMemo(() => notes.map((n) => n.id), [notes]));
 
   const profile = profiles.get(pubkey);
-  const nip05State = useNip05(profile?.nip05, pubkey);
+  // Checking asks a server this person named.
+  const [checkAddress, setCheckAddress] = useState(false);
+  const checking = chosen || checkAddress;
+  const nip05State = useNip05(checking ? profile?.nip05 : undefined, pubkey);
   const name = profile?.displayName || profile?.name || abbreviate(encodeProfile(pubkey));
 
   return (
     <div className="mx-auto max-w-2xl space-y-6 p-4">
-      {safeImageUrl(profile?.banner) && <Banner key={profile!.banner} src={safeImageUrl(profile?.banner)!} />}
+      {isPublicHttps(profile?.banner) && <Banner key={profile!.banner} src={profile!.banner!} pubkey={pubkey} />}
       <header className="flex flex-wrap items-start gap-4">
-        {safeImageUrl(profile?.picture) ? (
-          <img
-            src={safeImageUrl(profile?.picture)!}
-            alt=""
-            className="h-16 w-16 shrink-0 rounded-full object-cover"
-            // A dead avatar host must not leave a broken-image glyph.
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-            }}
-          />
-        ) : (
-          <div className="h-16 w-16 shrink-0 rounded-full bg-cloistr-primary/20" />
-        )}
+        <Avatar pubkey={pubkey} name={name} picture={profile?.picture} className="h-16 w-16 shrink-0 text-lg" />
 
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-xl font-medium text-cloistr-light">{name}</h1>
           {profile?.nip05 && (
             <p className="flex items-center gap-1.5 text-sm text-cloistr-light/60">
               <span className="truncate">{profile.nip05}</span>
-              <Nip05Badge state={nip05State} />
+              {checking ? (
+                <Nip05Badge state={nip05State} />
+              ) : (
+                <button onClick={() => setCheckAddress(true)} className="shrink-0 text-xs text-cloistr-primary underline hover:no-underline">
+                  Check this address
+                </button>
+              )}
             </p>
           )}
           {profile?.lud16 && (
@@ -161,9 +158,9 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
           <p className="mt-1 break-all font-mono text-xs text-cloistr-light/40">
             {abbreviate(encodeProfile(pubkey), 12)}
           </p>
-          {safeImageUrl(profile?.website) && (
+          {webAddress(profile?.website) && (
             <a
-              href={safeImageUrl(profile?.website)!}
+              href={webAddress(profile?.website)!}
               target="_blank"
               rel="noopener noreferrer nofollow"
               className="block truncate text-sm text-cloistr-primary hover:underline"
@@ -233,7 +230,7 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
                   className="absolute inset-0 z-0"
                 />
                 <div className={OVER_CARD_LINK}>
-                  <NoteContent content={note.content} media={note.media} />
+                  <NoteContent content={note.content} media={note.media} author={note.pubkey} />
                   <p className="mt-2 text-xs text-cloistr-light/40">
                     {new Date(note.createdAt * 1000).toLocaleString()}
                   </p>
@@ -245,6 +242,15 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
             </li>
           ))}
         </ul>
+
+        {!chosen && !theirRelays && !isLoading && (
+          <button
+            onClick={() => setTheirRelays(true)}
+            className="mt-3 min-h-[44px] text-sm text-cloistr-primary underline hover:no-underline"
+          >
+            Look for more on this person&apos;s own relays
+          </button>
+        )}
       </section>
 
       <button
@@ -257,10 +263,14 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
   );
 }
 
-/** Loaded only when asked for: the server it is on would otherwise learn who opened this profile. */
-function Banner({ src }: { src: string }) {
+/**
+ * By itself only where this person's pictures load by themselves. Otherwise when asked
+ * for: the server it is on would learn who opened this profile.
+ */
+function Banner({ src, pubkey }: { src: string; pubkey: string }) {
+  const loads = useLoadsMediaOf(pubkey);
   const [state, setState] = useState<'offered' | 'shown' | 'failed'>('offered');
-  if (state === 'shown') {
+  if (state === 'shown' || (loads && state === 'offered')) {
     return (
       <img
         src={src}

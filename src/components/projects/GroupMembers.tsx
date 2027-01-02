@@ -3,15 +3,18 @@
  * Displays members and admins of a NIP-29 group
  */
 
+import { Avatar } from '@/components/social/Avatar';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useGroupMembers, type GroupMember } from '@/services/groups/useGroupMembers';
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
 import { useGroupOwner } from '@/services/groups/useGroupOwner';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
-import { profilePath } from '@/services/nostr';
+import { decodeIdentifier, profilePath } from '@/services/nostr';
 import { can } from '@/services/groups/permissions';
+import { useWishDesk } from '@/services/groups/useMembershipWishes';
 import { MemberPermissions } from './MemberPermissions';
+import { MembershipWishes } from './MembershipWishes';
 import { SharePrivateThread } from './SharePrivateThread';
 import { useAuthStore } from '@/stores/authStore';
 import type { AuthorProfile } from '@/types/social';
@@ -22,6 +25,8 @@ interface GroupMembersProps {
 }
 
 export function GroupMembers({ groupId }: GroupMembersProps) {
+  const desk = useWishDesk();
+  const wishes = desk.projects.get(groupId);
   const { members, isLoading, error, unverifiable, refresh } = useGroupMembers(groupId);
   const { pubkey } = useAuthStore();
   const { ownership } = useGroupOwner(groupId);
@@ -50,44 +55,62 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
     [members, pubkey]
   );
 
-  const canAddMember = can(myPermissions, 'add-user');
-  const canRemoveMember = can(myPermissions, 'remove-user');
+  // An id that names no owner: the relay refuses every change (OlderProject).
+  const older = unverifiable;
+  const canAddMember = !older && can(myPermissions, 'add-user');
+  const canRemoveMember = !older && can(myPermissions, 'remove-user');
   // For pubkey-aware groups (ownerPubkey is resolved), only the owner can edit
   // permissions. The read path (trustedWriters.ts) accepts only owner-signed
   // kind:39001, so a delegated admin's edit would be published and silently
   // ignored by every reader. Showing the button to someone whose change will
   // not stick is the bug this fixes.
   //
-  // For legacy groups (ownerPubkey undefined), keep the permission-based gate:
-  // the read path accepts any signer, so delegated edits actually work.
-  const canSetPermissions = ownerPubkey
-    ? pubkey === ownerPubkey
-    : can(myPermissions, 'add-permission') || can(myPermissions, 'remove-permission');
+  const canSetPermissions = !older && ownerPubkey !== undefined && pubkey === ownerPubkey;
 
   const [editing, setEditing] = useState<string | null>(null);
 
   // The member list rendered raw hex, which cannot serve its only purpose --
   // you cannot recognise anyone by it. Resolved through the same batched hook
   // the feed uses rather than a second fetch inside useGroupMembers.
-  const pubkeys = useMemo(() => members.map((m) => m.pubkey), [members]);
+  const pubkeys = useMemo(
+    () => [...new Set([...members, ...(wishes?.joining ?? [])].map((m) => m.pubkey))],
+    [members, wishes?.joining],
+  );
   const profiles = useAuthorProfiles(pubkeys);
+  const nameOf = (pk: string) => profiles.get(pk)?.displayName || profiles.get(pk)?.name || formatPubkey(pk);
 
   const admin = useGroupAdmin(groupId);
   const [adding, setAdding] = useState(false);
+  const [decidedElsewhere, setDecidedElsewhere] = useState(false);
   const [newPubkey, setNewPubkey] = useState('');
 
   const admins = members.filter((m) => m.isAdmin);
   const regularMembers = members.filter((m) => !m.isAdmin);
 
   const submitAdd = async () => {
-    await admin.addMember(newPubkey.trim());
+    const typed = newPubkey.trim();
+    const added = decodeIdentifier(typed);
+    // By hand or from a request, whoever is added has nothing open any more.
+    if (await admin.addMember(typed)) desk.settle(groupId, added?.type === 'profile' ? added.pubkey : typed.toLowerCase());
     setNewPubkey('');
     setAdding(false);
     refresh();
   };
 
+  // Their wishes so far are dealt with, or removing them later would bring the
+  // old request to join back.
+  const addWisher = async (pubkey: string) => {
+    if (!(await desk.stillOpen(groupId, pubkey))) {
+      setDecidedElsewhere(true);
+      return;
+    }
+    setDecidedElsewhere(false);
+    if (await admin.addMember(pubkey)) desk.settle(groupId, pubkey);
+    refresh();
+  };
+
   const doRemove = async (pubkey: string) => {
-    await admin.removeMember(pubkey);
+    if (await admin.removeMember(pubkey)) desk.settle(groupId, pubkey);
     refresh();
   };
 
@@ -114,8 +137,8 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
           <p className="font-medium">This list cannot be verified.</p>
           <p className="mt-1 text-amber-200/80">
             This project was created before group identifiers carried their owner, so there is no
-            way to tell which of these entries were published by someone entitled to. Anyone can
-            add themselves to a list like this. Create the project again to get a verifiable one.
+            way to tell which of these entries were published by someone entitled to. It is
+            read-only now: create a new project to go on.
           </p>
         </div>
       )}
@@ -175,14 +198,34 @@ export function GroupMembers({ groupId }: GroupMembersProps) {
         </div>
       )}
 
+      {wishes && (
+        <MembershipWishes
+          joining={wishes.joining}
+          leaving={wishes.leaving}
+          profiles={profiles}
+          nameOf={nameOf}
+          isBusy={admin.isBusy}
+          onAdd={canAddMember ? (pk) => void addWisher(pk) : undefined}
+          onRemove={canRemoveMember ? (pk) => void doRemove(pk) : undefined}
+          onIgnore={(pk) => desk.settle(groupId, pk)}
+        />
+      )}
+      {decidedElsewhere && (
+        <p role="status" className="border-b border-cloistr-light/10 px-4 py-2 text-xs text-cloistr-light/70">
+          You have dealt with that request already, on another device. Nobody was added. To add them all the same, use Add member.
+        </p>
+      )}
+      {desk.error && (
+        <p role="alert" className="border-b border-cloistr-light/10 px-4 py-2 text-xs text-cloistr-error">
+          {desk.error}
+        </p>
+      )}
+
       {pubkey && members.some((m) => m.pubkey === pubkey && m.isAdmin) && (
         <SharePrivateThread
           members={members}
           myPubkey={pubkey}
-          nameOf={(pk) => {
-            const p = profiles.get(pk);
-            return p?.displayName || p?.name || formatPubkey(pk);
-          }}
+          nameOf={nameOf}
         />
       )}
 
@@ -330,29 +373,15 @@ function MemberRow({
   onRemove: () => void;
 }) {
   const isOwner = !!ownerPubkey && member.pubkey === ownerPubkey;
-  // The owner cannot be removed by anyone else. A non-owner attempting to remove
-  // the owner gets a disabled button, not an absent one — affordance, not silence.
-  const removeBlocked = isOwner && editorPubkey !== ownerPubkey;
+  // The owner cannot be removed, not by themselves either: they would still own it
+  // and not be in it. A disabled button, not an absent one — affordance, not silence.
+  const removeBlocked = isOwner;
   const displayName = profile?.displayName || profile?.name || formatPubkey(member.pubkey);
-  const initials = displayName.slice(0, 2).toUpperCase();
 
   return (
     <div className="rounded-lg p-1">
       <div className="flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-cloistr-light/5">
-      {profile?.picture ? (
-        <img
-          src={profile.picture}
-          alt=""
-          className="h-10 w-10 rounded-full object-cover"
-          onError={(e) => {
-            e.currentTarget.style.display = 'none';
-          }}
-        />
-      ) : (
-        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-cloistr-primary/20 text-sm font-medium text-cloistr-primary">
-          {initials}
-        </div>
-      )}
+      <Avatar pubkey={member.pubkey} name={displayName} picture={profile?.picture} className="h-10 w-10 shrink-0 text-sm" />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <Link

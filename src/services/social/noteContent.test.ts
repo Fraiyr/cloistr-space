@@ -271,6 +271,11 @@ describe('njump.me / primal.net wrapping (R8)', () => {
     expect(parseNoteContent(`https://primal.net/e/${nevent}`)).toEqual([{ type: 'entity', id: nevent }]);
   });
 
+  it('classifies a www.primal.net event link (/e/<id>) as an entity', () => {
+    const nevent = 'nevent1' + 'q'.repeat(58);
+    expect(parseNoteContent(`https://www.primal.net/e/${nevent}`)).toEqual([{ type: 'entity', id: nevent }]);
+  });
+
   it('classifies a primal.net profile link (/p/<id>) as an entity', () => {
     const npub = 'npub1' + 'q'.repeat(58);
     expect(parseNoteContent(`https://primal.net/p/${npub}`)).toEqual([{ type: 'entity', id: npub }]);

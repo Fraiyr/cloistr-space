@@ -8,13 +8,13 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { profilePath } from '@/services/nostr';
 
 const pk = (n: number) => n.toString(16).padStart(64, '0');
-const ME = pk(1);
+const ME = vi.hoisted(() => '1'.padStart(64, '0'));
 const THEM = pk(2);
 const NOTE = pk(99);
 type H = { onEvent: (e: unknown) => void; onEose?: () => void };
 const subs: { filters: Record<string, unknown>[]; h: H; relaySet?: unknown }[] = [];
 const relayStatuses = new Map([['a', { url: 'wss://a', status: 'connected' }], ['b', { url: 'wss://b', status: 'connected' }]]);
-const service = { getRelaySetFor: (urls: string[]) => urls };
+const service = { getRelaySetFor: (urls: string[]) => urls, getKnownRelaySet: () => 'known' };
 const react = vi.fn();
 const undo = vi.fn();
 const subscribe = vi.fn();
@@ -27,7 +27,11 @@ vi.mock('@/services/nostr', async (original) => ({
     return { stop: vi.fn() };
   },
 }));
-vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: ME }) }));
+vi.mock('@/stores/authStore', () => {
+  const state = { pubkey: ME };
+  return { useAuthStore: Object.assign((pick?: (s: typeof state) => unknown) => (pick ? pick(state) : state), { getState: () => state }) };
+});
+const follow = (on: boolean) => useContactsStore.setState({ contacts: new Map(on ? [[THEM, { isFollowing: true }]] : []) as never });
 vi.mock('@/services/social', () => ({
   useNoteActions: () => ({ react, repost: vi.fn(), undo, canAct: true, blockedReason: null }),
   ACTION_BLOCKED_MESSAGE: {},
@@ -53,6 +57,7 @@ vi.mock('@/services/profile/useFollow', () => ({
 vi.mock('@/components/social/ZapButton', () => ({ ZapButton: ({ zapAmountSats }: { zapAmountSats: number }) => <span>zaps: {zapAmountSats}</span> }));
 
 const { UserProfileView } = await import('./UserProfileView');
+const { useContactsStore } = await import('@/stores/contactsStore');
 const { FOLLOWERS_LIMIT } = await import('@/services/profile/useFollowLists');
 
 function open() {
@@ -69,6 +74,7 @@ const subFor = (test: (f: Record<string, unknown>) => boolean) => subs.find((s) 
 const ev = (over: object) => ({ id: Math.random().toString(36), kind: 1, pubkey: pk(7), created_at: 5, tags: [], content: '', ...over });
 
 beforeEach(() => {
+  follow(false);
   subs.length = 0;
   react.mockReset().mockResolvedValue({ eventId: 'mine' });
   undo.mockReset().mockResolvedValue(undefined);
@@ -81,6 +87,22 @@ describe('a person’s profile', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show banner from img.test' }));
     expect(container.querySelector('img[src="https://img.test/b.png"]')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'robin.test/' })).toHaveAttribute('href', 'https://robin.test/');
+  });
+
+  it('loads the banner of someone the reader follows by itself, as it does their pictures', () => {
+    follow(true);
+    const { container } = open();
+    expect(container.querySelector('img[src="https://img.test/b.png"]')).toBeTruthy();
+  });
+
+  it.each([
+    ['a stranger: only relays Space already uses, never theirs', false, ['known', 'known']],
+    ['someone the reader follows: their own relays for their own list', true, [undefined, 'known']],
+  ])('asks about follow lists for %s', (_who, follows, sets) => {
+    follow(follows);
+    open();
+    const lists = subs.filter((s) => s.filters.some((f) => (f.kinds as number[])?.includes(3)));
+    expect(lists.map((s) => s.relaySet)).toEqual(sets);
   });
 
   it('counts replies, reposts and reactions on each post from one query', () => {

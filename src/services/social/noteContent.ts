@@ -56,7 +56,7 @@ const WRAPPED_NOSTR_ID = /^(npub|nprofile|note|nevent|naddr)1[023456789acdefghjk
  * rest of the pipeline treats it exactly like a bare `nostr:` reference --
  * EntityView does not know or care that the id arrived wrapped in a URL.
  *
- * Exact hostname match only: `njump.me.evil.com` and `www.njump.me` are not
+ * Exact hostname match only (primal.net also answers on www): `njump.me.evil.com` and `www.njump.me` are not
  * this host, by design -- a wrapper host gets to decide what it wraps, and a
  * look-alike domain is not that host.
  */
@@ -65,7 +65,7 @@ function wrappedEntityId(host: string, pathname: string): string | null {
     const id = pathname.slice(1).split('/')[0];
     return WRAPPED_NOSTR_ID.test(id) ? id : null;
   }
-  if (host === 'primal.net') {
+  if (host === 'primal.net' || host === 'www.primal.net') {
     const [kind, id] = pathname.slice(1).split('/');
     return (kind === 'e' || kind === 'p') && id && WRAPPED_NOSTR_ID.test(id) ? id : null;
   }

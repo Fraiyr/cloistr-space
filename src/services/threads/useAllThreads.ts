@@ -27,6 +27,8 @@ import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useGroups } from '@/services/groups';
 import { THREAD_KIND } from './threadEvents';
 import { useThreadKeyStore } from './useThreadKeyStore';
+import { keepStatuses, useThreadRows } from './useThreadsList';
+import { isSpaceThreadId } from './threadsList';
 import { useAuthStore } from '@/stores/authStore';
 import { config } from '@/config/environment';
 import {
@@ -35,6 +37,8 @@ import {
   acceptWrappedReaction,
   groupStandalone,
   threadIdsFromHandoffs,
+  withQuietThreads,
+  sealedLabels,
   type StandaloneMessage,
   type StandaloneThread,
 } from './standaloneThreads';
@@ -51,7 +55,7 @@ export interface UseAllThreadsReturn {
    */
   privateThreads: StandaloneThread[];
   /** Groups the user is in, for the project filter and the new-thread picker. */
-  groups: { id: string; name: string }[];
+  groups: { id: string; name: string; isAdmin: boolean }[];
   /** Admin pubkeys across all the user's groups, deduplicated. */
   allAdminPubkeys: string[];
   /**
@@ -101,15 +105,20 @@ function signatureHolds(event: NDKEvent): boolean {
 const sortedKey = (values: Iterable<string>) => [...new Set(values)].sort().join(',');
 
 export function useAllThreads(): UseAllThreadsReturn {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const { groups: memberships, isLoading: groupsLoading } = useGroups();
   const keyStore = useThreadKeyStore();
   const me = useAuthStore((s) => s.pubkey) ?? null;
   const meKey = me ?? '';
 
   const groups = useMemo(
-    () => memberships.map((m) => ({ id: m.group.identifier, name: m.group.name })),
-    [memberships],
+    () =>
+      memberships.map((m) => ({
+        id: m.group.identifier,
+        name: m.group.name,
+        isAdmin: me !== null && m.adminPubkeys.includes(me),
+      })),
+    [memberships, me],
   );
   const allAdminPubkeys = useMemo(
     () => Array.from(new Set(memberships.flatMap((m) => m.adminPubkeys))),
@@ -120,6 +129,11 @@ export function useAllThreads(): UseAllThreadsReturn {
   // every engagement-style update, and re-subscribing on each one would be
   // constant churn.
   const groupIdsKey = sortedKey(groups.map((g) => g.id));
+  const membersKey = sortedKey(memberships.flatMap((m) => m.memberPubkeys ?? []));
+  const membersOf = useMemo(
+    () => new Map(memberships.flatMap((m) => (m.memberPubkeys ? [[m.group.identifier, new Set(m.memberPubkeys)] as const] : []))),
+    [memberships],
+  );
 
   const membershipRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -161,17 +175,32 @@ export function useAllThreads(): UseAllThreadsReturn {
     () => new Map([...savedNames, ...threadIdsFromHandoffs(sealedReader.handoffs)]),
     [savedNames, sealedReader.handoffs],
   );
-  const threadIdsKey = sortedKey(threadIds.values());
+  // Only legacy messages are asked for by id, in the clear. Threads made in
+  // Space have none, so their ids are never sent.
+  const threadIdsKey = sortedKey([...threadIds.values()].filter((id) => !isSpaceThreadId(id)));
+
+  const { rows } = useThreadRows();
+  const titles = useMemo(() => {
+    const out = new Map([...threadIds].filter(([, id]) => !isSpaceThreadId(id)));
+    for (const m of sealedReader.messages) if (m.title && m.verified) out.set(m.threadId, m.title);
+    for (const r of rows) if (r.name && !isSpaceThreadId(r.name)) out.set(r.tpk, r.name);
+    return out;
+  }, [threadIds, sealedReader.messages, rows]);
 
   // What to ask about: the user's groups, the user's own threads anywhere, and
   // the sealed threads they hold a key for. Thread roots are HISTORICAL --
   // written once and read forever -- so the opening burst is the whole answer;
   // the subscription stays open so a thread started meanwhile appears.
-  const scopeKey = `${groupIdsKey}|${meKey}|${threadIdsKey}`;
+  const scopeKey = `${groupIdsKey}|${meKey}|${threadIdsKey}|${membersKey}`;
   useEffect(() => {
     if (!subscribe || !isConnected) return;
     const filters: NDKFilter[] = [];
     if (groupIdsKey) filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], '#h': groupIdsKey.split(',') });
+    // Members' own once more by author: a relay caps what one question returns,
+    // and a stranger's flood must not use that up.
+    if (groupIdsKey && membersKey) {
+      filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], '#h': groupIdsKey.split(','), authors: membersKey.split(',') });
+    }
     if (meKey) filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], authors: [meKey] });
     if (threadIdsKey) filters.push({ kinds: [THREAD_KIND], '#d': threadIdsKey.split(',') });
     if (filters.length === 0) return;
@@ -200,7 +229,9 @@ export function useAllThreads(): UseAllThreadsReturn {
         });
       },
       onEose: () => setSettled(scopeKey),
-    });
+      // These name every member, chosen by the reader or not. Without a relay set
+      // NDK would connect to relays each of them picked.
+    }, { closeOnEose: false, relaySet: service?.getKnownRelaySet() });
     // A subscription that throws on creation would otherwise leave the view
     // spinning forever with nothing to explain it.
     if (!sub) {
@@ -212,7 +243,7 @@ export function useAllThreads(): UseAllThreadsReturn {
     // keyStore and me are read through meKey and the closure; a key held later
     // arrives with its hand-off, which changes threadIdsKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subscribe, isConnected, scopeKey]);
+  }, [subscribe, service, isConnected, scopeKey]);
 
   const comments = useMemo(
     () => (publicState.me === meKey ? [...publicState.comments.values()] : []),
@@ -257,7 +288,8 @@ export function useAllThreads(): UseAllThreadsReturn {
         );
       },
       onEose: () => setReplies({ key: repliesKey, state: 'ready' }),
-    });
+      // Names whoever started a thread; see above.
+    }, { closeOnEose: false, relaySet: service?.getKnownRelaySet() });
     if (!sub) {
       setReplies({ key: repliesKey, state: 'unreachable' });
       return;
@@ -272,28 +304,33 @@ export function useAllThreads(): UseAllThreadsReturn {
     };
     // me is read through meKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subscribe, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
+  }, [subscribe, service, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
 
   const publicThreads = useMemo(
-    () => foldPublicThreads(comments, publicState.me === meKey ? [...publicState.labels.values()] : []),
-    [comments, publicState, meKey],
+    () => foldPublicThreads(comments, publicState.me === meKey ? [...publicState.labels.values()] : [], membersOf),
+    [comments, publicState, meKey, membersOf],
   );
+
+  const labels = useMemo(() => sealedLabels(sealedReader.messages, rows), [sealedReader.messages, rows]);
+  // A label is gone from the relays in about two days; what it said is kept.
+  useEffect(() => keepStatuses(labels), [labels]);
 
   const privateThreads = useMemo(() => {
     const legacy = sealedState.me === meKey ? sealedState.messages : [];
     const wrapped = sealedReader.messages
-      .map((m) => acceptWrapped(m, { keyStore, threadIds }))
+      .map((m) => acceptWrapped(m, { keyStore, threadIds: titles }))
       .filter((m): m is StandaloneMessage => m !== null);
     const named = [...legacy, ...wrapped].map((m) => {
-      const name = threadIds.get(m.threadKey.slice('sealed:'.length));
+      const name = titles.get(m.threadKey.slice('sealed:'.length));
       return name ? { ...m, title: name } : m;
     });
     const reactions = sealedReader.messages.flatMap((m) => acceptWrappedReaction(m, { keyStore }) ?? []);
-    return groupStandalone(named).map((t) => ({
+    const live = groupStandalone(named).map((t) => ({
       ...t,
       reactions: reactions.filter((r) => r.threadKey === t.threadKey),
     }));
-  }, [sealedState, meKey, sealedReader.messages, keyStore, threadIds]);
+    return withQuietThreads(live, rows, labels);
+  }, [sealedState, meKey, sealedReader.messages, keyStore, titles, rows, labels]);
 
   // Nothing to ask about until groups resolve and someone is signed in, and
   // "no threads" then would be the same lie as every other empty-versus-
@@ -301,7 +338,9 @@ export function useAllThreads(): UseAllThreadsReturn {
   const somethingToAsk = Boolean(groupIdsKey || meKey || threadIdsKey);
   const isLoading = groupsLoading || (somethingToAsk && Boolean(isConnected) && settled !== scopeKey);
 
-  const publicReplies = replies?.key === repliesKey ? replies.state : 'loading';
+  // With no public threads there are no replies to wait for.
+  const nothingToRead = !allRootsKey && !isLoading;
+  const publicReplies = replies?.key === repliesKey ? replies.state : nothingToRead ? 'ready' : 'loading';
 
   return { publicThreads, privateThreads, groups, allAdminPubkeys, sealedReader, isLoading, publicReplies, error };
 }

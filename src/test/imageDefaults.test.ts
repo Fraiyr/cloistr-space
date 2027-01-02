@@ -23,6 +23,9 @@ describe('no production defaults in the image', () => {
     // Declared, because the entrypoint substitutes only variables that exist:
     // an unset one would be served as the literal "${CLOISTR_...}".
     const declared = [...dockerfile.matchAll(/(CLOISTR_[A-Z_]+)=(\S*)/g)].map((m) => [m[1], m[2]]);
-    expect(Object.fromEntries(declared)).toEqual(Object.fromEntries(used.map((name) => [name, '""'])));
+    // Not an address but a header's name. Empty, nginx would not start; enforcing the
+    // policy is for a deployment to decide, so the image only reports.
+    const notAnAddress: Record<string, string> = { CLOISTR_CSP_HEADER: '"Content-Security-Policy-Report-Only"' };
+    expect(Object.fromEntries(declared)).toEqual(Object.fromEntries(used.map((name) => [name, notAnAddress[name] ?? '""'])));
   });
 });

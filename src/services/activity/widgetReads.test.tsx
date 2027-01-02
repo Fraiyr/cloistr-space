@@ -44,7 +44,7 @@ const fileEvent = {
 };
 
 async function mounted() {
-  const hook = renderHook(() => useRecentFiles({ includeServices: false }));
+  const hook = renderHook(() => useRecentFiles({ checkStored: false }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1);
   });

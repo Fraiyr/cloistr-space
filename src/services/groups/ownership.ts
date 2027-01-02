@@ -104,6 +104,18 @@ export function extractOwnerPrefix(identifier: string): string | null {
 }
 
 /**
+ * Is this kind:39000, 39001 or 39002 about this project, and only this one?
+ *
+ * Relays index every `d` tag, so an event carrying two is found under both,
+ * while it can stand for one address only. Taken for either, someone's own
+ * project could speak for another. One `d` tag, and it is this one.
+ */
+export function isAboutProject(identifier: string, event: { tags: string[][] }): boolean {
+  const ids = event.tags.filter((t) => t[0] === 'd');
+  return ids.length === 1 && ids[0][1] === identifier;
+}
+
+/**
  * Build a pubkey-aware group identifier.
  *
  * Called by useGroupActions.createGroup; exported for tests. The random suffix
@@ -129,15 +141,29 @@ export function buildGroupIdentifier(name: string, creatorPubkey: string): strin
 /** The kind:39000 tag that signals an ownership transfer. */
 export const TRANSFER_TAG = 'transfer-to';
 
+const HEX_64 = /^[0-9a-f]{64}$/;
+
+/**
+ * What a new kind:39000 must take over from the one it replaces: everything the
+ * edit does not set. Leaving a tag out removes it, and a project without
+ * `private` is shown to everyone as public.
+ */
+export const carriedTags = (tags: string[][]): string[][] =>
+  tags.filter((t) => !['d', 'name', 'about', 'picture', TRANSFER_TAG].includes(t[0]));
+
 /** Guard against cycles or absurdly long chains in adversarial data. */
 const MAX_TRANSFER_DEPTH = 20;
 
 /**
  * The result of resolving group ownership.
  *
- * Two states:
+ * Three states:
  *   'owner'  — the chain resolved; ownerPubkey is the current owner.
  *   'legacy' — the d-tag does not embed a pubkey; ownership is unverifiable.
+ *   'unread' — the d-tag names its creator, but none of the creator's events
+ *              were among those read. Somebody owns it and we do not know who:
+ *              show nobody's lists and refuse every edit. Never treat it as
+ *              'legacy', whose lists are taken from anybody.
  *
  * 'legacy' is NOT a fallback to earliest-wins. Falling back would reintroduce
  * the timestamp-forgery attack for exactly the groups that cannot defend against
@@ -145,7 +171,8 @@ const MAX_TRANSFER_DEPTH = 20;
  */
 export type OwnershipResolution =
   | { status: 'owner'; ownerPubkey: string; fromTransfer: boolean }
-  | { status: 'legacy' };
+  | { status: 'legacy' }
+  | { status: 'unread' };
 
 /**
  * Resolve the current owner of a group.
@@ -155,21 +182,17 @@ export type OwnershipResolution =
  * events argument provides the set of kind:39000 events for this d-tag, used
  * to walk the transfer chain.
  *
- * Returns { status: 'legacy' } when:
- *   - The identifier does not embed a pubkey prefix (created before this scheme)
- *   - No event from a pubkey matching the prefix is found in events
- *     (the creator's event is not on this relay — treated as unresolvable)
- *
- * The second case should not occur for a properly created group, because
- * createGroup publishes kind:39000 immediately and kind:39000 is replaceable
- * (the creator's latest event always exists on the relay).
+ * An identifier made before this scheme is 'legacy'; one that names a creator
+ * whose events were not read is 'unread'. createGroup publishes a kind:39000 at
+ * once and the relay keeps the newest, so for a real project the second means
+ * the read fell short.
  */
 export function resolveOwnership(
   identifier: string,
   events: NDKEvent[]
 ): OwnershipResolution {
   const walk = walkOwnership(identifier, events);
-  if (!walk) return { status: 'legacy' };
+  if (!walk) return { status: extractOwnerPrefix(identifier) ? 'unread' : 'legacy' };
   return { status: 'owner', ownerPubkey: walk.owner, fromTransfer: walk.previous.length > 0 };
 }
 
@@ -210,35 +233,32 @@ function walkOwnership(
   // The creator's full pubkey (read from their event, confirmed by the prefix).
   const creatorPubkey = creatorEvents[0].pubkey;
 
-  // Walk the transfer chain from the creator forward.
+  // Walk the transfer chain from the creator forward. Each step is the LATEST
+  // event signed by whoever owns the group at that point, and only if it is
+  // dated after they came to own it: what someone published before is not a
+  // word about a project they had not been given. That also keeps a project that
+  // was handed back, or handed on twice, from following an old step again, and
+  // makes a cycle impossible, since every step is later than the last.
   let currentOwner = creatorPubkey;
+  let since = -1;
   const previous: PreviousOwner[] = [];
-  const visited = new Set<string>();
 
   for (let i = 0; i < MAX_TRANSFER_DEPTH; i++) {
-    if (visited.has(currentOwner)) break; // Cycle detected — stop here
-    visited.add(currentOwner);
-
-    // Among events from the current owner, the LATEST determines whether
-    // they have transferred. Created_at descending; higher event id as tiebreak
-    // (deterministic; the inverse of the genesis tiebreak because this asks
-    // "what is the most recent state?" rather than "what came first?").
-    const ownerEvents = events
-      .filter((e) => e.pubkey === currentOwner)
+    const [latest] = events
+      .filter((e) => e.pubkey === currentOwner && (e.created_at ?? 0) > since)
       .sort((a, b) => {
         const tDiff = (b.created_at ?? 0) - (a.created_at ?? 0);
         if (tDiff !== 0) return tDiff;
         return (b.id ?? '') > (a.id ?? '') ? 1 : -1;
       });
+    const successor = latest?.tags.find((t) => t[0] === TRANSFER_TAG)?.[1];
+    // Older versions published what was typed, an npub included. That names no
+    // key, so the project stays with whoever tried to hand it over.
+    if (!successor || !HEX_64.test(successor) || successor === currentOwner) break;
 
-    if (ownerEvents.length === 0) break;
-
-    const latest = ownerEvents[0];
-    const transferTag = latest.tags.find((t) => t[0] === TRANSFER_TAG && t[1]);
-    if (!transferTag) break;
-
-    previous.unshift({ owner: currentOwner, handedOverAt: latest.created_at ?? 0 });
-    currentOwner = transferTag[1];
+    since = latest.created_at ?? 0;
+    previous.unshift({ owner: currentOwner, handedOverAt: since });
+    currentOwner = successor;
   }
 
   return { owner: currentOwner, previous };

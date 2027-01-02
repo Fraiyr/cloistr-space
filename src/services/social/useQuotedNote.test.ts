@@ -14,6 +14,7 @@ interface FakeHandlers {
   onEose?: () => void;
 }
 
+const service = { getKnownRelaySet: () => 'known' };
 const subscribe = vi.fn((_filters: unknown, _opts: unknown, _handlers: FakeHandlers) => ({
   stop: vi.fn(),
 }));
@@ -22,13 +23,14 @@ vi.mock('@/services/nostr', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@/services/nostr');
   return {
     ...actual,
-    useNdk: () => ({ subscribe, isConnected: true }),
+    useNdk: () => ({ subscribe, isConnected: true, service }),
     subscribeOnce: (_sub: unknown, filters: unknown, handlers: FakeHandlers, opts: unknown) =>
       subscribe(filters, opts, handlers),
   };
 });
 
 const { useQuotedNote } = await import('./useQuotedNote');
+const { useContactsStore } = await import('@/stores/contactsStore');
 
 const NOTE_ID = 'e'.repeat(64);
 const sk = generateSecretKey();
@@ -102,11 +104,35 @@ describe('useQuotedNote', () => {
     expect(result.current.note).toBeNull();
   });
 
-  it('includes the author in the filter when known, for outbox routing', async () => {
-    const author = 'a'.repeat(64);
-    renderHook(() => useQuotedNote(NOTE_ID, [], author));
+  it.each([1059, 13, 4, 1111, 0])('never previews an event of kind %i: its content may be ciphertext', async (kind) => {
+    const { result } = renderHook(() => useQuotedNote(NOTE_ID));
     await waitFor(() => expect(subscribe).toHaveBeenCalled());
+    act(() => {
+      handlersOf().onEvent(finalizeEvent({ kind, created_at: 1, tags: [], content: 'AmCiphertext==' }, sk));
+      handlersOf().onEose?.();
+    });
+    expect(result.current).toMatchObject({ note: null, isLoading: false, notFound: false, unavailable: true });
+  });
 
-    expect(subscribe.mock.calls[0][0]).toEqual([{ ids: [NOTE_ID], authors: [author] }]);
+  it('asks once, however often the card around it redraws', async () => {
+    const { rerender } = renderHook(() => useQuotedNote(NOTE_ID));
+    await waitFor(() => expect(subscribe).toHaveBeenCalled());
+    act(() => handlersOf().onEvent(signedEvent()));
+    rerender();
+    rerender();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("looks on the author's own relays only when the reader follows them", async () => {
+    const author = 'a'.repeat(64);
+    renderHook(() => useQuotedNote(NOTE_ID, author));
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+    // Naming a stranger here would connect the reader to relays they picked.
+    expect(subscribe.mock.calls[0].slice(0, 2)).toEqual([[{ ids: [NOTE_ID] }], { relaySet: 'known' }]);
+
+    act(() => useContactsStore.setState({ contacts: new Map([[author, { pubkey: author, isFollowing: true }]]) as never }));
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(2));
+    expect(subscribe.mock.calls[1].slice(0, 2)).toEqual([[{ ids: [NOTE_ID], authors: [author] }], { relaySet: undefined }]);
+    useContactsStore.setState({ contacts: new Map() });
   });
 });

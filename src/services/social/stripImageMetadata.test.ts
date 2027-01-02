@@ -1,0 +1,68 @@
+/**
+ * @fileoverview No upload says where a photo was taken. The files below were
+ * made with a GPS position and the word SECRETPLACE in every place each format
+ * can hold it, including after the end of the picture.
+ */
+import { describe, it, expect } from 'vitest';
+import { stripImageMetadata } from './stripImageMetadata';
+
+const FILES = {
+  jpeg: '/9j/4AAQSkZJRgABAQAAAQABAAD/4QDiRXhpZgAATU0AKgAAAAgABAEOAAIAAAAMAAAAPgEQAAIAAAASAAAASgESAAMAAAABAAYAAIglAAQAAAABAAAAXAAAAABTRUNSRVRQTEFDRQBTRUNSRVRQTEFDRSBwaG9uZQAABQABAAIAAAACTgAAAAACAAUAAAADAAAAngADAAIAAAACVwAAAAAEAAUAAAADAAAAtgAdAAIAAAAMAAAAzgAAAAAAAAAzAAAAAQAAAB4AAAABAAAAAQAAAAEAAAAAAAAAAQAAAAcAAAABAAAAAQAAAAFTRUNSRVRQTEFDRQD//gANU0VDUkVUUExBQ0X/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAIAAwDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDwrwL+y3v8v/RP/Ha9y0f9lTNin+h/+O0UV/NVbOMZXd5yOnw34wzdYXSr0/rqf//ZU0VDUkVUUExBQ0UgdHJhaWxpbmcgdmlkZW8=',
+  progressive: '/9j/4AAQSkZJRgABAQAAAQABAAD/4QDiRXhpZgAATU0AKgAAAAgABAEOAAIAAAAMAAAAPgEQAAIAAAASAAAASgESAAMAAAABAAYAAIglAAQAAAABAAAAXAAAAABTRUNSRVRQTEFDRQBTRUNSRVRQTEFDRSBwaG9uZQAABQABAAIAAAACTgAAAAACAAUAAAADAAAAngADAAIAAAACVwAAAAAEAAUAAAADAAAAtgAdAAIAAAAMAAAAzgAAAAAAAAAzAAAAAQAAAB4AAAABAAAAAQAAAAEAAAAAAAAAAQAAAAcAAAABAAAAAQAAAAFTRUNSRVRQTEFDRQD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wgARCAAIAAwDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAVAQEBAAAAAAAAAAAAAAAAAAADB//aAAwDAQACEAMQAAABhLkmif/EABgQAAIDAAAAAAAAAAAAAAAAAAAGAwQi/9oACAEBAAEFAqKsQquP/8QAGREAAQUAAAAAAAAAAAAAAAAAAAQFBhMy/9oACAEDAQE/AY28K6tH/8QAGREAAQUAAAAAAAAAAAAAAAAAAgABAwQx/9oACAECAQE/ATuTHrr/xAAXEAEAAwAAAAAAAAAAAAAAAAAAASIy/9oACAEBAAY/Aoqw/8QAGBAAAgMAAAAAAAAAAAAAAAAAABEhwdH/2gAIAQEAAT8hdiQ6H//aAAwDAQACAAMAAAAQ/wD/xAAYEQACAwAAAAAAAAAAAAAAAAAAQQEh8P/aAAgBAwEBPxCDRcz/xAAWEQADAAAAAAAAAAAAAAAAAAAAARH/2gAIAQIBAT8QY0v/xAAVEAEBAAAAAAAAAAAAAAAAAAAAEf/aAAgBAQABPxAVUn//2Q==',
+  png: 'iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAFHRFWHRMb2NhdGlvbgBTRUNSRVRQTEFDRZiN3rYAAAAhaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAABTRUNSRVRQTEFDRcxMk+wAAADaZVhJZk1NACoAAAAIAAQBDgACAAAADAAAAD4BEAACAAAAEgAAAEoBEgADAAAAAQAGAACIJQAEAAAAAQAAAFwAAAAAU0VDUkVUUExBQ0UAU0VDUkVUUExBQ0UgcGhvbmUAAAUAAQACAAAAAk4AAAAAAgAFAAAAAwAAAJ4AAwACAAAAAlcAAAAABAAFAAAAAwAAALYAHQACAAAADAAAAM4AAAAAAAAAMwAAAAEAAAAeAAAAAQAAAAEAAAABAAAAAAAAAAEAAAAHAAAAAQAAAAEAAAABU0VDUkVUUExBQ0UAwH9XhAAAADRJREFUeJxjZGBgECGEWBjkGBgYGPEjuCImPAhZETMuhKaIBSvCVMSKibAqYkNDuBSxIyMA1JMCyB7Sm2sAAAAASUVORK5CYIJTRUNSRVRQTEFDRQ==',
+  webp: 'UklGRjoBAABXRUJQVlA4WAoAAAAMAAAACwAABwAAVlA4TCIAAAAvC8ABALkyRPQ/dhHR/wBhtlFJzp90rwMYigmICYDqYP0BRVhJRtoAAABNTQAqAAAACAAEAQ4AAgAAAAwAAAA+ARAAAgAAABIAAABKARIAAwAAAAEABgAAiCUABAAAAAEAAABcAAAAAFNFQ1JFVFBMQUNFAFNFQ1JFVFBMQUNFIHBob25lAAAFAAEAAgAAAAJOAAAAAAIABQAAAAMAAACeAAMAAgAAAAJXAAAAAAQABQAAAAMAAAC2AB0AAgAAAAwAAADOAAAAAAAAADMAAAABAAAAHgAAAAEAAAABAAAAAQAAAAAAAAABAAAABwAAAAEAAAABAAAAAVNFQ1JFVFBMQUNFAFhNUCAPAAAAU0VDUkVUUExBQ0UgeG1wAA==',
+  gif: 'R0lGODlhDAAIAIMAAL7DPr6WMHi0JDzDFArDAyiWCr5pIXhpFTxpCwppAr4tDr4AAHgeBjwtBQotASgAACH/C05FVFNDQVBFMi4wAwEAAAAh/gtTRUNSRVRQTEFDRQAh+QQACgAAACwAAAAADAAIAAAISAAfCBTIoOCCgwscOGjAsCADBRAVKGTYwGFEBQkSINh4oKOBjwYybkTQ8QBIAwVSphTAMoDLAAQIDJjJUgCAmwBizhxQEyeAgAAh+QQBCgAQACwAAAAADAAIAIO+wz6+ljB4tCQ8wxQKwwMolgq+aSF4aRU8aQsKaQK+LQ6+AAB4HgY8LQUKLQEoAAAIRwAXCFzAAAKEBwgRKliooCCEBhAdOGDY0CDEBhINaDRwwCCCjwkSbOToEWSCACgDCDBYoGVLADABrIQwoCYBAjFlGqw54GZAADs=',
+  webpanim: 'UklGRpACAABXRUJQVlA4WAoAAAAKAAAACwAABwAAQU5JTQYAAAAAAAAAAABBTk1GugAAAAAAAAAAAAsAAAcAAGQAAAJWUDhMogAAAC8LwAEA/yIQIJRI8B8oYiiU2rYN3Tcb/v9nNE3TNE3TNG3+Eyh4QeT9xN5H4r2k3kPm3eTeReGdlLyDsrdT8TaqDocBABCtomzbzbZt20ZE/wMgBCOQKDQGi8MDJEUzmCw2h8vjE6IkK5QqtUar0wumZTucLrfH6/MbYRQnkql0JpvLB2VVN5qtdqfb6xfjNC+Wq/Vmu9sP53U/nq/35/v7H0FOTUa6AAAAAAAAAAAACwAABwAAZAAAAFZQOEyiAAAALwvAAQD/IhAglEjwHyhiKJTatg3dNxv+/2c0TdM0TdM0bf4TKHhB5P3E3kfivaTeQ+bd5N5F4Z2UvIOyt1PxNqoOhwEAEK2ibNvNtm3bRkT/43FYDBqFRMAQCOB5XA6bxWTQFEnwdVqNWqVUyJIo6H1ej9vldNiWafhz2Uw6lUzEURjke91Ou9Vs1FVZ9HfbzXq1XMzTOOx/38/79Xzc13kcRVhJRuAAAABFeGlmAABNTQAqAAAACAAEAQ4AAgAAAAwAAAA+ARAAAgAAABIAAABKARIAAwAAAAEABgAAiCUABAAAAAEAAABcAAAAAFNFQ1JFVFBMQUNFAFNFQ1JFVFBMQUNFIHBob25lAAAFAAEAAgAAAAJOAAAAAAIABQAAAAMAAACeAAMAAgAAAAJXAAAAAAQABQAAAAMAAAC2AB0AAgAAAAwAAADOAAAAAAAAADMAAAABAAAAHgAAAAEAAAABAAAAAQAAAAAAAAABAAAABwAAAAEAAAABAAAAAVNFQ1JFVFBMQUNFAA==',
+};
+const bytes = (name: keyof typeof FILES) => Uint8Array.from(atob(FILES[name]), (c) => c.charCodeAt(0));
+const text = (b: Uint8Array) => Array.from(b, (c) => String.fromCharCode(c)).join('');
+
+describe('stripImageMetadata', () => {
+  it.each(Object.keys(FILES) as (keyof typeof FILES)[])('%s: nothing but the picture is left', (name) => {
+    const before = bytes(name);
+    expect(text(before)).toContain('SECRETPLACE');
+    const { bytes: after } = stripImageMetadata(before);
+    expect(text(after)).not.toContain('SECRETPLACE');
+    expect(text(after)).not.toMatch(/eXIf|EXIF|XMP|tEXt|iTXt/);
+    // Doing it again finds nothing more to take.
+    expect(stripImageMetadata(after).bytes).toEqual(after);
+  });
+
+  it.each(['jpeg', 'progressive'] as const)('%s: still says which way up the photo is, and only that', (name) => {
+    const after = text(stripImageMetadata(bytes(name)).bytes);
+    expect(after.split('Exif')).toHaveLength(2);
+    expect(after).toContain('\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06');
+  });
+
+  it('keeps an animation moving and looping', () => {
+    const after = text(stripImageMetadata(bytes('gif')).bytes);
+    expect(after).toContain('NETSCAPE2.0');
+    expect(after.split('\x21\xf9')).toHaveLength(3);
+    expect(text(stripImageMetadata(bytes('webpanim')).bytes).split('ANMF')).toHaveLength(3);
+  });
+
+  it('looks inside the frames of an animated WebP too', () => {
+    const t = (x: string) => [...x].map((c) => c.charCodeAt(0));
+    const le = (n: number) => [n & 255, (n >> 8) & 255, 0, 0];
+    const chunk = (name: string, d: number[]) => [...t(name), ...le(d.length), ...d, ...(d.length % 2 ? [0] : [])];
+    const frame = chunk('ANMF', [...new Array(16).fill(7), ...chunk('VP8L', [1, 2, 3]), ...chunk('EXIF', t('SECRETPLACE'))]);
+    const body = [...t('WEBP'), ...chunk('VP8X', new Array(10).fill(0)), ...frame, ...frame];
+    const { bytes: after } = stripImageMetadata(Uint8Array.from([...t('RIFF'), ...le(body.length), ...body]));
+    const kept = chunk('ANMF', [...new Array(16).fill(7), ...chunk('VP8L', [1, 2, 3])]);
+    const want = [...t('WEBP'), ...chunk('VP8X', new Array(10).fill(0)), ...kept, ...kept];
+    expect([...after]).toEqual([...t('RIFF'), ...le(want.length), ...want]);
+  });
+
+  it('goes by what the file is, not what it is called', () => {
+    expect(stripImageMetadata(bytes('png')).type).toBe('image/png');
+    expect(stripImageMetadata(bytes('webp')).type).toBe('image/webp');
+  });
+
+  it('refuses a file it cannot read to the end', () => {
+    for (const name of Object.keys(FILES) as (keyof typeof FILES)[]) {
+      expect(() => stripImageMetadata(bytes(name).subarray(0, 60))).toThrow();
+    }
+    expect(() => stripImageMetadata(new Uint8Array(10))).toThrow();
+    expect(() => stripImageMetadata(new Uint8Array())).toThrow();
+  });
+});

@@ -28,6 +28,8 @@ export interface BlobDescriptor {
   size: number;
   mimeType: string;
   uploaded: number;
+  /** True only when the server is known not to have held these bytes before. */
+  created?: boolean;
 }
 
 /** Upload progress, 0 to 1. */

@@ -1,4 +1,4 @@
-import { Page, Locator, expect } from '@playwright/test';
+import { type Page, type Locator, expect } from '@playwright/test';
 
 export class LoginPage {
   readonly page: Page;
@@ -10,6 +10,8 @@ export class LoginPage {
   readonly extensionLoginButton: Locator;
   readonly remoteSignerButton: Locator;
   readonly loadingSpinner: Locator;
+  readonly signInButton: Locator;
+  readonly newIdentityLink: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -37,6 +39,13 @@ export class LoginPage {
 
     // Loading spinner
     this.loadingSpinner = page.locator('.animate-spin');
+
+    // The page's own sign-in button; it opens @cloistr/ui's shared sign-in
+    // dialog. (The header has a separate "Sign In" button.)
+    this.signInButton = page.getByRole('button', { name: 'Sign in with Cloistr' });
+
+    // "New here? Get a Nostr identity at <signer>"
+    this.newIdentityLink = page.getByRole('link', { name: /signer\./i });
   }
 
   async goto() {

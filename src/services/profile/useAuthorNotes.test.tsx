@@ -9,9 +9,10 @@ const A = 'aa'.repeat(32);
 const B = 'bb'.repeat(32);
 const subs: { author: string; stop: ReturnType<typeof vi.fn>; h: { onEvent: (e: unknown) => void; onEose: () => void } }[] = [];
 const subscribe = vi.fn();
+const service = { getKnownRelaySet: () => 'known' };
 vi.mock('@/services/nostr', async (original) => ({
   ...(await original<object>()),
-  useNdk: () => ({ subscribe, isConnected: true }),
+  useNdk: () => ({ subscribe, isConnected: true, service }),
   subscribeStream: (_s: unknown, filters: { authors: string[] }[], h: never) => {
     const stop = vi.fn();
     subs.push({ author: filters[0].authors[0], stop, h });

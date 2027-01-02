@@ -13,44 +13,30 @@ test.describe('Authentication', () => {
     await loginPage.expectLoginPage();
   });
 
-  test('login page displays correctly', async ({ page, authHelper, loginPage }) => {
+  // The login page is a "Sign in with Cloistr" button over @cloistr/ui's
+  // shared sign-in dialog. (These three tests used to look for a private-key
+  // field, a key generator and an extension button, which the shared sign-in
+  // replaced; they had never run in a pipeline, so nobody saw them break.)
+  test('login page displays correctly', async ({ authHelper, loginPage }) => {
     await authHelper.mockUnauthenticatedState();
 
     await loginPage.goto();
 
-    // Verify login page elements
     await loginPage.expectLoginPage();
-
-    // Should have some form of authentication options
-    const hasPrivateKeyInput = await loginPage.privateKeyInput.count() > 0;
-    const hasExtensionButton = await loginPage.extensionLoginButton.count() > 0;
-    const hasGenerateButton = await loginPage.generateKeyButton.count() > 0;
-
-    // At least one authentication method should be available
-    expect(hasPrivateKeyInput || hasExtensionButton || hasGenerateButton).toBe(true);
+    await expect(loginPage.signInButton).toBeVisible();
+    await expect(loginPage.signInButton).toBeEnabled();
   });
 
-  test('private key login form works when available', async ({ page, authHelper, loginPage }) => {
+  test('sign-in button opens the shared sign-in dialog', async ({ page, authHelper, loginPage }) => {
     await authHelper.mockUnauthenticatedState();
 
     await loginPage.goto();
+    await loginPage.signInButton.click();
 
-    // Check if private key input exists
-    const hasPrivateKeyInput = await loginPage.privateKeyInput.count() > 0;
-
-    if (hasPrivateKeyInput) {
-      await expect(loginPage.privateKeyInput).toBeVisible();
-
-      // Test form interaction
-      await loginPage.privateKeyInput.fill('test-private-key');
-      await expect(loginPage.privateKeyInput).toHaveValue('test-private-key');
-
-      // Login button should be available
-      if (await loginPage.loginButton.count() > 0) {
-        await expect(loginPage.loginButton).toBeVisible();
-        await expect(loginPage.loginButton).toBeEnabled();
-      }
-    }
+    await expect(page.getByRole('heading', { name: 'Sign in or create an account' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Create an account' })).toBeVisible();
+    await expect(page.getByText('Other ways to sign in')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Close' })).toBeVisible();
   });
 
   test('extension login option works when available', async ({ page, authHelper, loginPage }) => {
@@ -69,10 +55,10 @@ test.describe('Authentication', () => {
       await page.addInitScript(() => {
         window.nostr = {
           async getPublicKey() {
-            return 'npub1mockextensionkey123456789';
+            throw new Error('Not allowed');
           },
-          async signEvent(event: any) {
-            return { ...event, sig: 'mock-extension-signature' };
+          async signEvent() {
+            throw new Error('Not allowed');
           }
         };
       });
@@ -85,24 +71,13 @@ test.describe('Authentication', () => {
     }
   });
 
-  test('key generation option works when available', async ({ page, authHelper, loginPage }) => {
+  test('new visitors are sent to the signer for an identity', async ({ authHelper, loginPage }) => {
     await authHelper.mockUnauthenticatedState();
 
     await loginPage.goto();
 
-    // Check if generate key option exists
-    const hasGenerateButton = await loginPage.generateKeyButton.count() > 0;
-
-    if (hasGenerateButton) {
-      await expect(loginPage.generateKeyButton).toBeVisible();
-      await expect(loginPage.generateKeyButton).toBeEnabled();
-
-      // Should be able to generate new key
-      await loginPage.generateKeyButton.click();
-
-      // May show generated key or start auth flow
-      await page.waitForTimeout(100);
-    }
+    await expect(loginPage.newIdentityLink).toBeVisible();
+    await expect(loginPage.newIdentityLink).toHaveAttribute('href', /^https:\/\/signer\./);
   });
 
   test('prevents access to protected routes without auth', async ({ page, authHelper }) => {
@@ -193,5 +168,17 @@ test.describe('Authentication', () => {
       // Should redirect to login after logout
       await authHelper.expectUnauthenticated();
     }
+  });
+
+  test('a page has one main area, and the skip link moves the keyboard to its content', async ({ page, authHelper }) => {
+    await authHelper.mockAuthenticatedState();
+    for (const path of ['/activity', '/projects', '/social', '/threads', '/profile']) {
+      await page.goto(path);
+      await expect(page.locator('#main-content')).toBeVisible();
+      await expect(page.getByRole('main')).toHaveCount(1);
+    }
+    await page.getByRole('link', { name: 'Skip to main content' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#main-content')).toBeFocused();
   });
 });
