@@ -209,10 +209,11 @@ export class SignerAdapter implements NDKSigner {
  */
 /** How long a read from the user's own relays may take before it counts as failed. */
 export const OWN_RELAY_READ_TIMEOUT_MS = 15_000;
-/** At once the first time, then slower; a relay that is down is not hammered. */
+/** A connection this old was no accident. */
 export const HOLDS_AFTER_MS = 30_000;
 /** How long the other relays may still add something about a project, once ours has answered. */
 export const OTHERS_WAIT_MS = 2000;
+/** At once the first time, then slower; a relay that is down is not hammered. */
 const RECONNECT_AFTER_MS = [250, 2000, 5000, 15_000, 30_000];
 
 export class NdkService {
@@ -771,9 +772,11 @@ export class NdkService {
     const others = this.getRelaySetFor(relaySet.relayUrls.map((u) => NdkService.normalizeUrl(u)).filter((u) => !this.projectRelays.includes(u)));
     const ours = this.home.ask(() => this.readOnce(this.getRelaySetFor([...this.projectRelays]), filterArray, undefined, true));
     // Once ours has answered, the others only add to it: one that is gone must not
-    // hold up every project for as long as anybody is waited for.
+    // hold up every project for as long as anybody is waited for. Not if ours never had
+    // the project: then all there is comes from them.
+    const ofLists = filterArray.some((f) => f.kinds?.some((k) => k >= 39000 && k <= 39003));
     const enough = ours.then(
-      ({ answer, asStranger }) => (answer.answeredBy > 0 && !asStranger ? new Promise<void>((r) => setTimeout(r, OTHERS_WAIT_MS)) : new Promise<void>(() => {})),
+      ({ answer, asStranger }) => (answer.answeredBy > 0 && !asStranger && (answer.events.length > 0 || !ofLists) ? new Promise<void>((r) => setTimeout(r, OTHERS_WAIT_MS)) : new Promise<void>(() => {})),
       () => new Promise<void>(() => {}),
     );
     const [home, rest] = await Promise.allSettled([
