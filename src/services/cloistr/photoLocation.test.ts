@@ -134,6 +134,7 @@ describe('by any sign of what it is', () => {
     ['called nothing in particular', file(SECRET.jpeg, 'home.jpg', octets)],
     ['with no telling name either', file(SECRET.jpeg, 'download', octets)],
     ['called a text', file(SECRET.jpeg, 'notes.txt', 'text/plain')],
+    ['that is a PNG, with no telling name', file(SECRET.png, 'download', octets)],
   ])('a photo %s is still looked into', async (_what, f) => expect((await checkPhoto(f)).kind).toBe('location'));
 
   it.each([

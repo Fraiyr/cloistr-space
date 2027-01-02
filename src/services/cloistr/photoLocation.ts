@@ -23,9 +23,10 @@ const PHOTO_NAME = /\.(jpe?g|png|webp|gif|heic|heif|avif|tiff?|dng|cr[23]|nef|ar
 const NOT_PHOTO = /^image\/(svg|bmp|x-icon|vnd\.microsoft\.icon)/;
 
 const VIDEO_NAME = /\.(mp4|m4v|mov|qt|3gp|3g2|mkv|webm|avi|mts|m2ts|insv|360)$/i;
-/** How a file begins: JPEG, PNG, GIF, TIFF and raw photos, WebP, then the iPhone's and newer formats. */
+/** How a file begins: JPEG, PNG, GIF, TIFF and raw photos, WebP, then the iPhone's and newer formats.
+ *  A browser reads "latin1" as Windows does, so bytes 80 to 9F are not what they seem. */
 // eslint-disable-next-line no-control-regex
-const PHOTO_BYTES = /^(\xff\xd8\xff|\x89PNG|GIF8|II\*\0|MM\0\*|RIFF.{4}WEBP|.{4}ftyp(hei|hev|mif1|msf1|avi))/s;
+const PHOTO_BYTES = /^(\xff\xd8\xff|.PNG|GIF8|II\*\0|MM\0\*|RIFF.{4}WEBP|.{4}ftyp(hei|hev|mif1|msf1|avi))/s;
 // eslint-disable-next-line no-control-regex
 const VIDEO_BYTES = /^(.{4}(ftyp(?!M4A)|moov|mdat|wide)|\x1a\x45\xdf\xa3|RIFF.{4}AVI )/s;
 
