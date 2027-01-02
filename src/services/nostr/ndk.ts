@@ -97,7 +97,11 @@ export class SignerAdapter implements NDKSigner {
   private cachedUser: NDKUser | null = null;
   private cachedPubkey: string | null = null;
 
-  constructor(signer: SignerInterface) {
+  constructor(
+    signer: SignerInterface,
+    /** Signing in to a relay was refused; NDK itself only logs that. */
+    private readonly onSignInRefused?: (relayUrl: string) => void,
+  ) {
     this.signer = signer;
   }
 
@@ -144,8 +148,12 @@ export class SignerAdapter implements NDKSigner {
       pubkey: event.pubkey,
     };
 
-    const signed = await this.signer.signEvent(unsigned);
-    return signed.sig;
+    try {
+      return (await this.signer.signEvent(unsigned)).sig;
+    } catch (err) {
+      if (unsigned.kind === 22242) this.onSignInRefused?.(unsigned.tags.find((t) => t[0] === 'relay')?.[1] ?? '');
+      throw err;
+    }
   }
 
   /**
@@ -264,9 +272,16 @@ export class NdkService {
           this.ndk.subscribe(
             [{ kinds: [39002 as number], '#d': ['knock'], limit: 1 }],
             { closeOnEose: true, groupable: false, relaySet: this.getRelaySetFor([...this.projectRelays]) },
-            { onEvent: () => {}, onEose: () => answered() },
+            {
+              onEvent: () => {},
+              // NDK can end a question no relay has answered.
+              onEose: (sub?: { eosesSeen?: Set<unknown> }) => {
+                if (sub?.eosesSeen?.size) answered();
+              },
+            },
           );
         }),
+      () => this.ndk.signer !== undefined,
     );
 
     // Initialize relay statuses
@@ -497,7 +512,10 @@ export class NdkService {
       }
     }
     if (signer) {
-      const adapter = new SignerAdapter(signer);
+      const adapter: SignerAdapter = new SignerAdapter(signer, (url) => {
+        // Not if somebody else has signed in meanwhile.
+        if (this.ndk.signer === adapter && this.projectRelays.includes(NdkService.normalizeUrl(url))) this.home.refused();
+      });
       this.ndk.signer = adapter;
       // Emit signer:ready for any pending auth flows
       this.ndk.emit('signer:ready', adapter);
@@ -665,12 +683,36 @@ export class NdkService {
     return events;
   }
 
+  /**
+   * About a project only Cloistr's relay counts as having answered, and only if it
+   * knew who asked: an older member list on another relay, taken for today's, would
+   * be written back over it. What others have is still returned, to be shown.
+   */
   private async readFrom(
     relaySet: NDKRelaySet | undefined,
     filters: NDKFilter | NDKFilter[],
   ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
-    if (asksForProject(filterArray)) await this.home.settled();
+    if (!relaySet || !asksForProject(filterArray)) return this.readOnce(relaySet, filterArray);
+
+    const others = this.getRelaySetFor(relaySet.relayUrls.map((u) => NdkService.normalizeUrl(u)).filter((u) => !this.projectRelays.includes(u)));
+    const [home, rest] = await Promise.allSettled([
+      this.home.ask(() => this.readOnce(this.getRelaySetFor([...this.projectRelays]), filterArray)),
+      others ? this.readOnce(others, filterArray) : Promise.reject(new Error('There are no others.')),
+    ]);
+    if (home.status === 'rejected' && rest.status === 'rejected') throw home.reason;
+    const events = new Map<string, NDKEvent>();
+    const elsewhere = rest.status === 'fulfilled' ? rest.value : { events: [], answeredBy: 0 };
+    const here = home.status === 'fulfilled' ? home.value.answer : { events: [], answeredBy: 0 };
+    for (const e of [...elsewhere.events, ...here.events]) events.set(e.id, e);
+    const counts = home.status === 'fulfilled' && !home.value.asStranger && here.answeredBy > 0;
+    return { events: [...events.values()], answeredBy: counts ? here.answeredBy + elsewhere.answeredBy : 0 };
+  }
+
+  private readOnce(
+    relaySet: NDKRelaySet | undefined,
+    filterArray: NDKFilter[],
+  ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     return new Promise((resolve, reject) => {
       const events = new Map<string, NDKEvent>();
       let settled = false;
@@ -706,16 +748,16 @@ export class NdkService {
   async probeRelays(urls: string[], filter: NDKFilter, timeoutMs?: number): Promise<RelayAnswer[]> {
     const subscribe = this.ndk.subscribe.bind(this.ndk) as unknown as ProbeSubscribe;
     const ofProject = asksForProject(filter);
-    if (ofProject) await this.home.settled();
     return Promise.all(
-      urls.map((url): Promise<RelayAnswer> =>
+      urls.map(async (url): Promise<RelayAnswer> => {
+        const probe = () => probeRelay(subscribe, url, filter as Record<string, unknown>, timeoutMs);
+        if (!ofProject || !this.projectRelays.includes(NdkService.normalizeUrl(url))) return probe();
         // Its "nothing" may be "nothing for a stranger". Taken for an answer, a
         // private project would look half-made, and finishing it would replace its
         // member list with one that holds the owner alone.
-        ofProject && NdkService.normalizeUrl(url) === this.projectRelays[0] && this.home.isUnknownToIt()
-          ? Promise.resolve({ url, status: 'failed', reason: 'Not signed in there.' })
-          : probeRelay(subscribe, url, filter as Record<string, unknown>, timeoutMs),
-      ),
+        const { answer, asStranger } = await this.home.ask(probe);
+        return asStranger ? { url, status: 'failed', reason: 'Not signed in there.' } : answer;
+      }),
     );
   }
 
@@ -749,37 +791,43 @@ export class NdkService {
     filters: NDKFilter | NDKFilter[]
   ): Promise<{ events: NDKEvent[]; unanswered: string[] }> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
-    if (asksForProject(filterArray)) await this.home.settled();
     const events = new Map<string, NDKEvent>();
     const unanswered: string[] = [];
+    const ask = (url: string) =>
+      new Promise<boolean>((resolve) => {
+        let sub: { stop(): void } | undefined;
+        let done = false;
+        const finish = (answered: boolean) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          sub?.stop();
+          resolve(answered);
+        };
+        const timer = setTimeout(() => finish(false), OWN_RELAY_READ_TIMEOUT_MS);
+        sub = this.ndk.subscribe(
+          filterArray,
+          { closeOnEose: false, groupable: false, relaySet: NDKRelaySet.fromRelayUrls([url], this.ndk) },
+          {
+            onEvent: (event: NDKEvent) => {
+              events.set(event.id, event);
+            },
+            // NDK can end a query no relay finished; that is not an answer.
+            onEose: (s: { eosesSeen: Set<unknown> }) => finish(s.eosesSeen.size > 0),
+          } as never
+        );
+        if (done) sub.stop();
+      });
+    const ofProject = asksForProject(filterArray);
     await Promise.all(
-      Array.from(this.ownUrlsFor(filterArray), (url) =>
-        new Promise<void>((resolve) => {
-          let sub: { stop(): void } | undefined;
-          let done = false;
-          const finish = (answered: boolean) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            if (!answered) unanswered.push(url);
-            sub?.stop();
-            resolve();
-          };
-          const timer = setTimeout(() => finish(false), OWN_RELAY_READ_TIMEOUT_MS);
-          sub = this.ndk.subscribe(
-            filterArray,
-            { closeOnEose: false, groupable: false, relaySet: NDKRelaySet.fromRelayUrls([url], this.ndk) },
-            {
-              onEvent: (event: NDKEvent) => {
-                events.set(event.id, event);
-              },
-              // NDK can end a query no relay finished; that is not an answer.
-              onEose: (s: { eosesSeen: Set<unknown> }) => finish(s.eosesSeen.size > 0),
-            } as never
-          );
-          if (done) sub.stop();
-        })
-      )
+      this.ownUrlsFor(filterArray).map(async (url) => {
+        if (!ofProject || !this.projectRelays.includes(url)) {
+          if (!(await ask(url))) unanswered.push(url);
+          return;
+        }
+        const { answer, asStranger } = await this.home.ask(() => ask(url));
+        if (!answer || asStranger) unanswered.push(url);
+      }),
     );
     return { events: [...events.values()], unanswered };
   }
