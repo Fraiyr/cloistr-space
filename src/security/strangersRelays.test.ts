@@ -33,6 +33,7 @@ const CHOSEN: Record<string, string> = {
   '/src/services/profile/useProfile.ts': 'the reader',
   '/src/services/social/emojiListService.ts': 'the reader',
   '/src/services/social/feedPrefs.ts': 'the reader',
+  '/src/services/social/useListEngagement.ts': 'the reader, on a relay set it names',
   '/src/services/social/useFeed.ts': 'the reader and people they follow; web of trust names its relays (needsExplicitRelays)',
   '/src/services/social/useWotAuthors.ts': 'a list of people it hands on, not a question',
   '/src/services/social/wotGraph.ts': "follow lists, over the reader's own relays (RelayClient.read)",
