@@ -9,7 +9,7 @@ import { NDKRelaySet, type NDKEvent, type NDKFilter } from '@nostr-dev-kit/ndk';
 import type { SignerInterface } from '@cloistr/auth';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event, type UnsignedEvent } from 'nostr-tools';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { NdkService } from './ndk';
 import { checkProjectSetup } from '../groups/projectSetup';
 
@@ -408,12 +408,14 @@ it.each([['one of the person’s own', true], ['one found on the way', false]])(
     return log;
   };
   ask();
-  await sleep(1500);
-  expect(other.signedIn).toContain(member);
+  // The sign-in, not the clock: a busy machine takes its time.
+  await vi.waitFor(() => expect(other.signedIn).toContain(member), 10_000);
+  await sleep(300); // and the other connection's, if there is one
   other.signedIn.length = 0;
   service.setSigner(signer(strangerSk, 50));
   const log = ask();
-  await sleep(2500);
+  await vi.waitFor(() => expect(other.signedIn).toContain(getPublicKey(strangerSk)), 10_000);
+  await sleep(1000); // long enough for something wrong to come after it
   expect([...new Set(other.signedIn)]).toEqual([getPublicKey(strangerSk)]); // on one connection or two
   expect(log).toEqual([]);
-}, 20_000);
+}, 30_000);
