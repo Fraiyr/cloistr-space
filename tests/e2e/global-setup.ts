@@ -1,7 +1,8 @@
 /**
  * global-setup.ts — Playwright global setup for authenticated-production tests.
  *
- * Runs once before all test projects. When the credential file is absent or
+ * Runs once before all test projects, and does something only with
+ * PLAYWRIGHT_PRODUCTION set. When the credential file is absent or
  * the signer API is unreachable, exits cleanly — unauthenticated tests don't
  * read the fixture so they are unaffected.
  *
@@ -50,6 +51,10 @@ function generateClientKeypair(): { secretKey: string; pubkey: string } {
 }
 
 export default async function globalSetup(): Promise<void> {
+  // Only the production run uses this session. Every other run would sign the shared
+  // test account in to the real signer for nothing.
+  if (!process.env.PLAYWRIGHT_PRODUCTION) return;
+
   if (!existsSync(CRED_PATH)) {
     console.log('[global-setup] Credential file not found — skipping auth fixture');
     return;

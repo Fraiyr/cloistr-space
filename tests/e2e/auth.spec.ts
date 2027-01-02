@@ -33,10 +33,9 @@ test.describe('Authentication', () => {
     await loginPage.goto();
     await loginPage.signInButton.click();
 
-    // @cloistr/ui's LoginModal has no role="dialog" (reported to cloistr-ui),
-    // so it is found by its heading and its options.
-    await expect(page.getByRole('heading', { name: 'Sign In', level: 2 })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Other login methods' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in or create an account' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Create an account' })).toBeVisible();
+    await expect(page.getByText('Other ways to sign in')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Close' })).toBeVisible();
   });
 
@@ -169,5 +168,17 @@ test.describe('Authentication', () => {
       // Should redirect to login after logout
       await authHelper.expectUnauthenticated();
     }
+  });
+
+  test('a page has one main area, and the skip link moves the keyboard to its content', async ({ page, authHelper }) => {
+    await authHelper.mockAuthenticatedState();
+    for (const path of ['/activity', '/projects', '/social', '/threads', '/profile']) {
+      await page.goto(path);
+      await expect(page.locator('#main-content')).toBeVisible();
+      await expect(page.getByRole('main')).toHaveCount(1);
+    }
+    await page.getByRole('link', { name: 'Skip to main content' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#main-content')).toBeFocused();
   });
 });

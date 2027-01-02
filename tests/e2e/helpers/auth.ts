@@ -9,6 +9,8 @@ export class AuthHelper {
 
   static readonly MOCK_PUBKEY = getPublicKey(KEY);
 
+  private canSign = false;
+
   constructor(page: Page) {
     this.page = page;
   }
@@ -20,7 +22,18 @@ export class AuthHelper {
   async mockAuthenticatedState() {
     const mockPubkey = AuthHelper.MOCK_PUBKEY;
 
-    await this.page.exposeFunction('__signForTest', (event: EventTemplate) => finalizeEvent(event, KEY));
+    if (!this.canSign) {
+      this.canSign = true;
+      await this.page.exposeFunction('__signForTest', (event: EventTemplate) => finalizeEvent(event, KEY));
+      // What it signs is valid, so no real relay may get it: one that has nothing and keeps nothing.
+      await this.page.routeWebSocket((url) => url.hostname !== 'localhost', (ws) =>
+        ws.onMessage((raw) => {
+          const [type, what] = JSON.parse(String(raw));
+          if (type === 'REQ') ws.send(JSON.stringify(['EOSE', what]));
+          if (type === 'EVENT') ws.send(JSON.stringify(['OK', what.id, true, '']));
+        })
+      );
+    }
     await this.page.addInitScript((pubkey) => {
       // Mock window.nostr FIRST (before app loads)
       // This is what connectNip07() from collab-common checks
