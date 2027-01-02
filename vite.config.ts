@@ -44,6 +44,10 @@ export default defineConfig({
   resolve: {
     dedupe: ['react', 'react-dom', '@cloistr/auth'],
     alias: {
+      // tseep (the event library inside NDK) builds functions with eval, which the
+      // page's Content-Security-Policy does not allow. ee-safe is tseep's own
+      // version without eval, with the same methods.
+      tseep: 'tseep/lib/ee-safe',
       '@': path.resolve(__dirname, './src'),
       '@components': path.resolve(__dirname, './src/components'),
       '@hooks': path.resolve(__dirname, './src/hooks'),
