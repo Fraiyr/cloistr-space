@@ -47,6 +47,7 @@ export function PostComposer({ onPosted }: { onPosted: () => void }) {
 
   const send = async () => {
     if (disabled || (!text.trim() && pictures.length === 0)) return;
+    setRefused(null);
     try {
       await post(text, {
         media: pictures.map((p) => p.file),
@@ -57,7 +58,6 @@ export function PostComposer({ onPosted }: { onPosted: () => void }) {
     }
     setText('');
     setPictures([]);
-    setRefused(null);
     onPosted();
   };
 
@@ -97,9 +97,9 @@ export function PostComposer({ onPosted }: { onPosted: () => void }) {
           ))}
         </ul>
       )}
-      {(error ?? refused) && (
+      {(refused ?? error) && (
         <p role="alert" className="mt-2 text-sm text-cloistr-error">
-          {error ?? refused}
+          {refused ?? error}
         </p>
       )}
       <div className="mt-3 flex items-center justify-between">

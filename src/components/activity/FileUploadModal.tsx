@@ -27,6 +27,8 @@ export function FileUploadModal({
   const toast = useToast();
   const [isDragging, setIsDragging] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  /** Dropped together with it, and not taken. */
+  const [leftOut, setLeftOut] = useState(0);
   const check = usePhotoCheck(selectedFile);
   const [keepOriginalOf, setKeepOriginalOf] = useState<File | null>(null);
   // The choice is for one file: the next one starts from the safe default.
@@ -102,6 +104,7 @@ export function FileUploadModal({
     const files = e.dataTransfer.files;
     if (files.length > 0) {
       setSelectedFile(files[0]);
+      setLeftOut(files.length - 1);
     }
   }, []);
 
@@ -109,6 +112,7 @@ export function FileUploadModal({
     const files = e.target.files;
     if (files && files.length > 0) {
       setSelectedFile(files[0]);
+      setLeftOut(0);
     }
   }, []);
 
@@ -251,6 +255,12 @@ export function FileUploadModal({
           )}
         </div>
 
+        {selectedFile && leftOut > 0 && (
+          <p role="status" className="mb-4 text-sm text-cloistr-warning">
+            Only &ldquo;{selectedFile.name}&rdquo; was taken: one file at a time here. {leftOut === 1 ? 'The other one was' : `The other ${leftOut} were`} left out.
+          </p>
+        )}
+
         <PhotoLocationNotice
           check={check}
           keepOriginal={keepOriginal}
@@ -295,7 +305,7 @@ export function FileUploadModal({
             disabled={!check || isUploading}
             className="rounded-md bg-cloistr-primary px-4 py-2 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90 disabled:opacity-50"
           >
-            {isUploading ? 'Uploading...' : check?.kind === 'unknown' ? 'Upload anyway' : 'Upload'}
+            {isUploading ? 'Uploading...' : check?.kind === 'unknown' || check?.kind === 'stays' ? 'Upload anyway' : 'Upload'}
           </button>
         </div>
       </div>

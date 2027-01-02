@@ -14,6 +14,7 @@ interface Props {
 
 export function PhotoLocationNotice({ check, keepOriginal, onKeepOriginal, disabled }: Props) {
   if (!check || check.kind === 'fine') return null;
+  const thing = 'what' in check && check.what ? check.what : 'photo';
   return (
     <div
       role="status"
@@ -21,8 +22,13 @@ export function PhotoLocationNotice({ check, keepOriginal, onKeepOriginal, disab
     >
       {check.kind === 'unknown' ? (
         <p>
-          Space could not check whether this photo says where it was taken. Anyone with the file&apos;s address can open it,
-          so upload it only if that is all right.
+          Space could not check whether this {thing} says where it was {thing === 'photo' ? 'taken' : 'recorded'}. Anyone with
+          the file&apos;s address can open it, so upload it only if that is all right.
+        </p>
+      ) : check.kind === 'stays' ? (
+        <p>
+          This {thing} says where it was recorded, and Space cannot remove that. Anyone with the file&apos;s address will be
+          able to see it, so upload it only if that is all right.
         </p>
       ) : (
         <>

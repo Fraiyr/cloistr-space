@@ -4,7 +4,7 @@
  */
 
 import { OwnServerImage } from '@/components/common/OwnServerImage';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { useGroupFiles, type GroupFile } from '@/services/groups/useGroupFiles';
 import { useFileUpload } from '@/services/cloistr/useFileUpload';
 import { checkPhoto, type PhotoCheck } from '@/services/cloistr/photoLocation';
@@ -23,34 +23,56 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
   const { upload, isUploading } = useFileUpload();
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // A photo waiting for a decision; every other file goes up as soon as it is chosen.
-  const [asking, setAsking] = useState<{ file: File; check: PhotoCheck } | null>(null);
+  // One after the other, in the order chosen: each is looked at, and one that says
+  // where it was made waits for a decision. None is dropped for another.
+  const waiting = useRef<File[]>([]);
+  const running = useRef(false);
+  const [left, setLeft] = useState(0);
+  const [asking, setAsking] = useState<{ file: File; check: PhotoCheck; answer: (upload: boolean, keep: boolean) => void } | null>(null);
   const [keepOriginal, setKeepOriginal] = useState(false);
 
-  const send = useCallback(async (file: File, keep: boolean) => {
-    setUploadError(null);
-    // Upload with h-tag for group association. Null means it failed.
-    const done = await upload(file, { publishMetadata: true, groupId, keepOriginal: keep });
-    if (!done) {
-      setUploadError(`"${file.name}" was not uploaded. Try again.`);
-      return;
+  const work = useCallback(async () => {
+    if (running.current) return;
+    running.current = true;
+    const failed: string[] = [];
+    for (let file = waiting.current.shift(); file; file = waiting.current.shift()) {
+      const next = file;
+      setLeft(waiting.current.length);
+      const check = await checkPhoto(next);
+      let keep = false;
+      if (check.kind !== 'fine') {
+        setKeepOriginal(false);
+        const decided = await new Promise<{ upload: boolean; keep: boolean }>((answer) =>
+          setAsking({ file: next, check, answer: (upload, keepIt) => answer({ upload, keep: keepIt }) }),
+        );
+        if (!decided.upload) {
+          setAsking(null);
+          continue;
+        }
+        keep = decided.keep;
+      }
+      // Upload with h-tag for group association. Null means it failed.
+      const done = await upload(next, { publishMetadata: true, groupId, keepOriginal: keep });
+      setAsking(null);
+      if (done) refresh();
+      else {
+        failed.push(next.name);
+        setUploadError(`${failed.map((name) => `"${name}"`).join(', ')} ${failed.length > 1 ? 'were' : 'was'} not uploaded. Try again.`);
+      }
     }
-    setAsking(null);
-    refresh();
+    running.current = false;
   }, [upload, groupId, refresh]);
 
-  const handleFileSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const chosen = [...(e.target.files ?? [])];
     // Reset input, so the same file can be chosen again
     e.target.value = '';
-    if (!file) return;
-
-    setAsking(null);
-    setKeepOriginal(false);
-    const check = await checkPhoto(file);
-    if (check.kind === 'fine') await send(file, false);
-    else setAsking({ file, check });
-  }, [send]);
+    if (chosen.length === 0) return;
+    if (!running.current) setUploadError(null);
+    waiting.current.push(...chosen);
+    setLeft(waiting.current.length);
+    void work();
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -60,6 +82,7 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
         <label className="cursor-pointer rounded-lg bg-cloistr-primary px-3 py-1.5 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90">
           <input
             type="file"
+            multiple
             className="hidden"
             onChange={handleFileSelect}
             disabled={isUploading}
@@ -77,6 +100,7 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
       {asking && (
         <div className="border-b border-cloistr-light/10 px-4 pt-3">
           <p className="mb-2 truncate text-sm font-medium text-cloistr-light">{asking.file.name}</p>
+          {left > 0 && <p className="mb-2 text-xs text-cloistr-light/60">{left === 1 ? 'One more file' : `${left} more files`} after this one.</p>}
           <PhotoLocationNotice
             check={asking.check}
             keepOriginal={keepOriginal}
@@ -85,18 +109,18 @@ export function GroupFiles({ groupId }: GroupFilesProps) {
           />
           <div className="mb-3 flex justify-end gap-3">
             <button
-              onClick={() => setAsking(null)}
+              onClick={() => asking.answer(false, false)}
               disabled={isUploading}
               className="min-h-[44px] rounded-md border border-cloistr-light/20 px-4 text-sm text-cloistr-light disabled:opacity-50"
             >
               Cancel
             </button>
             <button
-              onClick={() => void send(asking.file, keepOriginal)}
+              onClick={() => asking.answer(true, keepOriginal)}
               disabled={isUploading}
               className="min-h-[44px] rounded-md bg-cloistr-primary px-4 text-sm font-medium text-cloistr-primary-fg disabled:opacity-50"
             >
-              {asking.check.kind === 'unknown' ? 'Upload anyway' : 'Upload photo'}
+              {asking.check.kind === 'location' ? 'Upload photo' : 'Upload anyway'}
             </button>
           </div>
         </div>

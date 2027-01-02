@@ -54,3 +54,68 @@ describe('checkPhoto', () => {
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+const t = (s: string) => [...s].map((c) => c.charCodeAt(0));
+const u32 = (n: number) => [(n >>> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255];
+
+describe('a PNG with its details written out as digits', () => {
+  const chunk = (type: string, data: number[]) => [...u32(data.length), ...t(type), ...data, 0, 0, 0, 0];
+  const png = (data: number[]) =>
+    new File([Uint8Array.from([0x89, ...t('PNG\r\n\x1a\n'), ...chunk('IHDR', new Array(13).fill(1)), ...chunk('tEXt', data), ...chunk('IEND', [])])], 'a.png', { type: 'image/png' });
+  const written = (name: string, bytes: number[], length = bytes.length) =>
+    t(`Raw profile type ${name}\0\n${name}\n      ${length}\n${bytes.map((b) => b.toString(16).padStart(2, '0')).join('').replace(/(.{72})/g, '$1\n')}\n`);
+  // Big-endian TIFF: one entry pointing at a GPS list that holds a latitude.
+  const entry = (tag: number, value: number) => [tag >> 8, tag & 255, 0, 4, 0, 0, 0, 1, ...u32(value)];
+  const exif = (tag: number) => [...t('Exif\0\0MM'), 0, 42, ...u32(8), 0, 1, ...entry(tag, 26), ...u32(0), 0, 1, ...entry(2, 0), ...u32(0)];
+
+  it.each([
+    ['a place', written('exif', exif(0x8825)), 'location'],
+    ['a place in XMP', written('xmp', t('<x exif:GPSLatitude="48,51N"/>')), 'location'],
+    ['a city in the press format', written('iptc', [0x1c, 2, 0x5a, 0, 5, ...t('Paris')]), 'location'],
+    ['details without a place', written('exif', exif(0x0110)), 'fine'],
+    ['something cut short', written('exif', exif(0x8825), 900), 'unknown'],
+    ['something that is not digits', t('Raw profile type exif\0 what?'), 'unknown'],
+  ])('%s', async (_what, data, kind) => expect((await checkPhoto(png(data))).kind).toBe(kind));
+});
+
+describe('videos and voice memos', () => {
+  const box = (type: string, data: number[]) => [...u32(data.length + 8), ...t(type), ...data];
+  const ftyp = box('ftyp', t('isom0000isom'));
+  const track = (handler: string) => box('trak', box('hdlr', [...new Array(8).fill(0), ...t(handler), ...new Array(12).fill(0)]));
+  const film = (moov: number[], { type = 'video/mp4', name = 'a.mp4', footage = t('\xa9xyz+48.8583GPSLatitude') } = {}) =>
+    new File([Uint8Array.from([...ftyp, ...box('mdat', footage), ...box('moov', [...track('vide'), ...moov])])], name, { type });
+
+  it.each([
+    ['the place an iPhone writes', film(box('meta', t('com.apple.quicktime.location.ISO6709+48.8583+002.2945/')))],
+    ['the place Android writes', film(box('udta', box('\xa9xyz', [0, 18, 0x15, 0xc7, ...t('+48.8583+002.2945/')])))],
+    ['the place a 3GP holds', film(box('udta', box('loci', [0, 0, 0, 0, ...t('home')])), { type: 'video/3gpp', name: 'a.3gp' })],
+    ['a track of positions', film(box('stsd', box('gpmd', [0, 0])))],
+    ['a place in a preview picture', film(box('udta', [...photoBytes(SECRET.jpeg)]))],
+    ['the same without a type from the browser', film(box('udta', box('\xa9xyz', t('+48'))), { type: '', name: 'a.MOV' })],
+  ])('finds %s, and cannot take it out', async (_what, file) => expect(await checkPhoto(file)).toEqual({ kind: 'stays', what: 'video' }));
+
+  it('finds it in a voice memo', async () =>
+    expect(await checkPhoto(film(box('udta', box('\xa9xyz', t('+48'))), { type: 'audio/x-m4a', name: 'a.m4a' }))).toEqual({ kind: 'stays', what: 'recording' }));
+
+  it('asks nothing about a video that names no place, whatever the footage looks like', async () => expect(await checkPhoto(film([]))).toEqual({ kind: 'fine' }));
+
+  it.each([
+    ['running text, where drones write their position', film(track('sbtl'))],
+    ['a kind Space cannot read', new File(['\x1a\x45\xdf\xa3webm....'], 'a.webm', { type: 'video/webm' })],
+    ['half a video', new File([Uint8Array.from([...ftyp, ...box('mdat', new Array(50).fill(1)).slice(0, 30)])], 'a.mp4', { type: 'video/mp4' })],
+    ['one without a description', new File([Uint8Array.from([...ftyp, ...box('mdat', [1])])], 'a.mp4', { type: 'video/mp4' })],
+    ['an empty file', new File([], 'a.mp4', { type: 'video/mp4' })],
+  ])('does not know for %s', async (_what, file) => expect(await checkPhoto(file)).toEqual({ kind: 'unknown', what: 'video' }));
+
+  it('never reads the footage', async () => {
+    const file = film([], { footage: new Array(5000).fill(1) });
+    const read: number[] = [];
+    const slice = file.slice.bind(file);
+    file.slice = (a = 0, b = 0) => {
+      read.push(b - a);
+      return slice(a, b);
+    };
+    expect(await checkPhoto(file)).toEqual({ kind: 'fine' });
+    expect(Math.max(...read)).toBeLessThan(200);
+  });
+});

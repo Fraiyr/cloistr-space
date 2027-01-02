@@ -99,3 +99,52 @@ it("says when a project's upload failed", async () => {
   fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'a.pdf', { type: 'application/pdf' })] } });
   expect(await screen.findByText(/"a.pdf" was not uploaded/)).toBeInTheDocument();
 });
+
+it('a video that says where it was recorded is asked about, and goes up only as it is', async () => {
+  const t = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  const box = (type: string, data: number[]) => [0, 0, 0, data.length + 8, ...t(type), ...data];
+  const film = new File([Uint8Array.from([...box('ftyp', t('isom')), ...box('moov', box('\xa9xyz', t('+48.8')))])], 'party.mp4', { type: 'video/mp4' });
+  const { container } = render(<GroupFiles groupId="g" />);
+  fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [film] } });
+  expect(await screen.findByText(/This video says where it was recorded, and Space cannot remove that/)).toBeInTheDocument();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(blossomUpload).not.toHaveBeenCalled();
+  fireEvent.click(await button(/^Upload anyway$/));
+  await waitFor(() => expect(sent()).toBe(film));
+});
+
+describe("several files in a project's Files tab", () => {
+  const doc = (name: string) => new File(['x'], name, { type: 'text/plain' });
+  const names = () => blossomUpload.mock.calls.map((c) => (c[1] as File).name);
+
+  it('takes every one, in order, and asks about each photo that needs it', async () => {
+    const { container } = render(<GroupFiles groupId="g" />);
+    const input = container.querySelector('input[type=file]')!;
+    fireEvent.change(input, { target: { files: [doc('1.txt'), photo(SECRET.jpeg), doc('3.txt')] } });
+    fireEvent.change(input, { target: { files: [heic()] } }); // chosen while the first are being looked at
+    expect(await screen.findByText('home.jpg')).toBeInTheDocument();
+    expect(screen.getByText('2 more files after this one.')).toBeInTheDocument();
+    expect(names()).toEqual(['1.txt']);
+    fireEvent.click(await button(/^Upload photo$/));
+    expect(await screen.findByText('home.heic')).toBeInTheDocument();
+    expect(names()).toEqual(['1.txt', 'home.jpg', '3.txt']);
+    fireEvent.click(await button(/^Cancel$/));
+    await waitFor(() => expect(screen.queryByText('home.heic')).toBeNull());
+    expect(names()).toHaveLength(3);
+  });
+
+  it('goes on after one that failed, and names it', async () => {
+    blossomUpload.mockRejectedValueOnce(new Error('refused'));
+    const { container } = render(<GroupFiles groupId="g" />);
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [doc('1.txt'), doc('2.txt')] } });
+    expect(await screen.findByText(/"1.txt" was not uploaded/)).toBeInTheDocument();
+    await waitFor(() => expect(names()).toEqual(['1.txt', '2.txt']));
+  });
+});
+
+it('the upload window says that of several dropped files it took one', async () => {
+  render(<FileUploadModal isOpen onClose={() => {}} />);
+  const zone = screen.getByText(/Drop a file here/).closest('[role=button]')!;
+  fireEvent.drop(zone, { dataTransfer: { files: [new File(['x'], 'a.txt', { type: 'text/plain' }), new File(['x'], 'b.txt'), new File(['x'], 'c.txt')] } });
+  expect(await screen.findByText(/Only .a\.txt. was taken: one file at a time here. The other 2 were left out/)).toBeInTheDocument();
+});

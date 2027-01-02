@@ -69,6 +69,19 @@ it('keeps text and pictures, and posts nothing, when one upload fails', async ()
   expect(screen.getByPlaceholderText(/on your mind/)).toHaveValue('look');
 });
 
+it('says what happened last: too many pictures after a failed post', async () => {
+  choose(...[1, 2, 3, 4].map((n) => png(`${n}.png`)));
+  await screen.findByText('4.png');
+  world.upload.mockRejectedValueOnce(new Error('offline'));
+  post();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was posted');
+  choose(png('5.png'));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('A post can have 4 pictures.'));
+  world.upload.mockRejectedValueOnce(new Error('offline'));
+  post();
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Nothing was posted'));
+});
+
 it('takes four, says so about a fifth, and lets one be removed', async () => {
   choose(...[1, 2, 3, 4, 5].map((n) => png(`${n}.png`)));
   expect(await screen.findByRole('alert')).toHaveTextContent('A post can have 4 pictures.');
