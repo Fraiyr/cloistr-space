@@ -15,11 +15,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useHeadlessAdapters } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
-import { parseDirectEmoji, type EmojiEntry } from './emojiSets';
+import { parseDirectEmoji, parseEmojiSetInput, parseSetCoordinates, type EmojiEntry, type SetCoordinate, type SetInputResult } from './emojiSets';
 import {
   readEmojiList,
   addUnicodeEmoji,
   addCustomEmoji,
+  addUploadedEmoji,
+  addEmojiSet,
+  removeEmojiSet,
   removeEmojiEntry,
   moveEmojiEntry,
   REFUSAL_MESSAGE,
@@ -28,6 +31,8 @@ import {
 
 interface UseEmojiListEditorReturn {
   entries: EmojiEntry[];
+  /** Sets by other people that the list points at. */
+  sets: SetCoordinate[];
   isLoading: boolean;
   /** True only when the initial read itself failed -- not "list is empty." */
   loadFailed: boolean;
@@ -37,6 +42,10 @@ interface UseEmojiListEditorReturn {
   reload: () => void;
   addUnicode: (native: string, shortcode: string) => Promise<void>;
   addCustom: (shortcode: string, url: string) => Promise<void>;
+  /** Resolves to whether it was saved. */
+  addUploaded: (shortcode: string, file: File) => Promise<boolean>;
+  addSet: (raw: string) => Promise<void>;
+  removeSet: (coord: SetCoordinate) => Promise<void>;
   remove: (shortcode: string) => Promise<void>;
   moveUp: (shortcode: string) => Promise<void>;
   moveDown: (shortcode: string) => Promise<void>;
@@ -48,6 +57,7 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
   const { pubkey } = useAuthStore();
 
   const [entries, setEntries] = useState<EmojiEntry[]>([]);
+  const [sets, setSets] = useState<SetCoordinate[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
@@ -73,6 +83,7 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
         }
         setLoadFailed(false);
         setEntries(parseDirectEmoji(read.tags));
+        setSets(parseSetCoordinates(read.tags));
       })
       .finally(() => setIsLoading(false));
   }, [relay, pubkey]);
@@ -82,7 +93,7 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
   }, [load]);
 
   const run = useCallback(
-    async (op: () => Promise<EditResult>) => {
+    async (op: () => Promise<EditResult>): Promise<boolean> => {
       setIsBusy(true);
       setError(null);
       setNotice(null);
@@ -90,15 +101,18 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
         const result = await op();
         if (!result.ok) {
           setError(REFUSAL_MESSAGE[result.reason]);
-          return;
+          return false;
         }
         setEntries(parseDirectEmoji(result.tags));
+        setSets(parseSetCoordinates(result.tags));
         setNotice('Saved.');
+        return true;
       } catch (e) {
         // Read failures and "zero relays accepted" both arrive here as a
         // thrown Error from emojiListService -- see its docblock for why a
         // failed read throws rather than returning a refusal.
         setError(e instanceof Error ? e.message : 'The change was not saved.');
+        return false;
       } finally {
         setIsBusy(false);
       }
@@ -118,6 +132,43 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
     async (shortcode: string, url: string) => {
       if (!signer || !relay) { setError('Not connected.'); return; }
       await run(() => addCustomEmoji(signer, relay, shortcode, url));
+    },
+    [signer, relay, run],
+  );
+
+  const addUploaded = useCallback(
+    async (shortcode: string, file: File) => {
+      if (!signer || !relay) { setError('Not connected.'); return false; }
+      return run(() => addUploadedEmoji(signer, relay, shortcode, file));
+    },
+    [signer, relay, run],
+  );
+
+  const addSet = useCallback(
+    async (raw: string) => {
+      if (!signer || !relay) { setError('Not connected.'); return; }
+      let parsed: SetInputResult;
+      try {
+        parsed = parseEmojiSetInput(raw);
+      } catch {
+        // Only a pasted secret key throws.
+        setNotice(null);
+        setError('That was a secret key. Never paste it anywhere but your signer.');
+        return;
+      }
+      if (!parsed.ok) {
+        setError(REFUSAL_MESSAGE[parsed.reason]);
+        return;
+      }
+      await run(() => addEmojiSet(signer, relay, parsed.coord));
+    },
+    [signer, relay, run],
+  );
+
+  const removeSet = useCallback(
+    async (coord: SetCoordinate) => {
+      if (!signer || !relay) { setError('Not connected.'); return; }
+      await run(() => removeEmojiSet(signer, relay, coord));
     },
     [signer, relay, run],
   );
@@ -148,6 +199,7 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
 
   return {
     entries,
+    sets,
     isLoading,
     loadFailed,
     isBusy,
@@ -156,6 +208,9 @@ export function useEmojiListEditor(): UseEmojiListEditorReturn {
     reload: load,
     addUnicode,
     addCustom,
+    addUploaded,
+    addSet,
+    removeSet,
     remove,
     moveUp,
     moveDown,

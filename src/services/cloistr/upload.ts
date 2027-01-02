@@ -28,6 +28,8 @@ export interface BlobDescriptor {
   size: number;
   mimeType: string;
   uploaded: number;
+  /** True only when the server is known not to have held these bytes before. */
+  created?: boolean;
 }
 
 /** Upload progress, 0 to 1. */
@@ -103,6 +105,9 @@ function putWithProgress(
 
 /**
  * Upload a blob and return where it lives.
+ *
+ * It sends exactly what it is given and checks nothing in it. Whoever calls it for a
+ * person's file asks checkPhoto first (photoLocation.ts), as useFileUpload does.
  *
  * Throws on refusal (with the server's reason) and when the server reports a
  * different hash than the bytes we sent: a URL for someone else's bytes is not

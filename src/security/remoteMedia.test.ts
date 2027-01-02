@@ -15,9 +15,11 @@ const GUARDED: Record<string, string> = {
   '/src/components/common/OwnServerImage.tsx': "Cloistr's file server only",
   '/src/components/social/NoteContent.tsx': 'pictures and videos in a post',
   '/src/components/social/CustomEmoji.tsx': "Cloistr's copy only",
-  '/src/components/social/ReactionPicker.tsx': "Cloistr's copy only",
+  '/src/components/social/ReactionPicker.tsx': "Cloistr's copy only, or the reader's own upload there",
+  '/src/components/social/EmojiListEditor.tsx': "Cloistr's copy only, or the reader's own upload there",
   '/src/components/social/VideoLinkPreview.tsx': 'after a tap',
   '/src/components/integrations/StashEmbedFrame.tsx': "Stash's own page",
+  '/src/components/profile/UserProfileView.tsx': 'the banner: people the reader follows; else after a tap',
   '/src/components/profile/ProfileView.tsx': "the reader's own profile form",
   '/src/services/cloistr/useFileUpload.ts': "the reader's own file, before upload",
 };

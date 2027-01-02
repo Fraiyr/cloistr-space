@@ -31,7 +31,8 @@ export class BlossomClient {
     // Already stored: Blossom addresses by content, so the same bytes are the
     // same blob whoever uploaded them.
     const sha256 = await sha256Hex(file);
-    if (await this.exists(sha256)) {
+    const held = await this.holds(sha256);
+    if (held) {
       return {
         sha256,
         url: `${this.baseUrl}/${sha256}`,
@@ -41,21 +42,25 @@ export class BlossomClient {
       };
     }
 
-    return uploadBlob(signer, file, { baseUrl: this.baseUrl, onProgress: options?.onProgress, sha256 });
+    const uploaded = await uploadBlob(signer, file, { baseUrl: this.baseUrl, onProgress: options?.onProgress, sha256 });
+    return { ...uploaded, created: held === false };
+  }
+
+  /** Whether the server has a blob; null when it did not say. */
+  private async holds(sha256: string): Promise<boolean | null> {
+    try {
+      const response = await fetch(`${this.baseUrl}/${sha256}`, { method: 'HEAD' });
+      return response.ok ? true : response.status === 404 ? false : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
    * Check if a blob exists on the server
    */
   async exists(sha256: string): Promise<boolean> {
-    try {
-      const response = await fetch(`${this.baseUrl}/${sha256}`, {
-        method: 'HEAD',
-      });
-      return response.ok;
-    } catch {
-      return false;
-    }
+    return (await this.holds(sha256)) === true;
   }
 
   /**

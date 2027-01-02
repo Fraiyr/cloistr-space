@@ -13,6 +13,7 @@ import { useFeedModePref } from './useFeedModePref';
 import { saveNotes, loadNotes } from '@/services/cache';
 import { tryParseEmbeddedNote } from './noteProjection';
 import { describedMedia } from './noteContent';
+import { zapSats } from './zapSats';
 import { useWotAuthors, type WotAuthors } from './useWotAuthors';
 import { nextPageUntil, splitAuthorFilters, type ChunkPage } from './wotGraph';
 import {
@@ -776,20 +777,7 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
         }
       } else if (event.kind === ZAP_RECEIPT_KIND) {
         current.zapCount++;
-        // Try to parse amount from bolt11 tag
-        const bolt11 = event.tags.find((t) => t[0] === 'bolt11')?.[1];
-        if (bolt11) {
-          const amountMatch = bolt11.match(/lnbc(\d+)([munp]?)/i);
-          if (amountMatch) {
-            const [, num, unit] = amountMatch;
-            let sats = parseInt(num, 10);
-            if (unit === 'm') sats *= 100000;
-            else if (unit === 'u') sats *= 100;
-            else if (unit === 'n') sats /= 10;
-            else if (unit === 'p') sats /= 10000;
-            current.zapAmount += sats;
-          }
-        }
+        current.zapAmount += zapSats(event.tags);
       } else if (event.kind === NOTE_KIND) {
         current.replies++;
       }

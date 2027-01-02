@@ -58,4 +58,11 @@ describe('CustomEmoji', () => {
     expect(container.querySelector('img')).toBeNull();
     expect(container.innerHTML).not.toContain('stranger.test');
   });
+
+  it('a file on our own server goes through the mirror too: whoever wrote the post chose it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
+    render(<CustomEmoji shortcode="blob" url="https://files.test/1111111111111111111111111111111111111111111111111111111111111111" />);
+    expect(await screen.findByText(':blob:')).toBeInTheDocument();
+    expect(screen.queryByRole('img')).toBeNull();
+  });
 });

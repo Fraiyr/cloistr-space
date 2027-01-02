@@ -7,13 +7,19 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { nip19 } from 'nostr-tools';
+import { SecretKeyPastedError } from '../nostr/identifiers';
+import type { MirrorMap } from '../cloistr/useMirrorSign';
 import {
   parseEmojiTags,
   parseDirectEmoji,
   parseSetCoordinates,
+  parseEmojiSetInput,
   mergeEmoji,
   isRenderable,
   isManagedEmojiTag,
+  isOwnFile,
+  resolveIcon,
   reactionPayload,
   FALLBACK_EMOJI,
   EMOJI_SET_KIND,
@@ -165,6 +171,117 @@ describe('isRenderable', () => {
 
   it('rejects every fallback-shaped entry that lacks a glyph', () => {
     expect(FALLBACK_EMOJI.every(isRenderable)).toBe(true);
+  });
+});
+
+const BLOSSOM = 'https://files.cloistr.xyz';
+const OWN_URL = `https://files.cloistr.xyz/${'ab'.repeat(32)}`;
+const STRANGER_URL = 'https://evil-stranger.test/x.png';
+
+describe('isOwnFile', () => {
+  it('is true only for the plain https address of a file on our server', () => {
+    expect(isOwnFile(OWN_URL, BLOSSOM)).toBe(true);
+    for (const url of [
+      'https://files.cloistr.xyz/abc123',
+      `${OWN_URL}.png`,
+      `${OWN_URL}?w=9999`,
+      `${OWN_URL}#x`,
+      OWN_URL.replace('https', 'http'),
+      OWN_URL.replace('://', '://me@'),
+      OWN_URL.replace('.xyz/', '.xyz:8443/'),
+      `https://files.cloistr.xyz/list/${'ab'.repeat(32)}`,
+      `https://files.cloistr.xyz.evil.test/${'ab'.repeat(32)}`,
+      STRANGER_URL,
+      'not a url',
+    ]) {
+      expect(isOwnFile(url, BLOSSOM)).toBe(false);
+    }
+  });
+});
+
+describe('resolveIcon', () => {
+  it("shows the user's own icon straight from our server", () => {
+    expect(resolveIcon({ shortcode: 'mine', url: OWN_URL, mine: true }, new Map(), BLOSSOM)).toEqual({ kind: 'own', url: OWN_URL });
+  });
+
+  it("sends a stranger's icon through the mirror even when it is on our server", () => {
+    expect(resolveIcon({ shortcode: 'big', url: OWN_URL }, new Map(), BLOSSOM)).toEqual({ kind: 'text' });
+    const signed: MirrorMap = new Map([[OWN_URL, { state: 'ok', url: 'https://files.cloistr.xyz/media/mirror?u=y', expiresAt: 0 }]]);
+    expect(resolveIcon({ shortcode: 'big', url: OWN_URL }, signed, BLOSSOM)).toMatchObject({ kind: 'mirrored' });
+  });
+
+  it('resolves a non-own entry mirrored "ok" to the mirrored url', () => {
+    const entry: EmojiEntry = { shortcode: 'party', url: STRANGER_URL };
+    const mirrorMap: MirrorMap = new Map([
+      [STRANGER_URL, { state: 'ok', url: 'https://files.cloistr.xyz/media/mirror?u=x', expiresAt: 0 }],
+    ]);
+    expect(resolveIcon(entry, mirrorMap, BLOSSOM)).toEqual({
+      kind: 'mirrored',
+      url: 'https://files.cloistr.xyz/media/mirror?u=x',
+    });
+  });
+
+  it('resolves to text for a non-own, non-mirrored entry', () => {
+    const entry: EmojiEntry = { shortcode: 'party', url: STRANGER_URL };
+    expect(resolveIcon(entry, new Map(), BLOSSOM)).toEqual({ kind: 'text' });
+  });
+
+  it('resolves to text for a unicode entry with no url', () => {
+    const entry: EmojiEntry = { shortcode: 'fire', native: '🔥' };
+    expect(resolveIcon(entry, new Map(), BLOSSOM)).toEqual({ kind: 'text' });
+  });
+});
+
+describe('a set whose identifier holds colons', () => {
+  it('is read back whole', () => {
+    const address = `30030:${'b'.repeat(64)}:pack:v2:final`;
+    expect(parseSetCoordinates([['a', address]])).toEqual([{ kind: 30030, pubkey: 'b'.repeat(64), identifier: 'pack:v2:final' }]);
+    expect(parseEmojiSetInput(address)).toMatchObject({ ok: true, coord: { identifier: 'pack:v2:final' } });
+  });
+});
+
+describe('parseEmojiSetInput', () => {
+  const PUBKEY = 'a'.repeat(64);
+
+  it('accepts a bare 30030:pubkey:identifier coordinate', () => {
+    expect(parseEmojiSetInput(`${EMOJI_SET_KIND}:${PUBKEY}:party-pack`)).toEqual({
+      ok: true,
+      coord: { kind: EMOJI_SET_KIND, pubkey: PUBKEY, identifier: 'party-pack' },
+    });
+  });
+
+  it('accepts an naddr for a kind:30030 set', () => {
+    const naddr = nip19.naddrEncode({ kind: EMOJI_SET_KIND, pubkey: PUBKEY, identifier: 'party-pack' });
+    expect(parseEmojiSetInput(naddr)).toEqual({
+      ok: true,
+      coord: { kind: EMOJI_SET_KIND, pubkey: PUBKEY, identifier: 'party-pack' },
+    });
+  });
+
+  it('accepts the same naddr behind a nostr: URI', () => {
+    const naddr = nip19.naddrEncode({ kind: EMOJI_SET_KIND, pubkey: PUBKEY, identifier: 'party-pack' });
+    expect(parseEmojiSetInput(`nostr:${naddr}`)).toEqual({
+      ok: true,
+      coord: { kind: EMOJI_SET_KIND, pubkey: PUBKEY, identifier: 'party-pack' },
+    });
+  });
+
+  it('refuses a bare coordinate for the wrong kind as wrong-kind, not invalid-set', () => {
+    expect(parseEmojiSetInput(`30000:${PUBKEY}:people`)).toEqual({ ok: false, reason: 'wrong-kind' });
+  });
+
+  it('refuses an naddr for the wrong kind as wrong-kind', () => {
+    const naddr = nip19.naddrEncode({ kind: 1, pubkey: PUBKEY, identifier: 'x' });
+    expect(parseEmojiSetInput(naddr)).toEqual({ ok: false, reason: 'wrong-kind' });
+  });
+
+  it('refuses unparseable input as invalid-set', () => {
+    expect(parseEmojiSetInput('not a link at all')).toEqual({ ok: false, reason: 'invalid-set' });
+  });
+
+  it('throws SecretKeyPastedError for an nsec rather than refusing quietly', () => {
+    const nsec = nip19.nsecEncode(new Uint8Array(32).fill(1));
+    expect(() => parseEmojiSetInput(nsec)).toThrow(SecretKeyPastedError);
   });
 });
 

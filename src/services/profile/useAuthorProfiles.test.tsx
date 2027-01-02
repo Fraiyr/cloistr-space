@@ -191,4 +191,17 @@ describe('useAuthorProfiles', () => {
     act(() => onEvent(kind0('newer', 1791999999)));
     expect(result.current.get('a')?.name).toBe('newer');
   });
+
+  it('fills in fields a saved copy of the same profile did not have', async () => {
+    const pk = 'ab'.repeat(32);
+    const { result } = renderHook(() => useAuthorProfiles([pk]));
+    const handlers = subscribe.mock.calls[0][2] as { onEvent: (e: unknown) => void };
+    const event = (content: object, created_at: number) => ({ pubkey: pk, created_at, content: JSON.stringify(content) });
+    act(() => handlers.onEvent(event({ name: 'Robin' }, 10)));
+    // What the saved copy looked like: this event's date, without its banner.
+    act(() => handlers.onEvent(event({ name: 'Robin', banner: 'https://img.test/b.png' }, 10)));
+    expect(result.current.get(pk)?.banner).toBe('https://img.test/b.png');
+    act(() => handlers.onEvent(event({ name: 'Old name' }, 9)));
+    expect(result.current.get(pk)?.name).toBe('Robin');
+  });
 });

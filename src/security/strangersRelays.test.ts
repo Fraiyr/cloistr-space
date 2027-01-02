@@ -17,6 +17,7 @@ const NAMED = [
   '/src/services/groups/useMembershipWishes.ts',
   '/src/services/profile/useAuthorNotes.ts',
   '/src/services/profile/useAuthorProfiles.ts',
+  '/src/services/profile/useFollowLists.ts',
   '/src/services/social/useEmojiSets.ts',
   '/src/services/social/useNoteThread.ts',
   '/src/services/social/useQuotedNote.ts',
@@ -24,7 +25,7 @@ const NAMED = [
 ];
 /** Names only the reader, or people the reader chose. */
 const CHOSEN: Record<string, string> = {
-  '/src/components/social/NoteDetailView.tsx': 'the reader',
+  '/src/components/social/NoteActions.tsx': 'the reader',
   '/src/services/activity/useCalendar.ts': 'the reader',
   '/src/services/activity/useMentions.ts': 'the reader',
   '/src/services/activity/useRecentFiles.ts': 'the reader',
@@ -32,6 +33,7 @@ const CHOSEN: Record<string, string> = {
   '/src/services/profile/useProfile.ts': 'the reader',
   '/src/services/social/emojiListService.ts': 'the reader',
   '/src/services/social/feedPrefs.ts': 'the reader',
+  '/src/services/social/useListEngagement.ts': 'the reader, on a relay set it names',
   '/src/services/social/useFeed.ts': 'the reader and people they follow; web of trust names its relays (needsExplicitRelays)',
   '/src/services/social/useWotAuthors.ts': 'a list of people it hands on, not a question',
   '/src/services/social/wotGraph.ts': "follow lists, over the reader's own relays (RelayClient.read)",

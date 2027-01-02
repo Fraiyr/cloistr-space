@@ -11,20 +11,28 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Event, UnsignedEvent } from 'nostr-tools';
 import type { SignerInterface, RelayClient } from '../headless';
-import { EMOJI_LIST_KIND, EMOJI_NATIVE_TAG } from './emojiSets';
+import { EMOJI_LIST_KIND, EMOJI_NATIVE_TAG, EMOJI_SET_KIND } from './emojiSets';
 import {
   readEmojiList,
   listAfterAddUnicode,
   listAfterAddCustom,
+  listAfterAddSet,
   listAfterRemove,
   listAfterMove,
   addUnicodeEmoji,
   addCustomEmoji,
+  addEmojiSet,
+  addUploadedEmoji,
   removeEmojiEntry,
   moveEmojiEntry,
   splitManagedTags,
+  checkIconFile,
   type ListRead,
 } from './emojiListService';
+
+vi.mock('../cloistr/blossom', () => ({
+  getBlossom: vi.fn(),
+}));
 
 const PK = 'a'.repeat(64);
 
@@ -308,6 +316,126 @@ describe('zero relays accepting the publish', () => {
     };
 
     await expect(addUnicodeEmoji(signer, relay, '🔥', 'fire')).rejects.toThrow(/No relay accepted/);
+  });
+});
+
+describe('listAfterAddSet', () => {
+  const PUBKEY2 = 'f'.repeat(64);
+  const coord = { kind: EMOJI_SET_KIND, pubkey: PUBKEY2, identifier: 'party-pack' };
+
+  it('appends an a-pointer as OTHER, leaving direct entries alone', () => {
+    const read: ListRead = {
+      ok: true,
+      exists: true,
+      tags: [['emoji', 'party', 'https://x.test/p.png']],
+    };
+    const result = listAfterAddSet(read, coord);
+    expect(result).toEqual({
+      ok: true,
+      tags: [
+        ['emoji', 'party', 'https://x.test/p.png'],
+        ['a', `${EMOJI_SET_KIND}:${PUBKEY2}:party-pack`],
+      ],
+    });
+  });
+
+  it('refuses a set that is already referenced, rather than duplicating the a-pointer', () => {
+    const read: ListRead = {
+      ok: true,
+      exists: true,
+      tags: [['a', `${EMOJI_SET_KIND}:${PUBKEY2}:party-pack`]],
+    };
+    expect(listAfterAddSet(read, coord)).toEqual({ ok: false, reason: 'duplicate-set' });
+  });
+});
+
+describe('addEmojiSet', () => {
+  it('refuses to publish when the read fails -- same hazard as every other edit', async () => {
+    const signer = createMockSigner();
+    const brokenRelay: RelayClient = {
+      publish: vi.fn(async () => 1),
+      fetch: async () => {
+        throw new Error('relay unreachable');
+      },
+    };
+    await expect(
+      addEmojiSet(signer, brokenRelay, { kind: EMOJI_SET_KIND, pubkey: 'f'.repeat(64), identifier: 'x' }),
+    ).rejects.toThrow(/Could not read your current emoji list/);
+    expect(brokenRelay.publish).not.toHaveBeenCalled();
+  });
+});
+
+describe('checkIconFile', () => {
+  it('refuses a file whose type is not an accepted raster image', () => {
+    const file = new File(['x'], 'a.svg', { type: 'image/svg+xml' });
+    expect(checkIconFile(file)).toEqual({ ok: false, reason: 'wrong-type' });
+  });
+
+  it('refuses a file over the 512 KB ceiling', () => {
+    const big = new File([new Uint8Array(512 * 1024 + 1)], 'a.png', { type: 'image/png' });
+    expect(checkIconFile(big)).toEqual({ ok: false, reason: 'too-large' });
+  });
+
+  it('accepts a small png', () => {
+    const small = new File([new Uint8Array(10)], 'a.png', { type: 'image/png' });
+    expect(checkIconFile(small)).toEqual({ ok: true });
+  });
+});
+
+/** A PNG with the word SECRETPLACE in its metadata. */
+const PHOTO = 'iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAFHRFWHRMb2NhdGlvbgBTRUNSRVRQTEFDRZiN3rYAAAAhaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAABTRUNSRVRQTEFDRcxMk+wAAAA0SURBVHicY2RgYBAhhFgY5BgYGBjxI7giJjwIWREzLoSmiAUrwlTEiomwKmJDQ7gUsSMjANSTAsge0ptrAAAAAElFTkSuQmCC';
+
+describe('addUploadedEmoji', () => {
+  it('sends nothing when the file cannot be read, since it cannot be cleaned', async () => {
+    const { getBlossom } = await import('../cloistr/blossom');
+    const upload = vi.fn();
+    vi.mocked(getBlossom).mockReturnValue({ upload } as unknown as ReturnType<typeof getBlossom>);
+    const broken = new File([new Uint8Array(10)], 'a.png', { type: 'image/png' });
+    expect(await addUploadedEmoji(createMockSigner(), createMockRelay([]), 'party', broken)).toEqual({ ok: false, reason: 'unreadable' });
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('never calls the network for a refused file (R2)', async () => {
+    const { getBlossom } = await import('../cloistr/blossom');
+    const upload = vi.fn();
+    vi.mocked(getBlossom).mockReturnValue({ upload } as unknown as ReturnType<typeof getBlossom>);
+
+    const signer = createMockSigner();
+    const relay = createMockRelay([]);
+    const badFile = new File(['x'], 'a.svg', { type: 'image/svg+xml' });
+
+    const result = await addUploadedEmoji(signer, relay, 'party', badFile);
+    expect(result).toEqual({ ok: false, reason: 'wrong-type' });
+    expect(upload).not.toHaveBeenCalled();
+    expect(relay.published).toEqual([]);
+  });
+
+  it('uploads, then adds the returned url as a custom entry through the normal read-compute-publish cycle', async () => {
+    const { getBlossom } = await import('../cloistr/blossom');
+    const upload = vi.fn(async () => ({
+      sha256: 'a'.repeat(64),
+      url: 'https://files.cloistr.xyz/' + 'a'.repeat(64),
+      size: 10,
+      mimeType: 'image/png',
+      uploaded: 0,
+    }));
+    vi.mocked(getBlossom).mockReturnValue({ upload } as unknown as ReturnType<typeof getBlossom>);
+
+    const signer = createMockSigner();
+    const relay = createMockRelay([]);
+    const photo = Uint8Array.from(atob(PHOTO), (c) => c.charCodeAt(0));
+    const file = new File([photo], 'IMG at home.png', { type: 'image/png' });
+
+    const result = await addUploadedEmoji(signer, relay, 'selfie', file);
+    const [, sent] = upload.mock.calls[0] as unknown as [unknown, File];
+    expect(sent.type).toBe('image/png');
+    expect(sent.name).toBe('icon');
+    expect(await file.text()).toContain('SECRETPLACE');
+    expect(await sent.text()).not.toContain('SECRETPLACE');
+    expect(result).toEqual({
+      ok: true,
+      tags: [['emoji', 'selfie', 'https://files.cloistr.xyz/' + 'a'.repeat(64)]],
+    });
   });
 });
 

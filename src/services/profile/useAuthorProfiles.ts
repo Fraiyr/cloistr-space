@@ -58,6 +58,8 @@ export interface AuthorProfile {
    */
   lud06?: string;
   about?: string;
+  banner?: string;
+  website?: string;
   /** created_at of the kind:0 this came from; absent in entries cached before it was kept. */
   createdAt?: number;
 }
@@ -150,7 +152,9 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
         // relay that never purged an old profile otherwise overwrites the
         // current one depending on which relay answers last.
         const createdAt = event.created_at ?? 0;
-        if (existing?.createdAt !== undefined && createdAt <= existing.createdAt) return;
+        // The same event again is read again: a copy saved before a field was
+        // kept (banner, website) would otherwise never gain it.
+        if (existing?.createdAt !== undefined && createdAt < existing.createdAt) return;
 
         const fields = parseProfileContent(event.content ?? '');
         const next: AuthorProfile = {
@@ -162,6 +166,8 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
           lud16: fields.lud16,
           lud06: readLud06(event.content ?? ''),
           about: fields.about,
+          banner: fields.banner,
+          website: fields.website,
           createdAt,
         };
 
@@ -175,7 +181,10 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
           existing.picture === next.picture &&
           existing.nip05 === next.nip05 &&
           existing.lud16 === next.lud16 &&
-          existing.lud06 === next.lud06
+          existing.lud06 === next.lud06 &&
+          existing.about === next.about &&
+          existing.banner === next.banner &&
+          existing.website === next.website
         ) {
           // Same content from a newer event: remember the newer timestamp so
           // an older copy arriving later still loses.

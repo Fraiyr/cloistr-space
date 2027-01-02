@@ -14,8 +14,10 @@
  */
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { isRenderable } from '@/services/social/emojiSets';
-import { CustomEmoji } from './CustomEmoji';
+import { isRenderable, isOwnFile, resolveIcon } from '@/services/social/emojiSets';
+import { useMirrorSign } from '@/services/cloistr/useMirrorSign';
+import { config } from '@/config/environment';
+import { shortNpub } from '@/components/threads/sealedParts';
 import { useEmojiListEditor } from '@/services/social/useEmojiListEditor';
 
 interface Props {
@@ -34,18 +36,37 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
     reload,
     addUnicode,
     addCustom,
+    addUploaded,
+    addSet,
+    removeSet,
+    sets,
     remove,
     moveUp,
     moveDown,
     dismiss,
   } = useEmojiListEditor();
 
+  const { sign, mirrorMap } = useMirrorSign();
+
   const [nativeInput, setNativeInput] = useState('');
   const [nativeShortcode, setNativeShortcode] = useState('');
   const [customShortcode, setCustomShortcode] = useState('');
   const [customUrl, setCustomUrl] = useState('');
+  const [uploadShortcode, setUploadShortcode] = useState('');
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [setInput, setSetInput] = useState('');
 
   const modalRef = useRef<HTMLDivElement>(null);
+
+  // Pre-sign every not-our-own custom url so the picture, if it resolves,
+  // is ready by the time it renders rather than one mirror round trip late.
+  useEffect(() => {
+    const urls = entries
+      .filter((e) => e.url && !isOwnFile(e.url, config.blossomApiUrl))
+      .map((e) => e.url as string);
+    if (urls.length > 0) void sign(urls);
+  }, [entries, sign]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -70,6 +91,25 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
     await addCustom(customShortcode, customUrl);
     setCustomShortcode('');
     setCustomUrl('');
+  };
+
+  const submitUpload = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!uploadFile) return;
+    // Refused: what was typed and chosen stays, to be put right.
+    if (!(await addUploaded(uploadShortcode, uploadFile))) return;
+    setUploadShortcode('');
+    setUploadFile(null);
+    if (fileInput.current) fileInput.current.value = '';
+  };
+
+  const submitSet = async (e: FormEvent) => {
+    e.preventDefault();
+    // Cleared first: whatever happens next, a secret key pasted here by mistake
+    // does not stay on screen.
+    const pasted = setInput;
+    setSetInput('');
+    await addSet(pasted);
   };
 
   return (
@@ -132,24 +172,35 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
                 You have no emoji of your own yet. Add one below.
               </li>
             )}
-            {entries.map((entry, index) => (
-              <li key={entry.shortcode} className="flex items-center gap-2 py-2">
+            {entries.map((entry, index) => {
+              const resolution = entry.url ? resolveIcon(entry, mirrorMap, config.blossomApiUrl) : null;
+              return (
+              <li key={entry.shortcode} className="flex flex-wrap items-center gap-2 py-2">
                 <span className="flex w-8 justify-center text-lg" aria-hidden="true">
                   {isRenderable(entry) ? (
                     entry.native
-                  ) : entry.url ? (
-                    <CustomEmoji shortcode={entry.shortcode} url={entry.url} className="h-7 w-7" />
+                  ) : resolution && (resolution.kind === 'own' || resolution.kind === 'mirrored') ? (
+                    <img
+                      referrerPolicy="no-referrer"
+                      src={resolution.url}
+                      alt={`:${entry.shortcode}:`}
+                      className="h-7 w-7 rounded object-contain"
+                      loading="lazy"
+                    />
                   ) : null}
                 </span>
-                <span className="flex-1 truncate text-sm text-cloistr-light/80">
+                <span className="min-w-0 flex-1 truncate text-sm text-cloistr-light/80">
                   :{entry.shortcode}:
+                  {resolution?.kind === 'text' && (
+                    <span className="text-cloistr-light/40"> (image not loaded yet)</span>
+                  )}
                 </span>
                 <button
                   type="button"
                   disabled={isBusy || index === 0}
                   onClick={() => moveUp(entry.shortcode)}
                   aria-label={`Move :${entry.shortcode}: up`}
-                  className="rounded px-1.5 py-0.5 text-cloistr-light/60 hover:bg-cloistr-light/10 disabled:opacity-30"
+                  className="min-h-[44px] min-w-[44px] rounded px-1.5 py-0.5 text-cloistr-light/60 hover:bg-cloistr-light/10 disabled:opacity-30"
                 >
                   ↑
                 </button>
@@ -158,7 +209,7 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
                   disabled={isBusy || index === entries.length - 1}
                   onClick={() => moveDown(entry.shortcode)}
                   aria-label={`Move :${entry.shortcode}: down`}
-                  className="rounded px-1.5 py-0.5 text-cloistr-light/60 hover:bg-cloistr-light/10 disabled:opacity-30"
+                  className="min-h-[44px] min-w-[44px] rounded px-1.5 py-0.5 text-cloistr-light/60 hover:bg-cloistr-light/10 disabled:opacity-30"
                 >
                   ↓
                 </button>
@@ -167,7 +218,30 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
                   disabled={isBusy}
                   onClick={() => remove(entry.shortcode)}
                   aria-label={`Remove :${entry.shortcode}:`}
-                  className="rounded px-1.5 py-0.5 text-cloistr-error/70 hover:bg-cloistr-error/10 disabled:opacity-30"
+                  className="min-h-[44px] rounded px-1.5 py-0.5 text-cloistr-error/70 hover:bg-cloistr-error/10 disabled:opacity-30"
+                >
+                  Remove
+                </button>
+              </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {sets.length > 0 && (
+          <ul className="mb-4 divide-y divide-cloistr-light/10" aria-label="Sets by other people">
+            {sets.map((set) => (
+              <li key={`${set.pubkey}:${set.identifier}`} className="flex items-center gap-2 py-2">
+                <span className="min-w-0 flex-1 truncate text-sm text-cloistr-light/80">
+                  {set.identifier || 'Unnamed set'}{' '}
+                  <span className="text-xs text-cloistr-light/50">set by {shortNpub(set.pubkey)}</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void removeSet(set)}
+                  aria-label={`Remove the set ${set.identifier || 'without a name'}`}
+                  className="min-h-[44px] rounded px-1.5 py-0.5 text-cloistr-error/70 hover:bg-cloistr-error/10 disabled:opacity-30"
                 >
                   Remove
                 </button>
@@ -176,7 +250,7 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
           </ul>
         )}
 
-        <form onSubmit={submitUnicode} className="mb-3 flex items-end gap-2">
+        <form onSubmit={submitUnicode} className="mb-3 flex flex-wrap items-end gap-2">
           <div className="flex-1">
             <label className="mb-1 block text-xs text-cloistr-light/50" htmlFor="emoji-native-input">
               Emoji character
@@ -209,13 +283,13 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
           <button
             type="submit"
             disabled={isBusy || !nativeInput.trim() || !nativeShortcode.trim()}
-            className="rounded bg-cloistr-primary px-3 py-1.5 text-sm text-white disabled:opacity-40"
+            className="min-h-[44px] rounded bg-cloistr-primary px-3 py-1.5 text-sm text-white disabled:opacity-40"
           >
             Add
           </button>
         </form>
 
-        <form onSubmit={submitCustom} className="flex items-end gap-2">
+        <form onSubmit={submitCustom} className="mb-3 flex flex-wrap items-end gap-2">
           <div className="flex-1">
             <label className="mb-1 block text-xs text-cloistr-light/50" htmlFor="emoji-custom-shortcode">
               Shortcode
@@ -247,9 +321,75 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
           <button
             type="submit"
             disabled={isBusy || !customShortcode.trim() || !customUrl.trim()}
-            className="rounded bg-cloistr-primary px-3 py-1.5 text-sm text-white disabled:opacity-40"
+            className="min-h-[44px] rounded bg-cloistr-primary px-3 py-1.5 text-sm text-white disabled:opacity-40"
           >
             Add
+          </button>
+        </form>
+
+        <form onSubmit={submitUpload} className="mb-3 flex flex-wrap items-end gap-2">
+          <div className="flex-1">
+            <label className="mb-1 block text-xs text-cloistr-light/50" htmlFor="emoji-upload-shortcode">
+              Shortcode
+            </label>
+            <input
+              id="emoji-upload-shortcode"
+              type="text"
+              value={uploadShortcode}
+              onChange={(e) => setUploadShortcode(e.target.value)}
+              placeholder="selfie"
+              disabled={isBusy}
+              className="w-full rounded border border-cloistr-light/20 bg-cloistr-dark px-2 py-1.5 text-sm text-cloistr-light"
+            />
+          </div>
+          <div className="flex-[2]">
+            <label className="mb-1 block text-xs text-cloistr-light/50" htmlFor="emoji-upload-file">
+              Upload a picture
+            </label>
+            <input
+              id="emoji-upload-file"
+              ref={fileInput}
+              type="file"
+              accept="image/png,image/jpeg,image/gif,image/webp"
+              onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+              disabled={isBusy}
+              className="block w-full min-h-[44px] text-sm text-cloistr-light file:mr-2 file:rounded file:border-0 file:bg-cloistr-light/10 file:px-2 file:py-1.5 file:text-cloistr-light"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={isBusy || !uploadShortcode.trim() || !uploadFile}
+            aria-describedby="emoji-upload-public"
+            className="min-h-[44px] rounded bg-cloistr-primary px-3 py-1.5 text-sm text-white disabled:opacity-40"
+          >
+            Upload
+          </button>
+          <p id="emoji-upload-public" className="w-full text-xs text-cloistr-light/60">
+            The picture will be public. It stays on Cloistr&rsquo;s file server even if you remove the icon.
+          </p>
+        </form>
+
+        <form onSubmit={submitSet} className="flex flex-wrap items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <label className="mb-1 block text-xs text-cloistr-light/50" htmlFor="emoji-set-input">
+              Add someone else&rsquo;s set (naddr or 30030:pubkey:identifier)
+            </label>
+            <input
+              id="emoji-set-input"
+              type="text"
+              value={setInput}
+              onChange={(e) => setSetInput(e.target.value)}
+              placeholder="naddr1… or 30030:pubkey:identifier"
+              disabled={isBusy}
+              className="w-full rounded border border-cloistr-light/20 bg-cloistr-dark px-2 py-1.5 text-sm text-cloistr-light"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={isBusy || !setInput.trim()}
+            className="min-h-[44px] rounded bg-cloistr-primary px-3 py-1.5 text-sm text-white disabled:opacity-40"
+          >
+            Add set
           </button>
         </form>
 

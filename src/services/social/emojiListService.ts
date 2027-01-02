@@ -39,8 +39,21 @@
  *     purpose: this module has no business judging either.
  */
 
-import { signAndPublish, type RelayClient, type SignerInterface } from '../headless';
-import { EMOJI_LIST_KIND, EMOJI_NATIVE_TAG, isManagedEmojiTag } from './emojiSets';
+import { signAndPublish, PublishTimeoutError, type RelayClient, type SignerInterface } from '../headless';
+import { getBlossom, type BlobDescriptor } from '../cloistr/blossom';
+import { parseSetCoordinates,
+  EMOJI_LIST_KIND,
+  EMOJI_NATIVE_TAG,
+  isManagedEmojiTag,
+  type SetCoordinate,
+} from './emojiSets';
+import { stripImageMetadata } from './stripImageMetadata';
+
+/** Icon uploads use a much smaller ceiling than the server's general upload cap. */
+export const MAX_ICON_BYTES = 512 * 1024;
+export const ICON_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+export type UploadRefusal = 'too-large' | 'wrong-type' | 'unreadable';
 
 /** Only letters, numbers and underscores -- matches the `:shortcode:` convention. */
 const SHORTCODE_RE = /^[a-zA-Z0-9_]+$/;
@@ -64,7 +77,11 @@ export type EditRefusal =
   | 'invalid-native'
   | 'duplicate-shortcode'
   | 'not-found'
-  | 'no-change';
+  | 'no-change'
+  | 'duplicate-set'
+  | 'invalid-set'
+  | 'wrong-kind'
+  | UploadRefusal;
 
 export type EditResult = { ok: true; tags: string[][] } | { ok: false; reason: EditRefusal };
 
@@ -76,7 +93,21 @@ export const REFUSAL_MESSAGE: Record<EditRefusal, string> = {
   'duplicate-shortcode': 'That shortcode is already in your list.',
   'not-found': 'That entry is not in your list.',
   'no-change': 'Nothing to change.',
+  'duplicate-set': 'That set is already in your list.',
+  'invalid-set':
+    'That doesn\u2019t look like an emoji set link. Paste the naddr, or the 30030:pubkey:identifier address, for the set you want to add.',
+  'wrong-kind': 'That link isn\u2019t an emoji set (kind 30030).',
+  'too-large': 'That image is larger than 512 KB. Pick a smaller one.',
+  'wrong-type': 'That file isn\u2019t an image Space can use. Try PNG, JPEG, GIF, or WEBP.',
+  unreadable: 'Space could not read that picture, so it was not uploaded. Try another file.',
 };
+
+/** Client-side checks before any network call. Pure; exported for tests. */
+export function checkIconFile(file: File): { ok: true } | { ok: false; reason: UploadRefusal } {
+  if (!ICON_MIME_TYPES.includes(file.type)) return { ok: false, reason: 'wrong-type' };
+  if (file.size > MAX_ICON_BYTES) return { ok: false, reason: 'too-large' };
+  return { ok: true };
+}
 
 /** Read the newest message and bucket its tags. Exported for tests only. */
 export function splitManagedTags(tags: string[][]): { entries: string[][]; other: string[][] } {
@@ -163,6 +194,28 @@ export function listAfterAddCustom(read: ListRead, shortcode: string, url: strin
   return { ok: true, tags: rebuild([...entries, ['emoji', code, href]], other) };
 }
 
+/** By meaning, not by spelling: another app may have written the key in capitals. */
+const pointsAt = (tag: string[], coord: SetCoordinate): boolean =>
+  parseSetCoordinates([tag]).some((c) => c.pubkey === coord.pubkey && c.identifier === coord.identifier);
+
+/** The list after adding a reference to someone else's kind:30030 set. Pure; exported for tests. */
+export function listAfterAddSet(read: ListRead, coord: SetCoordinate): EditResult {
+  const { entries, other } = splitManagedTags(read.tags);
+  const value = `${coord.kind}:${coord.pubkey}:${coord.identifier}`;
+  const already = other.some((t) => pointsAt(t, coord));
+  if (already) return { ok: false, reason: 'duplicate-set' };
+
+  // `a` pointers are OTHER (this module never reorders or judges them), so
+  // the new pointer is appended to `other`, not `entries`.
+  return { ok: true, tags: rebuild(entries, [...other, ['a', value]]) };
+}
+
+/** The list without a set by someone else; their other tags stay as they are. Pure; exported for tests. */
+export function listAfterRemoveSet(read: ListRead, coord: SetCoordinate): EditResult {
+  const tags = read.tags.filter((t) => !pointsAt(t, coord));
+  return tags.length === read.tags.length ? { ok: false, reason: 'not-found' } : { ok: true, tags };
+}
+
 /** The list after removing an entry by shortcode. Pure; exported for tests. */
 export function listAfterRemove(read: ListRead, shortcode: string): EditResult {
   const { entries, other } = splitManagedTags(read.tags);
@@ -190,6 +243,18 @@ export function listAfterMove(
   return { ok: true, tags: rebuild(next, other) };
 }
 
+/** The current list, or a throw: an edit must never start from a failed read. */
+async function readForEdit(relay: RelayClient, pubkey: string): Promise<ListRead> {
+  const read = await readEmojiList(relay, pubkey);
+  if (!read.ok) {
+    throw new Error(
+      'Could not read your current emoji list, so nothing was changed. ' +
+        'Publishing now would have erased the rest of it.',
+    );
+  }
+  return read;
+}
+
 /**
  * READ -> compute -> PUBLISH-WHOLE, shared by every edit below.
  *
@@ -202,14 +267,7 @@ async function editList(
   pubkey: string,
   compute: (read: ListRead) => EditResult,
 ): Promise<EditResult> {
-  const read = await readEmojiList(relay, pubkey);
-  if (!read.ok) {
-    throw new Error(
-      'Could not read your current emoji list, so nothing was changed. ' +
-        'Publishing now would have erased the rest of it.',
-    );
-  }
-
+  const read = await readForEdit(relay, pubkey);
   const result = compute(read);
   if (!result.ok) return result;
 
@@ -238,6 +296,80 @@ export async function addCustomEmoji(
 ): Promise<EditResult> {
   const pubkey = await signer.getPublicKey();
   return editList(signer, relay, pubkey, (read) => listAfterAddCustom(read, shortcode, url));
+}
+
+export async function addEmojiSet(
+  signer: SignerInterface,
+  relay: RelayClient,
+  coord: SetCoordinate,
+): Promise<EditResult> {
+  const pubkey = await signer.getPublicKey();
+  return editList(signer, relay, pubkey, (read) => listAfterAddSet(read, coord));
+}
+
+export async function removeEmojiSet(
+  signer: SignerInterface,
+  relay: RelayClient,
+  coord: SetCoordinate,
+): Promise<EditResult> {
+  const pubkey = await signer.getPublicKey();
+  return editList(signer, relay, pubkey, (read) => listAfterRemoveSet(read, coord));
+}
+
+/**
+ * Upload `file` to our own Blossom and add it as a custom entry.
+ *
+ * An upload is public at once, so the file, the name and the list are all
+ * checked before it (R2). When the icon is not saved after all, that is said.
+ * Failures throw, like every other add* function's, for the caller to show.
+ */
+export async function addUploadedEmoji(
+  signer: SignerInterface,
+  relay: RelayClient,
+  shortcode: string,
+  file: File,
+): Promise<EditResult> {
+  const checked = checkIconFile(file);
+  if (!checked.ok) return checked;
+  let clean: File;
+  try {
+    // A photo can carry the place it was taken, and an icon is public.
+    const { bytes, type } = stripImageMetadata(new Uint8Array(await file.arrayBuffer()));
+    clean = new File([bytes as BlobPart], 'icon', { type });
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+
+  // Anything that can be refused is refused before the picture is public.
+  const pubkey = await signer.getPublicKey();
+  const planned = await readForEdit(relay, pubkey);
+  const allowed = listAfterAddCustom(planned, shortcode, 'https://not-uploaded-yet');
+  if (!allowed.ok) return allowed;
+
+  const uploaded = await getBlossom().upload(signer, clean);
+  let result: EditResult;
+  try {
+    result = await addCustomEmoji(signer, relay, shortcode, uploaded.url);
+    if (result.ok) return result;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : 'The change was not saved.';
+    if (err instanceof PublishTimeoutError) throw new Error(`${why} The picture is on Cloistr's server either way.`, { cause: err });
+    throw new Error(why + leftBehind(uploaded), { cause: err });
+  }
+  // The name was taken by another device between the check and the save.
+  const left = leftBehind(uploaded);
+  if (left) throw new Error(REFUSAL_MESSAGE[result.reason] + left);
+  return result;
+}
+
+/**
+ * What to add when the icon was not saved but its picture is public. Space deletes
+ * no files, not even this one: that belongs to Stash alone.
+ */
+function leftBehind(uploaded: BlobDescriptor): string {
+  // It was there before, so nothing new was made public.
+  if (uploaded.created === undefined) return '';
+  return ` The picture itself is on Cloistr's server and public at ${uploaded.url}, but not in your list. Adding it again uses the same one.`;
 }
 
 export async function removeEmojiEntry(

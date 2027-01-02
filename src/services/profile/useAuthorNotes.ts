@@ -88,12 +88,16 @@ export function useAuthorNotes(pubkey: string | null, theirRelays = false): UseA
       [{ kinds: [NOTE_KIND], authors: [pubkey], limit: PAGE_SIZE }],
       {
         onEvent: (event: NDKEvent) => {
+          // Stopping is not instant, and a relay can answer with anything.
+          if (ownerRef.current !== pubkey || event.pubkey !== pubkey) return;
           const note = toNote(event);
           // Keyed by id, so the same note from eleven relays counts once.
           if (note) bufferRef.current.set(note.id, note);
           flush();
         },
-        onEose: () => flush(),
+        onEose: () => {
+          if (ownerRef.current === pubkey) flush();
+        },
       },
       { relaySet }
     );
