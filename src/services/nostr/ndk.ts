@@ -596,11 +596,37 @@ export class NdkService {
     return events;
   }
 
-  private readFrom(
+  /**
+   * About a project only Cloistr's relay counts as having answered. Others keep
+   * whatever list they got last, which is not written to any more; taken for
+   * today's, it would be written back to ours and drop every member added since.
+   * What they have is still returned, to be shown.
+   */
+  private async readFrom(
     relaySet: NDKRelaySet | undefined,
     filters: NDKFilter | NDKFilter[],
   ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     const filterArray = Array.isArray(filters) ? filters : [filters];
+    if (!relaySet || !asksForProject(filterArray)) return this.readOnce(relaySet, filterArray);
+
+    const others = this.getRelaySetFor(relaySet.relayUrls.map((u) => NdkService.normalizeUrl(u)).filter((u) => !this.projectRelays.includes(u)));
+    const [home, rest] = await Promise.allSettled([
+      this.readOnce(this.getRelaySetFor([...this.projectRelays]), filterArray),
+      others ? this.readOnce(others, filterArray) : Promise.reject(new Error('There are no others.')),
+    ]);
+    if (home.status === 'rejected' && rest.status === 'rejected') throw home.reason;
+    const nothing = { events: [] as NDKEvent[], answeredBy: 0 };
+    const here = home.status === 'fulfilled' ? home.value : nothing;
+    const elsewhere = rest.status === 'fulfilled' ? rest.value : nothing;
+    const events = new Map<string, NDKEvent>();
+    for (const e of [...elsewhere.events, ...here.events]) events.set(e.id, e);
+    return { events: [...events.values()], answeredBy: here.answeredBy > 0 ? here.answeredBy + elsewhere.answeredBy : 0 };
+  }
+
+  private readOnce(
+    relaySet: NDKRelaySet | undefined,
+    filterArray: NDKFilter[],
+  ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     return new Promise((resolve, reject) => {
       const events = new Map<string, NDKEvent>();
       let settled = false;
