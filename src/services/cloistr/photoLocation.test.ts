@@ -54,3 +54,48 @@ describe('checkPhoto', () => {
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+describe('by any sign of what it is', () => {
+  const t = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  const made = (bytes: number[], name: string, type = '') => new File([Uint8Array.from(bytes)], name, { type });
+  const octets = 'application/octet-stream';
+
+  it.each([
+    ['called nothing in particular', file(SECRET.jpeg, 'home.jpg', octets)],
+    ['with no telling name either', file(SECRET.jpeg, 'download', octets)],
+    ['called a text', file(SECRET.jpeg, 'notes.txt', 'text/plain')],
+  ])('a photo %s is still looked into', async (_what, f) => expect((await checkPhoto(f)).kind).toBe('location'));
+
+  it.each([
+    ['by its type', made([1, 2, 3], 'a', 'video/mp4')],
+    ['by its name', made([1, 2, 3], 'party.MOV', octets)],
+    ['by how it begins', made([0, 0, 0, 24, ...t('ftypisom....')], 'download')],
+    ['a WebM', made([0x1a, 0x45, 0xdf, 0xa3, 1], 'a', octets)],
+    ['an empty one', made([], 'a.webm')],
+  ])('a video, %s, is left to the person', async (_what, f) => expect(await checkPhoto(f)).toEqual({ kind: 'unknown', what: 'video' }));
+
+  it.each([
+    ['a voice memo', made([0, 0, 0, 24, ...t('ftypM4A ....')], 'a.m4a', 'audio/mp4')],
+    ['a PDF', made(t('%PDF-1.7'), 'a.pdf', 'application/pdf')],
+    ['an empty text', made([], 'a.txt', 'text/plain')],
+  ])('%s is none of them', async (_what, f) => expect(await checkPhoto(f)).toEqual({ kind: 'fine' }));
+});
+
+describe('a place written out as text', () => {
+  const t = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  const u32 = (n: number) => [0, 0, n >> 8, n & 255];
+  const chunk = (type: string, data: number[]) => [...u32(data.length), ...t(type), ...data, 0, 0, 0, 0];
+
+  it('as digits in a PNG: Space does not know', async () => {
+    const png = [0x89, ...t('PNG\r\n\x1a\n'), ...chunk('IHDR', new Array(13).fill(1)), ...chunk('tEXt', t('Raw profile type exif\0\nexif\n  4\n45786966\n')), ...chunk('IEND', [])];
+    expect(await checkPhoto(new File([Uint8Array.from(png)], 'a.png', { type: 'image/png' }))).toEqual({ kind: 'unknown' });
+  });
+
+  it('in two bytes a letter: found, and taken out', async () => {
+    const plain = [...photoBytes(OTHER.plainPhoto)];
+    const xmp = [...t('http://ns.adobe.com/xap/1.0/\0'), ...t('<x exif:GPSLatitude="51,30N"/>').flatMap((c) => [c, 0])];
+    const check = await checkPhoto(new File([Uint8Array.from([...plain.slice(0, 2), 0xff, 0xe1, 0, xmp.length + 2, ...xmp, ...plain.slice(2)])], 'a.jpg', { type: 'image/jpeg' }));
+    if (check.kind !== 'location') throw new Error(check.kind);
+    expect((await check.clean.text()).replace(/\0/g, '')).not.toContain('GPS');
+  });
+});

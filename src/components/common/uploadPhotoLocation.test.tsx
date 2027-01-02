@@ -99,3 +99,13 @@ it("says when a project's upload failed", async () => {
   fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'a.pdf', { type: 'application/pdf' })] } });
   expect(await screen.findByText(/"a.pdf" was not uploaded/)).toBeInTheDocument();
 });
+
+it('a video is asked about in words of its own, and goes up as it is', async () => {
+  const film = new File(['x'], 'party.mov', { type: 'video/quicktime' });
+  const { container } = render(<GroupFiles groupId="g" />);
+  fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [film] } });
+  expect(await screen.findByText(/This video may say where it was filmed. Space cannot remove that yet./)).toBeInTheDocument();
+  expect(blossomUpload).not.toHaveBeenCalled();
+  fireEvent.click(await button(/^Upload anyway$/));
+  await waitFor(() => expect(sent()).toBe(film));
+});

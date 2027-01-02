@@ -128,6 +128,32 @@ describe('a person’s profile', () => {
     expect(screen.getByText('zaps: 21')).toBeInTheDocument();
   });
 
+  it('undone, liked again and tapped a third time before the relay answers: never undoes the old one twice, nor loses the new one', async () => {
+    open();
+    const engagement = subFor((f) => '#e' in f);
+    act(() => {
+      engagement.onEvent(ev({ id: 'old', kind: 7, pubkey: ME, tags: [['e', NOTE]] }));
+      engagement.onEose?.();
+    });
+    const heart = () => fireEvent.click(screen.getByRole('button', { name: /React to this post|Undo|reaction/i }));
+    let undone = () => {};
+    undo.mockReturnValueOnce(new Promise<void>((r) => (undone = r)));
+    heart(); // the old one goes, slowly
+    await waitFor(() => expect(undo).toHaveBeenCalledWith('old'));
+    let liked = (_: object) => {};
+    react.mockReturnValueOnce(new Promise((r) => (liked = r)));
+    heart(); // liked again
+    await waitFor(() => expect(react).toHaveBeenCalledTimes(1));
+    heart(); // and a third tap while the new one is on its way
+    await act(async () => {});
+    expect(undo).toHaveBeenCalledTimes(1);
+    await act(async () => liked({ eventId: 'new' }));
+    await act(async () => undone()); // the slow undo ends last
+    heart();
+    await waitFor(() => expect(undo).toHaveBeenCalledTimes(2));
+    expect(undo).toHaveBeenLastCalledWith('new');
+  });
+
   it('publishes nothing until it knows whether you already reacted', async () => {
     open();
     fireEvent.click(screen.getByRole('button', { name: /React to this post/ }));

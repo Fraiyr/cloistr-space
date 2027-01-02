@@ -106,6 +106,9 @@ function putWithProgress(
 /**
  * Upload a blob and return where it lives.
  *
+ * It sends exactly what it is given and checks nothing in it. Whoever calls it for a
+ * person's file asks checkPhoto first (photoLocation.ts), as useFileUpload does.
+ *
  * Throws on refusal (with the server's reason) and when the server reports a
  * different hash than the bytes we sent: a URL for someone else's bytes is not
  * a successful upload of ours.

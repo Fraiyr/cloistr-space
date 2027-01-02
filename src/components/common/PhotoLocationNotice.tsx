@@ -19,7 +19,12 @@ export function PhotoLocationNotice({ check, keepOriginal, onKeepOriginal, disab
       role="status"
       className="mb-4 space-y-2 rounded-lg border border-cloistr-warning/30 bg-cloistr-warning/5 px-4 py-3 text-sm text-cloistr-light/80"
     >
-      {check.kind === 'unknown' ? (
+      {check.kind === 'unknown' && check.what === 'video' ? (
+        <p>
+          This video may say where it was filmed. Space cannot remove that yet. Anyone with the file&apos;s address can open
+          it, so upload it only if that is all right.
+        </p>
+      ) : check.kind === 'unknown' ? (
         <p>
           Space could not check whether this photo says where it was taken. Anyone with the file&apos;s address can open it,
           so upload it only if that is all right.
