@@ -1,206 +1,24 @@
-stages:
-  - test
-  - dist
-  - build
-  - smoke
-# NOTE: No deploy stage - ArgoCD handles image updates automatically
-
-variables:
-  NODE_VERSION: "22"
-
+# Throwaway proof, not for merging. Touches no real image name.
+stages: [test, build]
 include:
   - project: 'coldforge/ci-templates'
-    ref: main
+    ref: fix/latest-after-tests
     file: '/templates/kaniko-build.yml'
-  - project: 'coldforge/ci-templates'
-    ref: main
-    file: '/templates/frontend-smoke.yml'
-
-# Test and type-check
-test:
+slow-test:
   stage: test
-  image: node:${NODE_VERSION}-alpine
-  # These jobs pull from the Alpine mirrors and the npm registry, and both flake.
-  # Observed on this pipeline alone: an apk mirror aborting mid-download of g++
-  # ("failed to extract cc1plus: Connection aborted"), a runner_system_failure,
-  # and an install that outran its timeout. None were code faults, and each one
-  # blocked a merge by skipping the downstream stages.
-  #
-  # script_failure is included deliberately — for these jobs it almost always
-  # means a fetch died, not that the build is wrong. A genuinely broken build
-  # fails fast and burns only a little extra time.
-  retry:
-    max: 2
-    when:
-      - runner_system_failure
-      - stuck_or_timeout_failure
-      - job_execution_timeout
-      - api_failure
-      - scheduler_failure
-      - unknown_failure
-      - script_failure
-
-  # `pnpm install` plus the native rebuild jsdom needs on Alpine is the whole
-  # cost of this job; the suite itself runs in seconds. At 15 minutes it hit the
-  # ceiling mid-install (measured: exactly 900s, killed), which SKIPPED build,
-  # build:dist and smoke-test — so an infrastructure timeout blocked a merge
-  # without any test having failed. Same fix already applied to cloistr-slides.
-  timeout: 25 minutes
-  variables:
-    CI: "true"
-  before_script:
-    # jsdom requires native dependencies on Alpine
-    - apk add --no-cache python3 make g++
-    - corepack enable && corepack prepare pnpm@10.29.3 --activate
-    - echo "//git.aegis-hq.xyz/api/v4/projects/44/packages/npm/:_authToken=${CI_JOB_TOKEN}" >> .npmrc
-    - pnpm install --frozen-lockfile
-  script:
-    - pnpm lint
-    - pnpm typecheck
-    - pnpm test:unit
-  cache:
-    key: ${CI_COMMIT_REF_SLUG}
-    paths:
-      - node_modules/
-      - .pnpm-store/
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == "master"
-
-# Build the bundle on an ordinary runner, NOT inside kaniko.
-#
-# This job exists because installing this dependency tree under kaniko is
-# pathologically slow: no BuildKit cache mounts means ~410 packages linked into
-# an overlayfs node_modules from a cold store every time. Pipeline 11072
-# measured 54m50s for the install and another 28m in the snapshot before the
-# 90-minute timeout killed it, while the same install here takes ~4 minutes.
-#
-# The rules MUST stay identical to the `build` job's. If this job is skipped on
-# a ref where the image build runs, the Dockerfile's `COPY dist` has nothing to
-# copy and the build fails.
-build:dist:
-  stage: dist
-  image: node:${NODE_VERSION}-alpine
-  # These jobs pull from the Alpine mirrors and the npm registry, and both flake.
-  # Observed on this pipeline alone: an apk mirror aborting mid-download of g++
-  # ("failed to extract cc1plus: Connection aborted"), a runner_system_failure,
-  # and an install that outran its timeout. None were code faults, and each one
-  # blocked a merge by skipping the downstream stages.
-  #
-  # script_failure is included deliberately — for these jobs it almost always
-  # means a fetch died, not that the build is wrong. A genuinely broken build
-  # fails fast and burns only a little extra time.
-  retry:
-    max: 2
-    when:
-      - runner_system_failure
-      - stuck_or_timeout_failure
-      - job_execution_timeout
-      - api_failure
-      - scheduler_failure
-      - unknown_failure
-      - script_failure
-
-  timeout: 20 minutes
-  variables:
-    CI: "true"
-  before_script:
-    # Native deps for the dev dependency tree, same as the test job.
-    - apk add --no-cache python3 make g++
-    - corepack enable && corepack prepare pnpm@10.29.3 --activate
-    - echo "//git.aegis-hq.xyz/api/v4/projects/44/packages/npm/:_authToken=${CI_JOB_TOKEN}" >> .npmrc
-    - pnpm install --frozen-lockfile
-  script:
-    - pnpm build
-    # An empty or missing bundle must fail here rather than ship as an image
-    # that serves a blank page and passes every downstream check.
-    - test -s dist/index.html
-  artifacts:
-    paths:
-      - dist/
-    expire_in: 1 day
-  cache:
-    key: ${CI_COMMIT_REF_SLUG}
-    paths:
-      - node_modules/
-      - .pnpm-store/
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
-
-# Package the bundle from build:dist into the nginx image (runs on default
-# branch + merge_request + renovate/* so Renovate MRs get a green build+smoke
-# pipeline and can auto-merge; pushes :latest only on the default branch).
-# CI_REGISTRY_IMAGE already resolves to
-# registry.aegis-hq.xyz/coldforge/cloistr-space.
-build:
+  image: oci.coldforge.xyz/dockerhub-proxy/python:3.12-alpine
+  rules: [{if: '$PROOF'}]
+  script: ["sleep 60", 'test "$PROOF" = pass']
+build:a:
   extends: .kaniko-build
   stage: build
-  # Two COPY layers over a small context. The old 90-minute allowance was for
-  # the in-kaniko dependency install that no longer happens here.
-  timeout: 20 minutes
-  needs: ["build:dist"]
-  variables:
-    # Layer caching costs more than it saves on a two-layer image, and the
-    # cache-repo push is itself a documented source of timeouts.
-    KANIKO_CACHE: "false"
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
-
-# The app in a real browser, against the bundle from build:dist. Nothing outside the
-# job is asked: relay, signer and the rest are stand-ins (tests/e2e/helpers), and a
-# test fails if another server answers.
-#
-# The image is the one the smoke test uses, so runners have it. Its browser belongs to
-# exactly that version of the test runner. Only that and nostr-tools are installed, in a
-# folder of their own: the whole dependency tree takes minutes.
-e2e:
-  stage: smoke
-  needs: ["build:dist"]
-  image: mcr.microsoft.com/playwright:v1.49.0-jammy
-  timeout: 10 minutes
-  retry:
-    max: 2
-    when:
-      - runner_system_failure
-      - stuck_or_timeout_failure
-      - job_execution_timeout
-      - api_failure
-      - scheduler_failure
-      - unknown_failure
-  variables:
-    CI: "true"
-    E2E_BUILT: "1"
-  script:
-    - mkdir -p /tmp/e2e/tests && cp -r dist playwright.config.ts /tmp/e2e/ && cp -r tests/e2e /tmp/e2e/tests/
-    - cd /tmp/e2e && npm init -y > /dev/null && npm pkg set type=module && npm install --no-audit --no-fund --save-exact @playwright/test@1.49.0 nostr-tools@2.25.2
-    - npx playwright test --project=chromium
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
-
-# Smoke-test gate: load built image in real Chromium, fail on console errors /
-# blank page. Uses the template default SMOKE_IMAGE ($CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA),
-# which matches the :<short-sha> tag .kaniko-build now pushes.
-smoke-test:
-  extends: .smoke-test
-  needs: ["build"]
-  variables:
-    # The image has no addresses of its own, so give the smoke container
-    # staging's, as a deployment would. Job variables reach the container.
-    CLOISTR_RELAY_URL: "wss://relay.staging.cloistr.xyz"
-    CLOISTR_SIGNER_URL: "https://signer.staging.cloistr.xyz"
-    CLOISTR_BLOSSOM_URL: "https://files.staging.cloistr.xyz"
-    CLOISTR_DISCOVERY_URL: "https://discover.staging.cloistr.xyz"
-    CLOISTR_APP_URL: "https://space.staging.cloistr.xyz"
-    CLOISTR_STASH_URL: "https://stash.staging.cloistr.xyz"
-    CLOISTR_TASKS_URL: "https://tasks.staging.cloistr.xyz"
-    CLOISTR_DOCS_URL: "https://docs.staging.cloistr.xyz"
-    CLOISTR_DOCS_API_URL: "https://docs-api.staging.cloistr.xyz"
-    CLOISTR_ENVIRONMENT: "staging"
-    # Deployments derive this from their hostname; appundertest cannot.
-    CLOISTR_BASE_DOMAIN: "staging.cloistr.xyz"
+  rules: [{if: '$PROOF'}]
+  variables: {KANIKO_IMAGE: "$CI_REGISTRY_IMAGE/proof-a", KANIKO_DOCKERFILE_SUBPATH: "/proof.Dockerfile", KANIKO_EXTRA_FLAGS: "--build-arg=WHICH=a"}
+build:b:
+  extends: .kaniko-build
+  stage: build
+  rules: [{if: '$PROOF'}]
+  variables: {KANIKO_IMAGE: "$CI_REGISTRY_IMAGE/proof-b", KANIKO_DOCKERFILE_SUBPATH: "/proof.Dockerfile", KANIKO_EXTRA_FLAGS: "--build-arg=WHICH=b"}
+promote-latest:
+  variables: {PROMOTE_TAG: "proof"}
+  rules: [{if: '$PROOF'}]
