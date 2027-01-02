@@ -150,6 +150,39 @@ build:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
 
+# The app in a real browser, against the bundle from build:dist. Nothing outside the
+# job is asked: relay, signer and the rest are stand-ins (tests/e2e/helpers), and a
+# test fails if another server answers.
+#
+# The image is the one the smoke test uses, so runners have it. Its browser belongs to
+# exactly that version of the test runner. Only that and nostr-tools are installed, in a
+# folder of their own: the whole dependency tree takes minutes.
+e2e:
+  stage: smoke
+  needs: ["build:dist"]
+  image: mcr.microsoft.com/playwright:v1.49.0-jammy
+  timeout: 10 minutes
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+      - job_execution_timeout
+      - api_failure
+      - scheduler_failure
+      - unknown_failure
+  variables:
+    CI: "true"
+    E2E_BUILT: "1"
+  script:
+    - mkdir -p /tmp/e2e/tests && cp -r dist playwright.config.ts /tmp/e2e/ && cp -r tests/e2e /tmp/e2e/tests/
+    - cd /tmp/e2e && npm init -y > /dev/null && npm pkg set type=module && npm install --no-audit --no-fund --save-exact @playwright/test@1.49.0 nostr-tools@2.25.2
+    - npx playwright test --project=chromium
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
+
 # Smoke-test gate: load built image in real Chromium, fail on console errors /
 # blank page. Uses the template default SMOKE_IMAGE ($CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA),
 # which matches the :<short-sha> tag .kaniko-build now pushes.

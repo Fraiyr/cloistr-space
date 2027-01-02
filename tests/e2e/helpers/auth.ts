@@ -1,4 +1,4 @@
-import { Page, expect } from '@playwright/test';
+import { type Page, expect } from '@playwright/test';
 import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate } from 'nostr-tools';
 
 // A throwaway key. Space checks what an extension signs, so the stand-in signs for real.
@@ -25,14 +25,6 @@ export class AuthHelper {
     if (!this.canSign) {
       this.canSign = true;
       await this.page.exposeFunction('__signForTest', (event: EventTemplate) => finalizeEvent(event, KEY));
-      // What it signs is valid, so no real relay may get it: one that has nothing and keeps nothing.
-      await this.page.routeWebSocket((url) => url.hostname !== 'localhost', (ws) =>
-        ws.onMessage((raw) => {
-          const [type, what] = JSON.parse(String(raw));
-          if (type === 'REQ') ws.send(JSON.stringify(['EOSE', what]));
-          if (type === 'EVENT') ws.send(JSON.stringify(['OK', what.id, true, '']));
-        })
-      );
     }
     await this.page.addInitScript((pubkey) => {
       // Mock window.nostr FIRST (before app loads)
@@ -89,7 +81,7 @@ export class AuthHelper {
     } else if (condition === 'slow') {
       await this.page.route('**/*', (route) => {
         // Delay responses by 2-5 seconds to simulate slow connection
-        setTimeout(() => route.continue(), Math.random() * 3000 + 2000);
+        setTimeout(() => route.fallback(), Math.random() * 3000 + 2000);
       });
     } else {
       await this.page.context().setOffline(false);

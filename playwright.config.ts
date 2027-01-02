@@ -12,7 +12,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers: process.env.CI ? 1 : undefined,
-  reporter: 'html',
+  reporter: process.env.CI ? 'list' : 'html',
 
   // global-setup runs for ALL projects. When the signer credential file is
   // absent (local dev without test credentials) it exits cleanly without
@@ -27,7 +27,8 @@ export default defineConfig({
   projects: [
     // ------------------------------------------------------------------
     // Existing projects — local dev server, unauthenticated smoke tests.
-    // These run in CI via the existing gate. NOT CHANGED.
+    // `chromium` runs in CI against the built page (job e2e). Its stand-ins for
+    // relay, signer and the rest are in helpers/fixtures.ts.
     // ------------------------------------------------------------------
     {
       name: 'chromium',
@@ -83,7 +84,7 @@ export default defineConfig({
   // Skip the dev server when running production tests. The dev server is only
   // needed for the local smoke-test projects (chromium/firefox/webkit).
   webServer: isProduction ? undefined : {
-    command: 'pnpm dev',
+    command: process.env.E2E_BUILT ? 'node tests/e2e/serve.mjs' : 'pnpm dev',
     url: 'http://localhost:5173',
     reuseExistingServer: true,
     timeout: 10000,
