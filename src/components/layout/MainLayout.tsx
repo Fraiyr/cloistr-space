@@ -102,12 +102,14 @@ export function MainLayout() {
               }}
             />
           </SpaceNotificationProvider>
-          <main id="main-content" className="flex-1 overflow-auto p-6">
+          {/* Not a <main>: AppShell puts one around everything, and a page has one.
+              tabIndex so that the skip link above moves the keyboard here. */}
+          <div id="main-content" tabIndex={-1} className="flex-1 overflow-auto p-6 focus:outline-none">
             {/* The page belongs to one account. Switching to another in the header
                 starts it afresh; otherwise what the first person had typed and not
                 sent stayed on the second person's screen, private threads too. */}
             <Outlet key={pubkey ?? 'signed-out'} />
-          </main>
+          </div>
           <Footer />
         </div>
         </MembershipWishesProvider>

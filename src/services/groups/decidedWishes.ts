@@ -11,6 +11,7 @@ import type { UnsignedEvent } from 'nostr-tools';
 import { createLoadThenWrite, type LoadThenWrite } from '@cloistr/threads';
 import type { RelayClient } from '../headless';
 import type { ListSigner } from '../threads/threadsList';
+import { classifySignerError } from '@cloistr/ui';
 
 export const STATE_KIND = 30078;
 export const STATE_D = 'cloistr-space-state';
@@ -23,7 +24,8 @@ interface SpaceState {
   [other: string]: unknown;
 }
 
-export function openDecidedWishes(signer: ListSigner, relay: RelayClient): LoadThenWrite<SpaceState> {
+/** @param onRefused The person or their signer said no to opening it: do not ask again by yourself. */
+export function openDecidedWishes(signer: ListSigner, relay: RelayClient, onRefused?: () => void): LoadThenWrite<SpaceState> {
   let newestSeen = 0;
   return createLoadThenWrite<SpaceState>({
     kind: STATE_KIND,
@@ -46,7 +48,12 @@ export function openDecidedWishes(signer: ListSigner, relay: RelayClient): LoadT
     empty: { decidedWishes: [] },
     decode: async (content, event) => {
       if (!signer.nip44Decrypt) throw new Error('This sign-in method cannot open the record.');
-      const doc: unknown = JSON.parse(await signer.nip44Decrypt(event.pubkey, content));
+      const text = await signer.nip44Decrypt(event.pubkey, content).catch((err: unknown) => {
+        // A signer that did not answer in time has not said no.
+        if (classifySignerError(err) === 'terminal') onRefused?.();
+        throw err;
+      });
+      const doc: unknown = JSON.parse(text);
       if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) throw new Error('The record is not readable.');
       const ids = (doc as SpaceState).decidedWishes;
       return { ...doc, decidedWishes: Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : [] };

@@ -68,7 +68,7 @@ export function useGroupAdmin(groupId: string): UseGroupAdminReturn {
       try {
         const result = await addGroupMember(signer, relay, groupId, pubkey);
         if (!result.ok) {
-          setNotice(REFUSAL_MESSAGE[result.reason]);
+          setNotice(result.message ?? REFUSAL_MESSAGE[result.reason]);
           return false;
         }
         setNotice('Member added.');
@@ -92,7 +92,7 @@ export function useGroupAdmin(groupId: string): UseGroupAdminReturn {
       try {
         const result = await removeGroupMember(signer, relay, groupId, pubkey);
         if (!result.ok) {
-          setNotice(REFUSAL_MESSAGE[result.reason]);
+          setNotice(result.message ?? REFUSAL_MESSAGE[result.reason]);
           return false;
         }
         setNotice('Member removed.');

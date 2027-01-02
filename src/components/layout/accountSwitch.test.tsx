@@ -56,5 +56,5 @@ it("the second account does not see the first one's unsent text", () => {
 it('the pages and the header’s bell get the same word on who wants to join', () => {
   render(page());
   expect(screen.getByTestId('wishes')).toContainElement(screen.getByLabelText('Draft'));
-  expect(screen.getByTestId('wishes')).toContainElement(document.querySelector('main'));
+  expect(screen.getByTestId('wishes')).toContainElement(document.querySelector('#main-content'));
 });

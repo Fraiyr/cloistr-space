@@ -63,6 +63,7 @@ describe('what is asked', () => {
     service.subscribe([filter as NDKFilter]);
     void service.readFromOwnRelays(filter as NDKFilter).catch(() => {});
     void service.readFromEveryOwnRelay(filter as NDKFilter).catch(() => {});
+    await new Promise((r) => setTimeout(r, 0));
     expect(asked.slice(0, 2).map((a) => a.set)).toEqual([all, all]);
     // The two readings: Cloistr's relay by itself, whose answer alone counts, and the others.
     const read = asked.slice(2).map((a) => a.set as string[]);

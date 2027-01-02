@@ -11,7 +11,7 @@ import { GroupSettings } from './GroupSettings';
 import { ThreadsView } from '@/components/threads/ThreadsView';
 import { NotPrivate } from './ProjectNotices';
 import { useGroupMembers } from '@/services/groups/useGroupMembers';
-import { useGroupOwner, useTakeOver } from '@/services/groups/useGroupOwner';
+import { useGroupOwner, useTakeOver, useTakeOverFailure } from '@/services/groups/useGroupOwner';
 import { useWishDesk } from '@/services/groups/useMembershipWishes';
 import { useAuthStore } from '@/stores/authStore';
 import { can } from '@/services/groups/permissions';
@@ -42,6 +42,7 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew, 
   const { pubkey } = useAuthStore();
   const { members, refresh } = useGroupMembers(groupId);
   useTakeOver(groupId, refresh);
+  const notTakenOver = useTakeOverFailure(groupId);
   const mine = members.find((m) => m.pubkey === pubkey)?.permissions ?? [];
   const canAdmin = can(mine, 'edit-metadata');
 
@@ -90,6 +91,17 @@ export function GroupWorkspace({ groupId, groupName, onLeaveGroup, onCreateNew, 
   return (
     <div className="flex h-full flex-col">
       {ownMarkedPrivate && <NotPrivate key={groupId} groupId={groupId} />}
+      {notTakenOver && (
+        <div role="alert" className="flex items-start gap-3 border-b border-cloistr-warning/30 bg-cloistr-warning/10 px-4 py-2 text-sm text-cloistr-light/80">
+          <p className="flex-1">
+            This project was handed to you, but its member and admin lists are not saved in your name yet, so its members may
+            not be able to read it. {notTakenOver.reason}
+          </p>
+          <button onClick={notTakenOver.tryAgain} className="min-h-[44px] shrink-0 px-2 text-cloistr-primary hover:underline">
+            Try again
+          </button>
+        </div>
+      )}
       {/* Header with tabs */}
       <div className="border-b border-cloistr-light/10">
         <div className="flex items-center justify-between px-4 py-3">

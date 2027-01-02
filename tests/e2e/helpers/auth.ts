@@ -1,10 +1,15 @@
-import { Page, expect } from '@playwright/test';
+import { type Page, expect } from '@playwright/test';
+import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate } from 'nostr-tools';
+
+// A throwaway key. Space checks what an extension signs, so the stand-in signs for real.
+const KEY = generateSecretKey();
 
 export class AuthHelper {
   readonly page: Page;
 
-  // Mock pubkey - 64 hex chars
-  static readonly MOCK_PUBKEY = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  static readonly MOCK_PUBKEY = getPublicKey(KEY);
+
+  private canSign = false;
 
   constructor(page: Page) {
     this.page = page;
@@ -17,17 +22,16 @@ export class AuthHelper {
   async mockAuthenticatedState() {
     const mockPubkey = AuthHelper.MOCK_PUBKEY;
 
+    if (!this.canSign) {
+      this.canSign = true;
+      await this.page.exposeFunction('__signForTest', (event: EventTemplate) => finalizeEvent(event, KEY));
+    }
     await this.page.addInitScript((pubkey) => {
       // Mock window.nostr FIRST (before app loads)
       // This is what connectNip07() from collab-common checks
       (window as any).nostr = {
         getPublicKey: async () => pubkey,
-        signEvent: async (event: any) => ({
-          ...event,
-          id: 'mock-event-id-' + Date.now(),
-          pubkey: pubkey,
-          sig: '0'.repeat(128), // 64 bytes hex
-        }),
+        signEvent: (event: any) => (window as any).__signForTest(event),
         nip04: {
           encrypt: async (_pubkey: string, _plaintext: string) => 'mock-encrypted',
           decrypt: async (_pubkey: string, _ciphertext: string) => 'mock-decrypted',
@@ -77,7 +81,7 @@ export class AuthHelper {
     } else if (condition === 'slow') {
       await this.page.route('**/*', (route) => {
         // Delay responses by 2-5 seconds to simulate slow connection
-        setTimeout(() => route.continue(), Math.random() * 3000 + 2000);
+        setTimeout(() => route.fallback(), Math.random() * 3000 + 2000);
       });
     } else {
       await this.page.context().setOffline(false);

@@ -143,8 +143,10 @@ test.describe('Projects View', () => {
     // Main content should still be visible on mobile
     await expect(projectsView.mainContent).toBeVisible();
 
-    // Sidebar should still be accessible
-    await expect(projectsView.sidebar).toBeVisible();
+    // On a phone the pages are behind the menu button
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await expect(page.getByRole('dialog', { name: 'Menu' }).getByRole('link', { name: 'Activity' })).toBeVisible();
+    await page.keyboard.press('Escape');
 
     // Check if project cards adapt to mobile layout
     if ((await projectsView.getProjectCount()) > 0) {
@@ -154,6 +156,7 @@ test.describe('Projects View', () => {
 
   test('keyboard navigation works', async ({ page, projectsView }) => {
     await projectsView.goto();
+    await expect(projectsView.mainContent).toBeVisible();
 
     // Test tab navigation
     await page.keyboard.press('Tab');

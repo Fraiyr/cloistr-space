@@ -52,7 +52,7 @@ const NOBODY: GroupMember[] = [];
  * Hook for fetching members of a group
  */
 export function useGroupMembers(groupId: string): UseGroupMembersReturn {
-  const { fetchFromOwnRelays, readFromHomeRelay, isConnected } = useNdk();
+  const { fetchFromOwnRelays, readFromHomeRelay, isConnected, projectSignIns } = useNdk();
   // With the project they are of: until another one's arrive, it has none.
   const [loaded, setLoaded] = useState<{ groupId: string; members: GroupMember[]; unverifiable: boolean } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -172,7 +172,7 @@ export function useGroupMembers(groupId: string): UseGroupMembersReturn {
     return () => {
       cancelled = true;
     };
-  }, [fetchFromOwnRelays, readFromHomeRelay, isConnected, groupId, refreshKey]);
+  }, [fetchFromOwnRelays, readFromHomeRelay, isConnected, groupId, refreshKey, projectSignIns]);
 
   const mine = loaded?.groupId === groupId ? loaded : null;
   return {

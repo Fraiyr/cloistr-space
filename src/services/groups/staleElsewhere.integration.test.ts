@@ -61,12 +61,13 @@ async function relay(kept: Event[], delayMs: number | 'silent') {
   return { url: `ws://127.0.0.1:${(wss.address() as { port: number }).port}`, got };
 }
 
-async function world(home: Event[], delayMs: number | 'silent', other: Event[] = OLD) {
+async function world(home: Event[], delayMs: number | 'silent', other: Event[] = OLD, second: number | 'silent' = 0, third?: { kept: Event[]; delay: number | 'silent' }) {
   const ours = await relay(home, delayMs);
   // Two of them: NDK ends a question soon after the second answer, without ours.
   const theirs = await relay(other, 0);
-  const more = await relay(other, 0);
-  const service = new NdkService({ explicitRelayUrls: [theirs.url, more.url, ours.url], projectRelayUrls: [ours.url], outboxIndexerUrls: [], autoConnect: false, relayAuthEnabled: false });
+  const more = await relay(other, second);
+  const last = third && (await relay(third.kept, third.delay));
+  const service = new NdkService({ explicitRelayUrls: [theirs.url, more.url, ...(last ? [last.url] : []), ours.url], projectRelayUrls: [ours.url], outboxIndexerUrls: [], autoConnect: false, relayAuthEnabled: false });
   closing.push(() => service.disconnect());
   await service.connect();
   await new Promise((r) => setTimeout(r, 200));
@@ -76,10 +77,11 @@ async function world(home: Event[], delayMs: number | 'silent', other: Event[] =
     fetchFromOwnRelays: (f) => service.fetchFromOwnRelays(f),
     readFromOwnRelays: (f) => service.readFromOwnRelays(f),
     readFromHomeRelay: (f) => service.readFromHomeRelay(f),
+    readFromProjectRelay: (f) => service.readFromProjectRelay(f),
     readFromEveryOwnRelay: (f) => service.readFromEveryOwnRelay(f),
   });
   const written = (kind: number) => ours.got.filter((e) => e.kind === kind).sort((x, y) => x.created_at - y.created_at).at(-1);
-  return { client, ours, theirs, written };
+  return { client, ours, theirs, last, written };
 }
 const as = (sk: Uint8Array) => ({ getPublicKey: async () => getPublicKey(sk), signEvent: async (e: UnsignedEvent) => finalizeEvent(e, sk) }) as unknown as SignerInterface;
 const names = (e?: Event) => (e?.tags ?? []).filter((t) => t[0] === 'p').map((t) => t[1]).sort();
@@ -138,11 +140,60 @@ describe('our relay says nothing at all, the others have their older copy', () =
   }, 90_000);
 });
 
-it('a project that is only on other relays moves to ours with its first edit, whole', async () => {
-  w = await world([], 0, TODAY);
+it('a project that is only on other relays moves to ours with its first edit, whole, without what strangers wrote', async () => {
+  const stranger = at(99, 39002, people(NEW), generateSecretKey());
+  w = await world([], 0, [...TODAY, stranger]);
   expect((await addGroupMember(as(ownerSk), w.client, ID, NEW)).ok).toBe(true);
   expect(names(w.written(39002))).toEqual([OWNER, ANNA, BEN, CARA, HEIR, NEW].sort());
-  // The rest of it is found as before; ours gets the details with the next change to them.
-  expect((await updateGroupMetadata(as(ownerSk), w.client, ID, { name: 'Roses' })).ok).toBe(true);
-  expect(w.written(39000)?.tags).toEqual(expect.arrayContaining([['name', 'Roses'], ['private']]));
+  expect(w.written(39000)?.id).toBe(TODAY[0].id);
+  expect(w.written(39001)?.id).toBe(TODAY[1].id);
+  expect(w.ours.got.map((e) => e.id)).not.toContain(stranger.id);
 }, 40_000);
+
+describe('ours has the project but not the list being changed', () => {
+  it.each([
+    ['members', 39002, () => addGroupMember(as(ownerSk), w.client, ID, NEW)],
+    ['admins', 39001, () => setGroupPermissions(as(ownerSk), w.client, ID, CARA, ['add-user'])],
+  ] as [string, number, () => Promise<{ ok: boolean }>][])('%s: refused, not built on the older one', async (_what, kind, edit) => {
+    w = await world(TODAY.filter((e) => e.kind !== kind), 0);
+    expect((await edit()).ok).toBe(false);
+    expect(w.ours.got).toEqual([]);
+    // What is not missing can still be changed.
+    expect((await updateGroupMetadata(as(ownerSk), w.client, ID, { name: 'Roses' })).ok).toBe(true);
+  }, 40_000);
+});
+
+it('a relay that is gone holds nothing up once ours has answered, and what the living one adds is not lost', async () => {
+  const extra = finalizeEvent({ kind: 39003, content: '', created_at: 5, tags: [['d', ID]] }, ownerSk);
+  w = await world(TODAY, 0, [extra], 'silent');
+  const since = Date.now();
+  const read = await w.client.read!({ kinds: [39002, 39003], '#d': [ID] });
+  expect(Date.now() - since).toBeLessThan(3500);
+  expect(read.answeredBy).toBeGreaterThan(0);
+  expect(read.events.map((e) => e.kind).sort()).toEqual([39002, 39003]);
+  expect((await addGroupMember(as(ownerSk), w.client, ID, NEW)).ok).toBe(true);
+}, 40_000);
+
+describe('a project ours never had, today\u2019s state on one relay, older ones on two others', () => {
+  it.each([0, 1000, 3000, 6000])('that relay answers after %i ms: nobody is lost', async (delay) => {
+    w = await world([], 0, OLD, 0, { kept: TODAY, delay });
+    expect((await addGroupMember(as(ownerSk), w.client, ID, NEW)).ok).toBe(true);
+    expect(names(w.written(39002))).toEqual([OWNER, ANNA, BEN, CARA, HEIR, NEW].sort());
+    expect(names(w.written(39001))).toEqual([OWNER, BEN].sort());
+    expect(w.written(39000)?.tags).toContainEqual(['name', 'Garden club']);
+  }, 40_000);
+
+  it.each([
+    ['adding', async () => { const r = await addGroupMember(as(ownerSk), w.client, ID, NEW); return r.ok ? '' : r.message; }],
+    ['naming an admin', async () => (await setGroupPermissions(as(ownerSk), w.client, ID, ANNA, ['add-user'])).reason],
+    ['changing the details', async () => (await updateGroupMetadata(as(ownerSk), w.client, ID, { name: 'Other' })).reason],
+  ] as [string, () => Promise<string | undefined>][])('it does not answer: %s is refused within one wait, and says which relay and what helps', async (_what, edit) => {
+    w = await world([], 0, OLD, 0, { kept: TODAY, delay: 'silent' });
+    const since = Date.now();
+    const says = await edit();
+    expect(Date.now() - since).toBeLessThan(18_000);
+    expect(says).toContain(new URL(w.last!.url).host);
+    expect(says).toMatch(/Try again later, or remove it from your relay list in your profile if it is gone\. Nothing was changed\./);
+    expect(w.ours.got).toEqual([]);
+  }, 40_000);
+});

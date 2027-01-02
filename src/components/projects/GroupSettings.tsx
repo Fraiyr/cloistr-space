@@ -21,7 +21,7 @@ import { extractOwnerPrefix } from '@/services/groups/ownership';
 import { closeNotPrivate, OlderProject, WhoCanRead } from './ProjectNotices';
 import { useMemo, useState } from 'react';
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
-import { useGroupOwner, useTakeOverFailure } from '@/services/groups/useGroupOwner';
+import { useGroupOwner } from '@/services/groups/useGroupOwner';
 import { useGroups } from '@/services/groups/useGroups';
 import { FinishProjectSetup } from './FinishProjectSetup';
 
@@ -42,7 +42,6 @@ interface Edits {
 export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
   const admin = useGroupAdmin(groupId);
   const owner = useGroupOwner(groupId);
-  const takeOverFailure = useTakeOverFailure(groupId);
   const { groups } = useGroups();
   /**
    * MATCH ON `identifier`, NOT `id`.
@@ -194,12 +193,6 @@ export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
           onDismiss={owner.dismiss}
         />
       )}
-      {takeOverFailure && (
-        <p role="status" className="text-xs text-cloistr-warning">
-          This project was handed to you, but its member and admin lists are not saved in your name yet.{' '}
-          {takeOverFailure} Space tries again the next time you open the project.
-        </p>
-      )}
       {!owner.isLoading && owner.ownership?.status === 'unread' && (
         <p role="status" className="text-xs text-cloistr-light/70">
           Could not load who owns this project, try again.
@@ -285,16 +278,13 @@ function OwnershipTransfer({
       ) : (
         <div className="space-y-3 rounded-lg border border-cloistr-error/20 bg-cloistr-error/5 p-3">
           <p className="text-xs text-cloistr-light/70">
-            Ownership is derived from this group's creation event. This client, and
-            any client that checks that event, will walk the transfer chain to
-            recognise the new owner.
+            The new owner needs to be a member. Members, name and settings stay as they are.
           </p>
           <p className="text-xs text-cloistr-warning">
-            Once transferred, reversing this requires the new owner's cooperation.
+            You and all other admins lose your rights in this project. The new owner starts as its only admin and can name
+            admins again.
           </p>
-          <p className="text-xs text-cloistr-light/70">
-            They need to be a member. Members, name and privacy stay as they are.
-          </p>
+          <p className="text-xs text-cloistr-warning">You cannot take this back yourself: only the new owner can hand it back.</p>
           <Field
             label="New owner (npub or hex pubkey)"
             value={successor}

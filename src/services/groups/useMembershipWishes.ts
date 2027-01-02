@@ -80,10 +80,12 @@ export interface WishDesk {
   markSeen: () => void;
   /** Added, removed or ignored: this person's requests so far are dealt with, on all the owner's devices. */
   settle: (groupId: string, pubkey: string) => void;
+  /** Asks the record once more, right before acting: a page cut off for a while may have missed a decision. */
+  stillOpen: (groupId: string, pubkey: string) => Promise<boolean>;
   /** Why one that was dealt with may show again elsewhere. */
   error: string | null;
 }
 
-export const NO_WISHES: WishDesk = { projects: new Map(), unseen: 0, markSeen: () => {}, settle: () => {}, error: null };
+export const NO_WISHES: WishDesk = { projects: new Map(), unseen: 0, markSeen: () => {}, settle: () => {}, stillOpen: async () => true, error: null };
 export const WishDeskContext = createContext<WishDesk>(NO_WISHES);
 export const useWishDesk = () => useContext(WishDeskContext);
