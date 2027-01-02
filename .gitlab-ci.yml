@@ -15,6 +15,9 @@ include:
   - project: 'coldforge/ci-templates'
     ref: main
     file: '/templates/frontend-smoke.yml'
+  - project: 'coldforge/ci-templates'
+    ref: main
+    file: '/templates/vuln-gate.yml'
 
 # Test and type-check
 test:
@@ -64,6 +67,8 @@ test:
       - node_modules/
       - .pnpm-store/
   rules:
+    - if: '$BROWSER_NIGHTLY == "true"'
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "master"
 
@@ -125,6 +130,8 @@ build:dist:
       - node_modules/
       - .pnpm-store/
   rules:
+    - if: '$BROWSER_NIGHTLY == "true"'
+      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
@@ -146,6 +153,8 @@ build:
     # cache-repo push is itself a documented source of timeouts.
     KANIKO_CACHE: "false"
   rules:
+    - if: '$BROWSER_NIGHTLY == "true"'
+      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
@@ -179,6 +188,8 @@ e2e:
     - cd /tmp/e2e && npm init -y > /dev/null && npm pkg set type=module && npm install --no-audit --no-fund --save-exact @playwright/test@1.49.0 nostr-tools@2.25.2
     - npx playwright test --project=chromium
   rules:
+    - if: '$BROWSER_NIGHTLY == "true"'
+      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH =~ /^renovate\// && $CI_OPEN_MERGE_REQUESTS == null'
@@ -204,3 +215,14 @@ smoke-test:
     CLOISTR_ENVIRONMENT: "staging"
     # Deployments derive this from their hostname; appundertest cannot.
     CLOISTR_BASE_DOMAIN: "staging.cloistr.xyz"
+
+# Red when a merge request adds a library with a known flaw. How to read it, and
+# how to let one pass: ci-templates, templates/vuln-gate.yml.
+vuln:npm:
+  extends: .vuln-gate-npm
+
+# The same look at the default branch, once a night, from the pipeline schedule
+# "Nightly library check" (VULN_NIGHTLY=true and BROWSER_NIGHTLY=true). The second
+# variable is why the jobs above start with a `never`: nothing else runs then.
+vuln:nightly:npm:
+  extends: .vuln-nightly-npm
