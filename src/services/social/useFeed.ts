@@ -9,9 +9,13 @@ import { connectedRelayUrls, needsExplicitRelays, widenRelays } from './globalRe
 import { useAuthStore } from '@/stores/authStore';
 import { useContactsStore } from '@/stores/contactsStore';
 import { saveSnapshot, loadSnapshot, shouldPersist, upsertNote } from './feedSnapshot';
+import { useFeedModePref } from './useFeedModePref';
 import { saveNotes, loadNotes } from '@/services/cache';
 import { tryParseEmbeddedNote } from './noteProjection';
 import { describedMedia } from './noteContent';
+import { zapSats } from './zapSats';
+import { useWotAuthors, type WotAuthors } from './useWotAuthors';
+import { nextPageUntil, splitAuthorFilters, type ChunkPage } from './wotGraph';
 import {
   NOTE_KIND,
   REACTION_KIND,
@@ -72,6 +76,8 @@ interface UseFeedReturn {
   mode: FeedMode;
   /** Number of contacts the following/wot filters are built from. */
   followingCount: number;
+  /** Who the wot tab is built from, and how sure we are of it. */
+  wot: WotAuthors;
   /**
    * Set the local reacted/reposted flag for a note.
    *
@@ -177,7 +183,14 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
   const { pubkey } = useAuthStore();
   const { contacts } = useContactsStore();
 
-  const [mode, setMode] = useState<FeedMode>(options.mode ?? 'following');
+  // The person's remembered tab, synced across devices via feedPrefs.ts --
+  // unless this caller pins a fixed mode (HashtagView always wants 'global'
+  // and never offers a switcher), in which case that pin wins outright.
+  const { mode: prefMode, choose: setPrefMode } = useFeedModePref();
+  const mode = options.mode ?? prefMode;
+  const setMode = setPrefMode;
+  const wot = useWotAuthors(mode === 'wot');
+  const { authors: wotAuthors, status: wotStatus, refresh: refreshWot } = wot;
   const [notes, setNotes] = useState<Note[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -198,12 +211,17 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
    * because upsertNote makes redelivery free.
    */
   const globalRelaysRef = useRef<string[]>([]);
-  const subscriptionRef = useRef<NDKSubscription | null>(null);
+  const subscriptionsRef = useRef<NDKSubscription[]>([]);
   const seenIdsRef = useRef(new Set<string>());
   // Dedup for kind:6 events specifically. seenIdsRef tracks kind:1 IDs; a
   // repost event has a different ID and must not land in that set.
   const seenRepostIdsRef = useRef(new Set<string>());
   const oldestTimestampRef = useRef<number | null>(null);
+  // The web-of-trust feed asks in author chunks, each with its own limit, so it
+  // pages by its own cursor (see nextPageUntil). It moves only on loadMore: a
+  // wider author set must re-read the same page, not start below it.
+  const wotUntilRef = useRef<number | null>(null);
+  const wotPageRef = useRef<{ chunks: ChunkPage[]; limit: number }>({ chunks: [], limit: 0 });
   const engagementRef = useRef(new Map<string, NoteEngagement>());
   // Notes the CURRENT USER has reacted to / reposted, as observed in the
   // engagement stream. userReacted used to be a hardcoded false with a TODO, so
@@ -379,16 +397,21 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
     // leaving counts at zero after a manual refresh.
     seenEngagementRef.current.clear();
     oldestTimestampRef.current = Math.floor(Date.now() / 1000);
+    wotUntilRef.current = null;
+    refreshWot();
     setNotes([]);
     setHasMore(true);
     setIsLoading(true);
     setError(null);
     setRefreshKey((k) => k + 1);
-  }, []);
+  }, [refreshWot]);
 
   const loadMore = useCallback(() => {
     if (!hasMore || isLoading) return;
 
+    if (wotUntilRef.current !== null) {
+      wotUntilRef.current = nextPageUntil(wotPageRef.current.chunks, wotPageRef.current.limit, wotUntilRef.current);
+    }
     // Trigger subscription with older until timestamp
     setRefreshKey((k) => k + 1);
   }, [hasMore, isLoading]);
@@ -424,27 +447,30 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
     engagementRef.current.clear();
     seenEngagementRef.current.clear();
     oldestTimestampRef.current = Math.floor(Date.now() / 1000);
+    wotUntilRef.current = null;
+    setIsLoading(true);
+    setHasMore(true);
 
     // Try IndexedDB first (persists across sessions), fall back to
     // sessionStorage (survives reload only). The sessionStorage snapshot
     // remains as a synchronous fallback for when IndexedDB is unavailable
     // or slow to open.
     const sessionNotes = loadSnapshot(mode, pubkey);
-    if (sessionNotes.length > 0) {
-      setNotes(sessionNotes);
-      for (const note of sessionNotes) seenIdsRef.current.add(note.id);
-    }
+    // Even when there is nothing saved: leaving the old notes up would mix the
+    // previous tab's posts into this one.
+    setNotes(sessionNotes);
+    for (const note of sessionNotes) seenIdsRef.current.add(note.id);
 
     // IndexedDB is async, so it may arrive after the sessionStorage restore.
     // If it has more notes, use those instead.
     void loadNotes(mode, pubkey).then((cached) => {
-      if (cached.length === 0) return;
+      if (cached.length === 0 || notesOwnerRef.current !== owner) return;
       // Only upgrade if we got more from IndexedDB than sessionStorage gave.
       // If sessionStorage had content and IndexedDB is stale, keep what we have.
       if (cached.length <= sessionNotes.length) return;
 
-      setNotes(cached);
-      seenIdsRef.current.clear();
+      // Merged, not swapped in: the relays may have answered first.
+      setNotes((prev) => cached.reduce(upsertNote, prev));
       for (const note of cached) seenIdsRef.current.add(note.id);
     });
   }, [mode, pubkey]);
@@ -476,7 +502,8 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
     }
 
     // Build filter based on mode
-    const buildFilters = (): NDKFilter[] => {
+    // More than one group only for wot, whose authors are split up.
+    const buildFilters = (): NDKFilter[][] => {
       const baseFilter: NDKFilter = {
         kinds: [NOTE_KIND, REPOST_KIND],
         limit: pageSize,
@@ -488,32 +515,51 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
       }
 
       switch (mode) {
-        case 'following':
-          if (following.length === 0) {
-            // No contacts, return empty
-            return [];
-          }
-          return [{ ...baseFilter, authors: following }];
+        case 'following': {
+          // The reader's own posts too: without them a post just sent showed
+          // nowhere but in Global and looked as if it had failed.
+          const authors = pubkey && !following.includes(pubkey) ? [...following, pubkey] : following;
+          return authors.length === 0 ? [] : [[{ ...baseFilter, authors }]];
+        }
 
         case 'wot':
-          // For now, WoT is same as following
-          // TODO: Implement 2nd degree follows
-          if (following.length === 0) {
-            return [];
-          }
-          return [{ ...baseFilter, authors: following }];
+          wotUntilRef.current ??= Math.floor(Date.now() / 1000);
+          // No follows and no starter list: everyone, rather than nothing.
+          if (wotAuthors.length === 0) return [[{ ...baseFilter, until: wotUntilRef.current }]];
+          // The reader's own too, as in Following.
+          return splitAuthorFilters(
+            pubkey && !wotAuthors.includes(pubkey) ? [pubkey, ...wotAuthors] : wotAuthors,
+            { ...baseFilter, until: wotUntilRef.current },
+            pageSize,
+          );
 
         case 'global':
-          return [baseFilter];
+          return [[baseFilter]];
 
         default:
-          return [baseFilter];
+          return [[baseFilter]];
       }
     };
 
-    const filters = buildFilters();
+    // Whose feed this is, is not known yet. Stay loading.
+    if (mode === 'wot' && wotStatus === 'loading' && wotAuthors.length === 0) return;
 
-    if (filters.length === 0) {
+    const groups = buildFilters();
+
+    // Which chunk an event belongs to, to page each chunk correctly.
+    const chunkOf = new Map<string, ChunkPage>();
+    if (mode === 'wot') {
+      const filters = groups.flat();
+      const chunks = filters.map((f) => {
+        const chunk: ChunkPage = { ids: new Set(), oldest: Infinity };
+        for (const a of f.authors ?? []) chunkOf.set(a, chunk);
+        return chunk;
+      });
+      if (wotAuthors.length === 0) chunkOf.set('*', chunks[0]);
+      wotPageRef.current = { chunks, limit: filters[0]?.limit ?? pageSize };
+    }
+
+    if (groups.length === 0) {
       // Use setTimeout to avoid synchronous setState in effect
       const timer = setTimeout(() => {
         setIsLoading(false);
@@ -522,11 +568,18 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
       return () => clearTimeout(timer);
     }
 
+    let waitingFor = groups.length;
     try {
-      const sub = subscribeStream(subscribe, filters, {
+      subscriptionsRef.current = groups.map((filters) => subscribeStream(subscribe, filters, {
         onEvent: (event: NDKEvent) => {
         const id = event.id;
         if (!id) return;
+
+        const chunk = chunkOf.get(event.pubkey) ?? chunkOf.get('*');
+        if (chunk) {
+          chunk.ids.add(id);
+          chunk.oldest = Math.min(chunk.oldest, event.created_at ?? Infinity);
+        }
 
         // Kind:6 (repost) -- extract the embedded kind:1 and surface it with
         // reposter attribution. The embedded event is validated before any field
@@ -590,6 +643,8 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
         setNotes((prev) => upsertNote(prev, note));
       },
         onEose: () => {
+        waitingFor -= 1;
+        if (waitingFor > 0) return;
         loadTiming.mark('feed-eose');
         loadTiming.seal();
         setIsLoading(false);
@@ -617,18 +672,12 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
       // would have multiplied the duplication instead of curing it.
       }, {
         closeOnEose: false,
-        // Global only. following and wot carry authors, so NDK's outbox routing
-        // already spans the relays their authors write to -- overriding it
-        // would CONFINE them to relays we happen to be connected to, making
-        // those feeds worse.
+        // Global and wot; see needsExplicitRelays. following keeps NDK's outbox
+        // routing, which spans the relays its authors write to.
         relaySet: needsExplicitRelays(mode)
           ? service?.getRelaySetFor(globalRelays)
           : undefined,
-      });
-
-      subscriptionRef.current = sub;
-
-
+      }));
 
     } catch (err) {
       // Use setTimeout to avoid synchronous setState in effect
@@ -639,15 +688,15 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
     }
 
     return () => {
-      subscriptionRef.current?.stop();
-      subscriptionRef.current = null;
+      subscriptionsRef.current.forEach((sub) => sub.stop());
+      subscriptionsRef.current = [];
     };
     // globalRelays is the dependency that matters here: widenRelays returns the
     // SAME array when nothing was added, so its identity changes exactly when
     // the relay set widens. That is what stops an explicit relaySet freezing
     // the feed to whatever happened to be connected at mount, and it is inert
     // for every other mode because the ref never grows for them.
-  }, [subscribe, isConnected, mode, following, hashtag, pageSize, refreshKey, globalRelays, service]);
+  }, [subscribe, isConnected, mode, following, pubkey, wotAuthors, wotStatus, hashtag, pageSize, refreshKey, globalRelays, service]);
 
   // The engagement subscription's id set, settled on a trailing edge.
   //
@@ -728,20 +777,7 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
         }
       } else if (event.kind === ZAP_RECEIPT_KIND) {
         current.zapCount++;
-        // Try to parse amount from bolt11 tag
-        const bolt11 = event.tags.find((t) => t[0] === 'bolt11')?.[1];
-        if (bolt11) {
-          const amountMatch = bolt11.match(/lnbc(\d+)([munp]?)/i);
-          if (amountMatch) {
-            const [, num, unit] = amountMatch;
-            let sats = parseInt(num, 10);
-            if (unit === 'm') sats *= 100000;
-            else if (unit === 'u') sats *= 100;
-            else if (unit === 'n') sats /= 10;
-            else if (unit === 'p') sats /= 10000;
-            current.zapAmount += sats;
-          }
-        }
+        current.zapAmount += zapSats(event.tags);
       } else if (event.kind === NOTE_KIND) {
         current.replies++;
       }
@@ -803,6 +839,8 @@ export function useFeed(options: UseFeedOptions = {}): UseFeedReturn {
      * elsewhere starts here with an empty one until they import it.
      */
     followingCount: following.length,
+    /** Who the wot tab is built from, and how sure we are of it. */
+    wot,
     markReacted,
     markReposted,
     /**

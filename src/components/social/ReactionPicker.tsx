@@ -54,18 +54,20 @@ export function ReactionPicker({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    const onDown = (e: MouseEvent) => {
+    // Not mousedown: after a long press a phone sends one for the touch that opened
+    // this, and it closed at once. pointerdown comes only with a new touch or click.
+    const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
 
     document.addEventListener('keydown', onKey);
     // Capture phase: the reaction button stops propagation on its own click,
     // so a bubble-phase listener would never see a second press on it.
-    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('pointerdown', onDown, true);
 
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('pointerdown', onDown, true);
     };
   }, [onClose]);
 
@@ -144,6 +146,7 @@ export function ReactionPicker({
                   >
                     {src ? (
                       <img
+                        referrerPolicy="no-referrer"
                         src={src}
                         alt={`:${entry.shortcode}:`}
                         className="h-7 w-7 rounded object-contain"

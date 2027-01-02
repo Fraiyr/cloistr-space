@@ -3,12 +3,15 @@ import { AppShell, AppShellToggle } from '@cloistr/ui/components';
 import { config } from '@/config/environment';
 import { Header as UnifiedHeader, Footer } from '@cloistr/ui/components';
 import { SpaceNavLinks } from './SpaceNavLinks';
+import { MembershipWishesProvider } from './MembershipWishesProvider';
+import { NewVersionNotice } from './NewVersionNotice';
 import { SpaceNotificationProvider } from './SpaceNotifications';
 import { ToastContainer } from '@/components/common/Toast';
 import { useContactsSync } from '@/services/crdt';
 import { useRelayPrefsSync } from '@/services/nostr';
 import { useThreadKeyLoader } from '@/services/threads/useThreadKeyStore';
 import { useHandoffResender } from '@/services/threads/useThreadKeyGrant';
+import { useThreadsListSync } from '@/services/threads/useThreadsList';
 import { useAuth } from '@/components/auth/AuthProvider';
 
 /**
@@ -41,6 +44,7 @@ export function MainLayout() {
   useThreadKeyLoader();
   // Send recent private-thread hand-offs again, for members who were away.
   useHandoffResender();
+  useThreadsListSync();
 
   // Initialize contacts sync — auto-syncs on auth + connection.
   useContactsSync({
@@ -70,8 +74,11 @@ export function MainLayout() {
           above the header. Portaled into UnifiedHeader instead. */}
       <AppShell serviceId="space" nav={<SpaceNavLinks />} toggleInHeader>
         <AppShellToggle />
+        {/* Around the pages too: the bell counts what they show. */}
+        <MembershipWishesProvider>
         {/* h-dvh here so the inner flex column fills the AppShell content area. */}
         <div className="flex h-dvh flex-col bg-cloistr-dark">
+          <NewVersionNotice />
           {/* The shared Header draws its notification bell from this provider:
               unread mentions, linking to /notifications. */}
           <SpaceNotificationProvider>
@@ -95,11 +102,17 @@ export function MainLayout() {
               }}
             />
           </SpaceNotificationProvider>
-          <main id="main-content" className="flex-1 overflow-auto p-6">
-            <Outlet />
-          </main>
+          {/* Not a <main>: AppShell puts one around everything, and a page has one.
+              tabIndex so that the skip link above moves the keyboard here. */}
+          <div id="main-content" tabIndex={-1} className="flex-1 overflow-auto p-6 focus:outline-none">
+            {/* The page belongs to one account. Switching to another in the header
+                starts it afresh; otherwise what the first person had typed and not
+                sent stayed on the second person's screen, private threads too. */}
+            <Outlet key={pubkey ?? 'signed-out'} />
+          </div>
           <Footer />
         </div>
+        </MembershipWishesProvider>
       </AppShell>
 
       {/* Toast notifications — rendered outside AppShell so they overlay everything. */}

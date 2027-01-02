@@ -10,7 +10,7 @@ const blossomUpload = vi.fn();
 vi.mock('@/services/cloistr/blossom', () => ({ getBlossom: () => ({ upload: blossomUpload }) }));
 vi.mock('@/services/cloistr', async () => ({ useFileUpload: (await import('@/services/cloistr/useFileUpload')).useFileUpload }));
 vi.mock('@/services/nostr', () => ({ useNdk: () => ({ isConnected: false }), useHeadlessAdapters: () => ({ signer: {}, relay: {} }) }));
-vi.mock('@/services/groups/useGroupFiles', () => ({ useGroupFiles: () => ({ files: [], isLoading: false, error: null, refresh: () => {} }) }));
+vi.mock('@/services/groups/useGroupFiles', () => ({ useGroupFiles: () => ({ files: [], outsiders: [], unverifiable: false, isLoading: false, error: null, refresh: () => {} }) }));
 const toast = { success: vi.fn(), error: vi.fn() };
 vi.mock('@/components/common/Toast', () => ({ useToast: () => toast }));
 

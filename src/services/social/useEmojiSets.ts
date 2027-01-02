@@ -55,7 +55,7 @@ interface UseEmojiSetsReturn {
 }
 
 export function useEmojiSets(): UseEmojiSetsReturn {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const { pubkey } = useAuthStore();
 
   /**
@@ -141,12 +141,15 @@ export function useEmojiSets(): UseEmojiSetsReturn {
                     settled: true,
                   }
             ),
-        }
+        },
+        // Names whoever made a set on the reader's list. Without a relay set NDK
+        // would connect to relays each of them picked.
+        { relaySet: service?.getKnownRelaySet() }
       );
 
       subsRef.current.push(sub);
     },
-    [subscribe]
+    [subscribe, service]
   );
 
   useEffect(() => {

@@ -8,6 +8,11 @@
  * Scope is the `h` tag. A group's threads reach the list only for a member of
  * that group, or when the user wrote the event themselves; anything else a
  * relay returns is dropped here, before it can be counted or searched.
+ *
+ * Anyone can put a project's `h` tag on a thread or a reply. What is not from a
+ * member is folded away and counted, and does not move a thread up the list. It
+ * stays, marked, where a member has answered it: their words would otherwise
+ * hang in the air, and it may be from someone who was a member then.
  */
 
 import {
@@ -21,7 +26,16 @@ import {
 } from '@cloistr/threads';
 
 export interface PublicThreadItem {
+  /** Without the replies folded away below. */
   thread: VisibleThread;
+  /** The same thread with every reply. */
+  full: VisibleThread;
+  /** Everything in `full` whose author is not a member of the project. */
+  outsiders: ReadonlySet<string>;
+  /** How many of those replies `thread` leaves out. */
+  foldedReplies: number;
+  /** Started by someone who is not a member, and no member has answered. */
+  folded: boolean;
   /** The project the thread lives in; null for a thread outside any. */
   groupId: string | null;
   /** 11, or 1111 for a legacy root. A reply's `K` must name it. */
@@ -52,7 +66,12 @@ export function admitPublicEvent(event: PublicEvent, ctx: AdmitContext): PublicT
  * Status is honoured only from the root's author: a public thread has no
  * co-owners, and on a public relay anyone can publish a label.
  */
-export function foldPublicThreads(comments: PublicThreadComment[], labels: PublicEvent[]): PublicThreadItem[] {
+export function foldPublicThreads(
+  comments: PublicThreadComment[],
+  labels: PublicEvent[],
+  /** Members by project. One that is missing is not judged. */
+  membersOf: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+): PublicThreadItem[] {
   const byScope = new Map<string, PublicThreadComment[]>();
   const kindOf = new Map<string, number>();
   for (const c of comments) {
@@ -77,13 +96,50 @@ export function foldPublicThreads(comments: PublicThreadComment[], labels: Publi
     for (const thread of assembleThreads(scoped)) {
       const folded = foldThreadStatus(labelsByRoot.get(thread.root.id) ?? [], thread.root.id, [thread.root.pubkey]);
       out.push({
-        thread: applyThreadStatus(thread, folded),
+        ...foldOutsiders(applyThreadStatus(thread, folded), membersOf.get(scope)),
         groupId: scope || null,
         rootKind: kindOf.get(thread.root.id) ?? 0,
       });
     }
   }
   return out.sort((a, b) => b.thread.lastActivity - a.thread.lastActivity);
+}
+
+type Reply = VisibleThread['replies'][number];
+
+function foldOutsiders(full: VisibleThread, members: ReadonlySet<string> | undefined) {
+  const outsiders = new Set<string>();
+  if (!members) return { thread: full, full, outsiders, foldedReplies: 0, folded: false };
+
+  let kept = 0;
+  let all = 0;
+  let lastActivity = full.root.createdAt;
+  let answered = false;
+  // A reply stays if a member wrote it, or anything below it.
+  const keep = (nodes: Reply[]): Reply[] =>
+    nodes.flatMap((node) => {
+      all++;
+      const byMember = members.has(node.pubkey);
+      if (!byMember) outsiders.add(node.id);
+      const replies = keep(node.replies);
+      if (!byMember && replies.length === 0) return [];
+      kept++;
+      if (byMember) {
+        answered = true;
+        lastActivity = Math.max(lastActivity, node.createdAt);
+      }
+      return [{ ...node, replies }];
+    });
+  const replies = keep(full.replies);
+  const foreign = !members.has(full.root.pubkey);
+  if (foreign) outsiders.add(full.root.id);
+  return {
+    thread: { ...full, replies, replyCount: kept, lastActivity },
+    full,
+    outsiders,
+    foldedReplies: all - kept,
+    folded: foreign && !answered,
+  };
 }
 
 /**

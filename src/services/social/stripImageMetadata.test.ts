@@ -36,6 +36,18 @@ describe('stripImageMetadata', () => {
     expect(text(stripImageMetadata(bytes('webpanim')).bytes).split('ANMF')).toHaveLength(3);
   });
 
+  it('looks inside the frames of an animated WebP too', () => {
+    const t = (x: string) => [...x].map((c) => c.charCodeAt(0));
+    const le = (n: number) => [n & 255, (n >> 8) & 255, 0, 0];
+    const chunk = (name: string, d: number[]) => [...t(name), ...le(d.length), ...d, ...(d.length % 2 ? [0] : [])];
+    const frame = chunk('ANMF', [...new Array(16).fill(7), ...chunk('VP8L', [1, 2, 3]), ...chunk('EXIF', t('SECRETPLACE'))]);
+    const body = [...t('WEBP'), ...chunk('VP8X', new Array(10).fill(0)), ...frame, ...frame];
+    const { bytes: after } = stripImageMetadata(Uint8Array.from([...t('RIFF'), ...le(body.length), ...body]));
+    const kept = chunk('ANMF', [...new Array(16).fill(7), ...chunk('VP8L', [1, 2, 3])]);
+    const want = [...t('WEBP'), ...chunk('VP8X', new Array(10).fill(0)), ...kept, ...kept];
+    expect([...after]).toEqual([...t('RIFF'), ...le(want.length), ...want]);
+  });
+
   it('goes by what the file is, not what it is called', () => {
     expect(stripImageMetadata(bytes('png')).type).toBe('image/png');
     expect(stripImageMetadata(bytes('webp')).type).toBe('image/webp');

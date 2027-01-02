@@ -19,6 +19,20 @@ describe('checkPhoto', () => {
     expect(await checkPhoto(check.clean)).toEqual({ kind: 'fine' });
   });
 
+  it('finds a place hidden in one frame of an animation', async () => {
+    const t = (s: string) => [...s].map((c) => c.charCodeAt(0));
+    const le = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, 0];
+    const chunk = (type: string, data: number[]) => [...t(type), ...le(data.length), ...data, ...(data.length % 2 ? [0] : [])];
+    const webp = (inFrame: number[]) => {
+      const body = [...t('WEBP'), ...chunk('VP8X', new Array(10).fill(0)), ...chunk('ANMF', [...new Array(16).fill(7), ...chunk('VP8L', [1, 2, 3, 4]), ...inFrame])];
+      return new File([Uint8Array.from([...t('RIFF'), ...le(body.length), ...body]) as BlobPart], 'a.webp', { type: 'image/webp' });
+    };
+    const check = await checkPhoto(webp(chunk('XMP ', t('exif:GPSLatitude="48,51N"'))));
+    if (check.kind !== 'location') throw new Error(check.kind);
+    expect(await check.clean.text()).not.toContain('GPS');
+    expect(await checkPhoto(webp([]))).toEqual({ kind: 'fine' });
+  });
+
   it.each([['a photo that names the phone and not the place', OTHER.plainPhoto], ['a screenshot', OTHER.screenshot]])(
     'leaves %s alone',
     async (_what, base64) => expect(await checkPhoto(file(base64))).toEqual({ kind: 'fine' }),

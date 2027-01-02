@@ -18,7 +18,7 @@ import {
   mergeEmoji,
   isRenderable,
   isManagedEmojiTag,
-  isOwnHost,
+  isOwnFile,
   resolveIcon,
   reactionPayload,
   FALLBACK_EMOJI,
@@ -174,30 +174,40 @@ describe('isRenderable', () => {
   });
 });
 
-describe('isOwnHost', () => {
-  const BLOSSOM = 'https://files.cloistr.xyz';
+const BLOSSOM = 'https://files.cloistr.xyz';
+const OWN_URL = `https://files.cloistr.xyz/${'ab'.repeat(32)}`;
+const STRANGER_URL = 'https://evil-stranger.test/x.png';
 
-  it('is true for a url on the same host as our Blossom', () => {
-    expect(isOwnHost('https://files.cloistr.xyz/abc123', BLOSSOM)).toBe(true);
-  });
-
-  it('is false for a different host', () => {
-    expect(isOwnHost('https://evil-stranger.test/x.png', BLOSSOM)).toBe(false);
-  });
-
-  it('is false, not throwing, for an unparsable url', () => {
-    expect(isOwnHost('not a url', BLOSSOM)).toBe(false);
+describe('isOwnFile', () => {
+  it('is true only for the plain https address of a file on our server', () => {
+    expect(isOwnFile(OWN_URL, BLOSSOM)).toBe(true);
+    for (const url of [
+      'https://files.cloistr.xyz/abc123',
+      `${OWN_URL}.png`,
+      `${OWN_URL}?w=9999`,
+      `${OWN_URL}#x`,
+      OWN_URL.replace('https', 'http'),
+      OWN_URL.replace('://', '://me@'),
+      OWN_URL.replace('.xyz/', '.xyz:8443/'),
+      `https://files.cloistr.xyz/list/${'ab'.repeat(32)}`,
+      `https://files.cloistr.xyz.evil.test/${'ab'.repeat(32)}`,
+      STRANGER_URL,
+      'not a url',
+    ]) {
+      expect(isOwnFile(url, BLOSSOM)).toBe(false);
+    }
   });
 });
 
 describe('resolveIcon', () => {
-  const BLOSSOM = 'https://files.cloistr.xyz';
-  const OWN_URL = 'https://files.cloistr.xyz/abc123';
-  const STRANGER_URL = 'https://evil-stranger.test/x.png';
+  it("shows the user's own icon straight from our server", () => {
+    expect(resolveIcon({ shortcode: 'mine', url: OWN_URL, mine: true }, new Map(), BLOSSOM)).toEqual({ kind: 'own', url: OWN_URL });
+  });
 
-  it('resolves an own-host entry directly, with no mirror lookup', () => {
-    const entry: EmojiEntry = { shortcode: 'mine', url: OWN_URL };
-    expect(resolveIcon(entry, new Map(), BLOSSOM)).toEqual({ kind: 'own', url: OWN_URL });
+  it("sends a stranger's icon through the mirror even when it is on our server", () => {
+    expect(resolveIcon({ shortcode: 'big', url: OWN_URL }, new Map(), BLOSSOM)).toEqual({ kind: 'text' });
+    const signed: MirrorMap = new Map([[OWN_URL, { state: 'ok', url: 'https://files.cloistr.xyz/media/mirror?u=y', expiresAt: 0 }]]);
+    expect(resolveIcon({ shortcode: 'big', url: OWN_URL }, signed, BLOSSOM)).toMatchObject({ kind: 'mirrored' });
   });
 
   it('resolves a non-own entry mirrored "ok" to the mirrored url', () => {
@@ -219,6 +229,14 @@ describe('resolveIcon', () => {
   it('resolves to text for a unicode entry with no url', () => {
     const entry: EmojiEntry = { shortcode: 'fire', native: '🔥' };
     expect(resolveIcon(entry, new Map(), BLOSSOM)).toEqual({ kind: 'text' });
+  });
+});
+
+describe('a set whose identifier holds colons', () => {
+  it('is read back whole', () => {
+    const address = `30030:${'b'.repeat(64)}:pack:v2:final`;
+    expect(parseSetCoordinates([['a', address]])).toEqual([{ kind: 30030, pubkey: 'b'.repeat(64), identifier: 'pack:v2:final' }]);
+    expect(parseEmojiSetInput(address)).toMatchObject({ ok: true, coord: { identifier: 'pack:v2:final' } });
   });
 });
 

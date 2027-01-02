@@ -10,11 +10,13 @@
  * elements, so a hostile note is at worst ugly.
  */
 
+import { isPublicHttps } from '@/services/social/publicUrl';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { parseNoteContent, displayUrl, type Segment } from '@/services/social/noteContent';
 import { decodeIdentifier, profilePath, notePath, abbreviate } from '@/services/nostr';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
+import { useLoadsMediaOf } from '@/services/social/strangerMedia';
 import { VideoLinkPreview } from './VideoLinkPreview';
 import { CloistrLinkCard } from './CloistrLinkCard';
 import { QuoteCard } from './QuoteCard';
@@ -26,6 +28,8 @@ interface Props {
   media?: MediaAttachment[];
   /** Show media as a small link instead of inline, for dense contexts. */
   compact?: boolean;
+  /** Who wrote it. Given, their media waits for a tap unless the reader follows them. */
+  author?: string;
 }
 
 /**
@@ -35,7 +39,7 @@ interface Props {
 export const OVER_CARD_LINK =
   'relative z-10 pointer-events-none [&_a]:pointer-events-auto [&_img]:pointer-events-auto [&_video]:pointer-events-auto [&_button]:pointer-events-auto [&_iframe]:pointer-events-auto';
 
-export function NoteContent({ content, media, compact = false }: Props) {
+export function NoteContent({ content, media, compact = false, author }: Props) {
   const segments = useMemo(() => parseNoteContent(content, media), [content, media]);
 
   // Mentioned pubkeys, so an npub can render as a name instead of gibberish.
@@ -67,7 +71,7 @@ export function NoteContent({ content, media, compact = false }: Props) {
         ))}
       </p>
 
-      {!compact && <Media segments={segments} />}
+      {!compact && (author === undefined ? <Media segments={segments} /> : <MediaOf author={author} segments={segments} />)}
       {!compact && <Cards segments={segments} />}
     </div>
   );
@@ -197,22 +201,52 @@ function EntityView({
   return <span className="text-cloistr-light/60">{abbreviate(id, 10)}</span>;
 }
 
-function Media({ segments }: { segments: Segment[] }) {
+function MediaOf({ author, segments }: { author: string; segments: Segment[] }) {
+  return <Media segments={segments} held={!useLoadsMediaOf(author)} />;
+}
+
+function Media({ segments, held = false }: { segments: Segment[]; held?: boolean }) {
   // Each file once, even when the text links it twice.
   const images = new Map(segments.flatMap((s) => (s.type === 'image' ? [[s.src, s.guessed === true] as const] : [])));
-  const videos = [...new Set(segments.flatMap((s) => (s.type === 'video' ? [s.src] : [])))];
+  const videos = [...new Set(segments.flatMap((s) => (s.type === 'video' && isPublicHttps(s.src) ? [s.src] : [])))];
 
   if (images.size === 0 && videos.length === 0) return null;
 
   return (
     <div className={`grid gap-2 ${images.size > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
       {[...images].map(([src, guessed]) => (
-        <RemoteImage key={src} src={src} guessed={guessed} />
+        <Held key={src} src={src} kind="picture" held={held && isPublicHttps(src)}>
+          <RemoteImage src={src} guessed={guessed} />
+        </Held>
       ))}
       {videos.map((src) => (
-        <video key={src} src={src} controls preload="metadata" className="max-h-96 w-full rounded-lg bg-black" />
+        <Held key={src} src={src} kind="video" held={held}>
+          <video src={src} controls preload="metadata" className="max-h-96 w-full rounded-lg bg-black" />
+        </Held>
       ))}
     </div>
+  );
+}
+
+/** Asks nothing of the host, not even whether the file is there, until the reader says so. */
+function Held({ src, kind, held, children }: { src: string; kind: 'picture' | 'video'; held: boolean; children: ReactNode }) {
+  const [shown, setShown] = useState(false);
+  if (!held || shown) return <>{children}</>;
+  let host = src;
+  try {
+    host = new URL(src).host;
+  } catch {
+    // Shown as written.
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => setShown(true)}
+      className="flex min-h-[88px] w-full flex-col items-center justify-center gap-1 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-center hover:border-cloistr-primary/30 hover:bg-cloistr-light/10"
+    >
+      <span className="text-sm font-medium text-cloistr-primary">Show {kind}</span>
+      <span className="max-w-full truncate text-xs text-cloistr-light/50">from {host}</span>
+    </button>
   );
 }
 
@@ -267,7 +301,7 @@ function RemoteImage({ src, guessed }: { src: string; guessed: boolean }) {
   // console tonight -- and a broken-image glyph with no explanation reads as
   // our bug. Say what happened and leave the URL reachable. When only the URL's
   // shape suggested a picture, it may never have been one: show a plain link.
-  if (failed) {
+  if (failed || !isPublicHttps(src)) {
     return (
       <a
         href={src}
@@ -275,7 +309,7 @@ function RemoteImage({ src, guessed }: { src: string; guessed: boolean }) {
         rel="noopener noreferrer nofollow"
         className="block rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-xs text-cloistr-light/50 hover:text-cloistr-light/80"
       >
-        {guessed ? displayUrl(src) : 'Image could not be loaded — open it directly'}
+        {guessed || !failed ? displayUrl(src) : 'Image could not be loaded — open it directly'}
       </a>
     );
   }

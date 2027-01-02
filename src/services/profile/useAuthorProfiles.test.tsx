@@ -34,21 +34,46 @@ const subscribe = vi.fn(
   })
 );
 let connected = true;
+const KNOWN = { known: true };
+const service = { getKnownRelaySet: () => KNOWN };
 
 vi.mock('@/services/nostr', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@/services/nostr');
   return {
     ...actual,
-    useNdk: () => ({ subscribe, isConnected: connected }),
+    useNdk: () => ({ subscribe, isConnected: connected, service }),
   };
 });
 
 const { useAuthorProfiles } = await import('./useAuthorProfiles');
+const { useContactsStore } = await import('@/stores/contactsStore');
+const follow = (...pubkeys: string[]) =>
+  useContactsStore.setState({ contacts: new Map(pubkeys.map((p) => [p, { pubkey: p, isFollowing: true }])) as never });
 
 beforeEach(() => {
   stop.mockClear();
   subscribe.mockClear();
   connected = true;
+  follow();
+});
+
+describe('whose relays are asked', () => {
+  const asked = () => subscribe.mock.calls.map((c) => [c[0][0].authors, (c[1] as { relaySet?: unknown })?.relaySet]);
+
+  it('people you follow on their own relays, everyone else only on relays already in use', () => {
+    follow('friend');
+    renderHook(() => useAuthorProfiles(['friend', 'stranger']));
+    expect(asked()).toEqual([[['friend'], undefined], [['stranger'], KNOWN]]);
+  });
+
+  it('someone the contact list names later is asked about again, once', () => {
+    const { rerender } = renderHook(({ keys }) => useAuthorProfiles(keys), { initialProps: { keys: ['a', 'b'] } });
+    act(() => follow('a'));
+    rerender({ keys: ['a', 'b'] });
+    act(() => follow());
+    expect(asked()).toEqual([[['a', 'b'], KNOWN], [['a'], undefined]]);
+    expect(stop).not.toHaveBeenCalled();
+  });
 });
 
 describe('useAuthorProfiles', () => {
@@ -165,5 +190,18 @@ describe('useAuthorProfiles', () => {
 
     act(() => onEvent(kind0('newer', 1791999999)));
     expect(result.current.get('a')?.name).toBe('newer');
+  });
+
+  it('fills in fields a saved copy of the same profile did not have', async () => {
+    const pk = 'ab'.repeat(32);
+    const { result } = renderHook(() => useAuthorProfiles([pk]));
+    const handlers = subscribe.mock.calls[0][2] as { onEvent: (e: unknown) => void };
+    const event = (content: object, created_at: number) => ({ pubkey: pk, created_at, content: JSON.stringify(content) });
+    act(() => handlers.onEvent(event({ name: 'Robin' }, 10)));
+    // What the saved copy looked like: this event's date, without its banner.
+    act(() => handlers.onEvent(event({ name: 'Robin', banner: 'https://img.test/b.png' }, 10)));
+    expect(result.current.get(pk)?.banner).toBe('https://img.test/b.png');
+    act(() => handlers.onEvent(event({ name: 'Old name' }, 9)));
+    expect(result.current.get(pk)?.name).toBe('Robin');
   });
 });

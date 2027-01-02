@@ -3,6 +3,6 @@
  * Drive, Docs, and other service integrations
  */
 
-export { FileBrowser } from './FileBrowser';
-export { ShareModal } from './ShareModal';
+export { FilesView } from './FilesView';
+export { StashEmbedFrame } from './StashEmbedFrame';
 export { DocumentList } from './DocumentList';

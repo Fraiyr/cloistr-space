@@ -19,7 +19,7 @@ export interface HeadlessAdapters {
 }
 
 export function useHeadlessAdapters(): HeadlessAdapters {
-  const { createEvent, publish, fetchFromOwnRelays, readFromOwnRelays } = useNdk();
+  const { createEvent, publish, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, readFromProjectRelay } = useNdk();
   const { pubkey } = useAuthStore();
 
   const signer = useMemo<SignerInterface | null>(() => {
@@ -29,8 +29,8 @@ export function useHeadlessAdapters(): HeadlessAdapters {
 
   const relay = useMemo<RelayClient | null>(() => {
     if (!publish) return null;
-    return makeNdkRelay({ createEvent, publish, fetchFromOwnRelays, readFromOwnRelays });
-  }, [createEvent, publish, fetchFromOwnRelays, readFromOwnRelays]);
+    return makeNdkRelay({ createEvent, publish, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, readFromProjectRelay });
+  }, [createEvent, publish, fetchFromOwnRelays, readFromOwnRelays, readFromEveryOwnRelay, readFromHomeRelay, readFromProjectRelay]);
 
   return { signer, relay };
 }

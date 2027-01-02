@@ -39,9 +39,9 @@
  *     purpose: this module has no business judging either.
  */
 
-import { signAndPublish, type RelayClient, type SignerInterface } from '../headless';
-import { getBlossom } from '../cloistr/blossom';
-import {
+import { signAndPublish, PublishTimeoutError, type RelayClient, type SignerInterface } from '../headless';
+import { getBlossom, type BlobDescriptor } from '../cloistr/blossom';
+import { parseSetCoordinates,
   EMOJI_LIST_KIND,
   EMOJI_NATIVE_TAG,
   isManagedEmojiTag,
@@ -194,16 +194,26 @@ export function listAfterAddCustom(read: ListRead, shortcode: string, url: strin
   return { ok: true, tags: rebuild([...entries, ['emoji', code, href]], other) };
 }
 
+/** By meaning, not by spelling: another app may have written the key in capitals. */
+const pointsAt = (tag: string[], coord: SetCoordinate): boolean =>
+  parseSetCoordinates([tag]).some((c) => c.pubkey === coord.pubkey && c.identifier === coord.identifier);
+
 /** The list after adding a reference to someone else's kind:30030 set. Pure; exported for tests. */
 export function listAfterAddSet(read: ListRead, coord: SetCoordinate): EditResult {
   const { entries, other } = splitManagedTags(read.tags);
   const value = `${coord.kind}:${coord.pubkey}:${coord.identifier}`;
-  const already = other.some((t) => t[0] === 'a' && t[1] === value);
+  const already = other.some((t) => pointsAt(t, coord));
   if (already) return { ok: false, reason: 'duplicate-set' };
 
   // `a` pointers are OTHER (this module never reorders or judges them), so
   // the new pointer is appended to `other`, not `entries`.
   return { ok: true, tags: rebuild(entries, [...other, ['a', value]]) };
+}
+
+/** The list without a set by someone else; their other tags stay as they are. Pure; exported for tests. */
+export function listAfterRemoveSet(read: ListRead, coord: SetCoordinate): EditResult {
+  const tags = read.tags.filter((t) => !pointsAt(t, coord));
+  return tags.length === read.tags.length ? { ok: false, reason: 'not-found' } : { ok: true, tags };
 }
 
 /** The list after removing an entry by shortcode. Pure; exported for tests. */
@@ -233,6 +243,18 @@ export function listAfterMove(
   return { ok: true, tags: rebuild(next, other) };
 }
 
+/** The current list, or a throw: an edit must never start from a failed read. */
+async function readForEdit(relay: RelayClient, pubkey: string): Promise<ListRead> {
+  const read = await readEmojiList(relay, pubkey);
+  if (!read.ok) {
+    throw new Error(
+      'Could not read your current emoji list, so nothing was changed. ' +
+        'Publishing now would have erased the rest of it.',
+    );
+  }
+  return read;
+}
+
 /**
  * READ -> compute -> PUBLISH-WHOLE, shared by every edit below.
  *
@@ -245,14 +267,7 @@ async function editList(
   pubkey: string,
   compute: (read: ListRead) => EditResult,
 ): Promise<EditResult> {
-  const read = await readEmojiList(relay, pubkey);
-  if (!read.ok) {
-    throw new Error(
-      'Could not read your current emoji list, so nothing was changed. ' +
-        'Publishing now would have erased the rest of it.',
-    );
-  }
-
+  const read = await readForEdit(relay, pubkey);
   const result = compute(read);
   if (!result.ok) return result;
 
@@ -292,13 +307,21 @@ export async function addEmojiSet(
   return editList(signer, relay, pubkey, (read) => listAfterAddSet(read, coord));
 }
 
+export async function removeEmojiSet(
+  signer: SignerInterface,
+  relay: RelayClient,
+  coord: SetCoordinate,
+): Promise<EditResult> {
+  const pubkey = await signer.getPublicKey();
+  return editList(signer, relay, pubkey, (read) => listAfterRemoveSet(read, coord));
+}
+
 /**
  * Upload `file` to our own Blossom and add it as a custom entry.
  *
- * checkIconFile runs first, so an obviously-bad file is refused before any
- * network call (R2). The upload itself throws on server refusal -- the same
- * shape as every other add* function's read-failure/zero-relay throw -- so
- * the caller's existing catch handles it without a new code path.
+ * An upload is public at once, so the file, the name and the list are all
+ * checked before it (R2). When the icon is not saved after all, that is said.
+ * Failures throw, like every other add* function's, for the caller to show.
  */
 export async function addUploadedEmoji(
   signer: SignerInterface,
@@ -316,8 +339,37 @@ export async function addUploadedEmoji(
   } catch {
     return { ok: false, reason: 'unreadable' };
   }
-  const descriptor = await getBlossom().upload(signer, clean);
-  return addCustomEmoji(signer, relay, shortcode, descriptor.url);
+
+  // Anything that can be refused is refused before the picture is public.
+  const pubkey = await signer.getPublicKey();
+  const planned = await readForEdit(relay, pubkey);
+  const allowed = listAfterAddCustom(planned, shortcode, 'https://not-uploaded-yet');
+  if (!allowed.ok) return allowed;
+
+  const uploaded = await getBlossom().upload(signer, clean);
+  let result: EditResult;
+  try {
+    result = await addCustomEmoji(signer, relay, shortcode, uploaded.url);
+    if (result.ok) return result;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : 'The change was not saved.';
+    if (err instanceof PublishTimeoutError) throw new Error(`${why} The picture is on Cloistr's server either way.`, { cause: err });
+    throw new Error(why + leftBehind(uploaded), { cause: err });
+  }
+  // The name was taken by another device between the check and the save.
+  const left = leftBehind(uploaded);
+  if (left) throw new Error(REFUSAL_MESSAGE[result.reason] + left);
+  return result;
+}
+
+/**
+ * What to add when the icon was not saved but its picture is public. Space deletes
+ * no files, not even this one: that belongs to Stash alone.
+ */
+function leftBehind(uploaded: BlobDescriptor): string {
+  // It was there before, so nothing new was made public.
+  if (uploaded.created === undefined) return '';
+  return ` The picture itself is on Cloistr's server and public at ${uploaded.url}, but not in your list. Adding it again uses the same one.`;
 }
 
 export async function removeEmojiEntry(

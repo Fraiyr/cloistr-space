@@ -173,6 +173,23 @@ function gif(b: Uint8Array, removed: Out): Uint8Array {
 
 const WEBP_KEEP = new Set(['VP8X', 'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ANMF', 'ICCP']);
 
+/** One frame of an animation is a small container of its own, and can hide the same things. */
+function webpFrame(frame: Uint8Array, removed: Out): Uint8Array {
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  const end = 8 + view.getUint32(4, true);
+  const out: Out = [take(frame, 0, 24).slice()];
+  for (let at = 24; at < end; ) {
+    take(frame, at, at + 8);
+    const size = view.getUint32(at + 4, true);
+    const chunk = take(frame, at, at + 8 + size + (size % 2));
+    (['ALPH', 'VP8 ', 'VP8L'].includes(ascii(frame, at, 4)) ? out : removed).push(chunk);
+    at += chunk.length;
+  }
+  const bytes = join(out);
+  new DataView(bytes.buffer).setUint32(4, bytes.length - 8, true);
+  return bytes;
+}
+
 function webp(b: Uint8Array, removed: Out): Uint8Array {
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const total = 8 + view.getUint32(4, true);
@@ -186,7 +203,7 @@ function webp(b: Uint8Array, removed: Out): Uint8Array {
     const type = ascii(b, at, 4);
     // Its header also lists which metadata follows.
     if (type === 'VP8X') chunk[8] &= ~0x0c;
-    if (WEBP_KEEP.has(type)) out.push(chunk);
+    if (WEBP_KEEP.has(type)) out.push(type === 'ANMF' ? webpFrame(chunk, removed) : chunk);
     else removed.push(chunk);
     const turn = type === 'EXIF' ? orientation(tiffIn(chunk.subarray(8))) : 1;
     if (turn !== 1 && ascii(out[1], 0, 4) === 'VP8X') {

@@ -7,7 +7,7 @@
  * only accepted where the route tells us what it means.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useParams, useNavigate, Navigate } from 'react-router-dom';
 import {
@@ -24,16 +24,17 @@ import type { Nip05State } from '@/services/profile/useNip05';
 import { useAuthorNotes } from '@/services/profile/useAuthorNotes';
 import { useFollow, FOLLOW_BLOCKED_MESSAGE } from '@/services/profile/useFollow';
 import { NoteContent, OVER_CARD_LINK } from '@/components/social/NoteContent';
+import { NoteActions } from '@/components/social/NoteActions';
+import { useListEngagement } from '@/services/social/useListEngagement';
+import { FollowCounts } from './FollowCounts';
+import { Avatar } from '@/components/social/Avatar';
+import { useIsChosen, useLoadsMediaOf } from '@/services/social/strangerMedia';
+import { isPublicHttps } from '@/services/social/publicUrl';
 
-/**
- * Return src only when it has a safe absolute URL scheme (http or https).
- * A scheme-less value resolves relative to the current page.
- */
-function safeImageUrl(src: string | undefined): string | null {
-  if (!src) return null;
-  const t = src.trim();
-  if (!t.startsWith('https://') && !t.startsWith('http://')) return null;
-  return t;
+/** An address to link to; anything else (javascript:, a path in Space) is not one. */
+function webAddress(text: string | undefined): string | null {
+  const t = text?.trim();
+  return t && /^https?:\/\//i.test(t) && URL.canParse(t) ? t : null;
 }
 
 /**
@@ -109,42 +110,44 @@ export function UserProfileView() {
     return <Navigate to="/social" replace />;
   }
 
-  return <ProfileBody pubkey={resolved.value.pubkey} />;
+  // Keyed: nothing of one person's page may carry over to the next.
+  return <ProfileBody key={resolved.value.pubkey} pubkey={resolved.value.pubkey} />;
 }
 
 function ProfileBody({ pubkey }: { pubkey: string }) {
   const navigate = useNavigate();
   const profiles = useAuthorProfiles(useMemo(() => [pubkey], [pubkey]));
-  const { notes, isLoading } = useAuthorNotes(pubkey);
+  const chosen = useIsChosen(pubkey);
+  const [theirRelays, setTheirRelays] = useState(false);
+  const { notes, isLoading } = useAuthorNotes(pubkey, chosen || theirRelays);
   const follow = useFollow(pubkey);
+  const engagement = useListEngagement(useMemo(() => notes.map((n) => n.id), [notes]));
 
   const profile = profiles.get(pubkey);
-  const nip05State = useNip05(profile?.nip05, pubkey);
+  // Checking asks a server this person named.
+  const [checkAddress, setCheckAddress] = useState(false);
+  const checking = chosen || checkAddress;
+  const nip05State = useNip05(checking ? profile?.nip05 : undefined, pubkey);
   const name = profile?.displayName || profile?.name || abbreviate(encodeProfile(pubkey));
 
   return (
     <div className="mx-auto max-w-2xl space-y-6 p-4">
-      <header className="flex items-start gap-4">
-        {safeImageUrl(profile?.picture) ? (
-          <img
-            src={safeImageUrl(profile?.picture)!}
-            alt=""
-            className="h-16 w-16 shrink-0 rounded-full object-cover"
-            // A dead avatar host must not leave a broken-image glyph.
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-            }}
-          />
-        ) : (
-          <div className="h-16 w-16 shrink-0 rounded-full bg-cloistr-primary/20" />
-        )}
+      {isPublicHttps(profile?.banner) && <Banner key={profile!.banner} src={profile!.banner!} pubkey={pubkey} />}
+      <header className="flex flex-wrap items-start gap-4">
+        <Avatar pubkey={pubkey} name={name} picture={profile?.picture} className="h-16 w-16 shrink-0 text-lg" />
 
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-xl font-medium text-cloistr-light">{name}</h1>
           {profile?.nip05 && (
             <p className="flex items-center gap-1.5 text-sm text-cloistr-light/60">
               <span className="truncate">{profile.nip05}</span>
-              <Nip05Badge state={nip05State} />
+              {checking ? (
+                <Nip05Badge state={nip05State} />
+              ) : (
+                <button onClick={() => setCheckAddress(true)} className="shrink-0 text-xs text-cloistr-primary underline hover:no-underline">
+                  Check this address
+                </button>
+              )}
             </p>
           )}
           {profile?.lud16 && (
@@ -155,6 +158,16 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
           <p className="mt-1 break-all font-mono text-xs text-cloistr-light/40">
             {abbreviate(encodeProfile(pubkey), 12)}
           </p>
+          {webAddress(profile?.website) && (
+            <a
+              href={webAddress(profile?.website)!}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              className="block truncate text-sm text-cloistr-primary hover:underline"
+            >
+              {profile!.website!.trim().replace(/^https?:\/\//, '')}
+            </a>
+          )}
           {profile?.about && (
             <div className="mt-2">
               <NoteContent content={profile.about} compact />
@@ -164,6 +177,8 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
 
         <FollowButton follow={follow} />
       </header>
+
+      <FollowCounts key={pubkey} pubkey={pubkey} />
 
       {/* Said once, at the top, rather than silently disabling the button. */}
       {follow.blockedReason && follow.blockedReason !== 'self' && (
@@ -215,15 +230,27 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
                   className="absolute inset-0 z-0"
                 />
                 <div className={OVER_CARD_LINK}>
-                  <NoteContent content={note.content} media={note.media} />
+                  <NoteContent content={note.content} media={note.media} author={note.pubkey} />
                   <p className="mt-2 text-xs text-cloistr-light/40">
                     {new Date(note.createdAt * 1000).toLocaleString()}
                   </p>
+                </div>
+                <div className="relative z-10">
+                  <NoteActions note={note} authorProfile={profile} seen={engagement(note.id)} />
                 </div>
               </article>
             </li>
           ))}
         </ul>
+
+        {!chosen && !theirRelays && !isLoading && (
+          <button
+            onClick={() => setTheirRelays(true)}
+            className="mt-3 min-h-[44px] text-sm text-cloistr-primary underline hover:no-underline"
+          >
+            Look for more on this person&apos;s own relays
+          </button>
+        )}
       </section>
 
       <button
@@ -233,6 +260,35 @@ function ProfileBody({ pubkey }: { pubkey: string }) {
         Back
       </button>
     </div>
+  );
+}
+
+/**
+ * By itself only where this person's pictures load by themselves. Otherwise when asked
+ * for: the server it is on would learn who opened this profile.
+ */
+function Banner({ src, pubkey }: { src: string; pubkey: string }) {
+  const loads = useLoadsMediaOf(pubkey);
+  const [state, setState] = useState<'offered' | 'shown' | 'failed'>('offered');
+  if (state === 'shown' || (loads && state === 'offered')) {
+    return (
+      <img
+        src={src}
+        alt=""
+        referrerPolicy="no-referrer"
+        className="h-32 w-full rounded-lg object-cover sm:h-44"
+        onError={() => setState('failed')}
+      />
+    );
+  }
+  return (
+    <button
+      onClick={() => setState('shown')}
+      disabled={state === 'failed'}
+      className="min-h-[44px] w-full rounded-lg bg-cloistr-primary/10 px-3 text-xs text-cloistr-light/60 enabled:hover:text-cloistr-light"
+    >
+      {state === 'failed' ? 'Banner could not be loaded' : `Show banner from ${new URL(src).hostname}`}
+    </button>
   );
 }
 

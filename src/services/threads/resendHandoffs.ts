@@ -6,6 +6,7 @@
 import type { SignerInterface } from '@cloistr/auth';
 import type { ThreadKeyStore } from './threadKeyStore';
 import type { HandoffGrants } from './handoffGrants';
+import type { HandoffDetails } from './giftWrap';
 import { getWindowId } from './bucketCrypto';
 import { publishKeyHandoffViaSigner, type ThreadPublishOptions } from './threadPublish';
 
@@ -18,6 +19,7 @@ export async function resendDueHandoffs(
   keyStore: Pick<ThreadKeyStore, 'exportHex'>,
   signer: SignerInterface,
   opts: ThreadPublishOptions = {},
+  detailsOf: (threadPubkey: string) => HandoffDetails | undefined = () => undefined,
 ): Promise<number> {
   const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
   const windowId = getWindowId(now);
@@ -26,7 +28,7 @@ export async function resendDueHandoffs(
     const secret = keyStore.exportHex(g.thread);
     if (!secret) continue;
     try {
-      await publishKeyHandoffViaSigner(g.tid, secret, signer, g.member, { ...opts, nowSec: now });
+      await publishKeyHandoffViaSigner(g.tid, secret, signer, g.member, { ...opts, nowSec: now, details: detailsOf(g.thread) });
       await grants.record(g.thread, g.member, g.tid, windowId, { resend: true });
       sent += 1;
     } catch {

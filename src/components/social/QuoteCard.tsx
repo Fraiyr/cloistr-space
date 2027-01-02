@@ -8,6 +8,7 @@
  * (design.md, Rejected).
  */
 
+import { Avatar } from './Avatar';
 import { Link } from 'react-router-dom';
 import { useQuotedNote } from '@/services/social/useQuotedNote';
 import { useAuthorProfiles } from '@/services/profile/useAuthorProfiles';
@@ -22,13 +23,21 @@ interface Props {
 const PREVIEW_CHARS = 140;
 
 export function QuoteCard({ noteId, relayHints = [], author }: Props) {
-  const { note, isLoading, notFound } = useQuotedNote(noteId, relayHints, author);
+  const { note, isLoading, notFound, unavailable } = useQuotedNote(noteId, author);
   const profiles = useAuthorProfiles(note ? [note.pubkey] : []);
 
   if (isLoading) {
     return (
       <div className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-sm text-cloistr-light/50">
         Loading post…
+      </div>
+    );
+  }
+
+  if (unavailable) {
+    return (
+      <div className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-3 text-sm text-cloistr-light/60">
+        This isn&apos;t a post Space can preview
       </div>
     );
   }
@@ -56,13 +65,7 @@ export function QuoteCard({ noteId, relayHints = [], author }: Props) {
       <Link to={notePath(note.id, relayHints, note.pubkey)} aria-label="Open this post" className="absolute inset-0 z-0" />
       <div className="relative z-10 flex items-center gap-2 pointer-events-none [&_a]:pointer-events-auto">
         <Link to={profilePath(note.pubkey)} aria-label={`${name}'s profile`}>
-          {profile?.picture ? (
-            <img src={profile.picture} alt="" referrerPolicy="no-referrer" className="h-6 w-6 rounded-full object-cover" />
-          ) : (
-            <div className="flex h-6 w-6 items-center justify-center rounded-full bg-cloistr-primary/20 text-[10px] font-medium text-cloistr-primary">
-              {name.slice(0, 2).toUpperCase()}
-            </div>
-          )}
+          <Avatar pubkey={note.pubkey} name={name} picture={profile?.picture} className="h-6 w-6 text-[10px]" />
         </Link>
         <Link to={profilePath(note.pubkey)} className="truncate text-sm font-medium text-cloistr-light hover:underline">
           {name}

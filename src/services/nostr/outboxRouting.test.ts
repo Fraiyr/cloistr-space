@@ -39,7 +39,7 @@ vi.mock('@nostr-dev-kit/ndk', () => {
     ndkOptions.push(opts);
     return {
       pool: { on: vi.fn(), relays: new Map(), getRelay: poolGetRelay },
-      outboxPool: { relays: new Map(), getRelay: outboxGetRelay },
+      outboxPool: { on: vi.fn(), relays: new Map(), getRelay: outboxGetRelay },
       connect: vi.fn().mockResolvedValue(undefined),
       signer: undefined,
       subscribe: vi.fn(),

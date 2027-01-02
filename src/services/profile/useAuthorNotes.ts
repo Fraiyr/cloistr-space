@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNdk, subscribeStream, useCoalesced } from '@/services/nostr';
 import { NOTE_KIND, type Note } from '@/types/social';
 import { toNote } from '@/services/social/noteProjection';
+import { isChosen } from '@/services/social/strangerMedia';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
 
 const PAGE_SIZE = 30;
@@ -40,13 +41,19 @@ interface AuthorNotesState {
   settled: boolean;
 }
 
-export function useAuthorNotes(pubkey: string | null): UseAuthorNotesReturn {
-  const { subscribe, isConnected } = useNdk();
+/**
+ * `theirRelays`: also ask the relays this person writes to. Always so for
+ * someone the reader chose; for anyone else only on the reader's word, since
+ * those relays then see the reader's address.
+ */
+export function useAuthorNotes(pubkey: string | null, theirRelays = false): UseAuthorNotesReturn {
+  const { subscribe, isConnected, service } = useNdk();
   const [state, setState] = useState<AuthorNotesState | null>(null);
 
   const bufferRef = useRef<Map<string, Note>>(new Map());
   const subRef = useRef<NDKSubscription | null>(null);
   const ownerRef = useRef<string | null>(null);
+  const askedRef = useRef<string | null>(null);
 
   // Same lesson as the feed: one setState per arriving event re-renders the
   // whole list per note. Collapse the burst.
@@ -62,10 +69,17 @@ export function useAuthorNotes(pubkey: string | null): UseAuthorNotesReturn {
 
   useEffect(() => {
     if (!subscribe || !isConnected || !pubkey) return;
-    if (ownerRef.current === pubkey) return;
+    const theirs = theirRelays || isChosen(pubkey);
+    const asked = `${pubkey}:${theirs}`;
+    if (askedRef.current === asked) return;
+    askedRef.current = asked;
+    subRef.current?.stop();
 
+    if (ownerRef.current !== pubkey) bufferRef.current = new Map();
     ownerRef.current = pubkey;
-    bufferRef.current = new Map();
+    const relaySet = theirs ? undefined : service?.getKnownRelaySet();
+    // Without a set to name, NDK would pick the person's own relays.
+    if (!theirs && !relaySet) return;
 
     // Handlers at subscribe time. An author's back catalogue is historical --
     // it arrives in the opening burst and a late .on() loses all of it.
@@ -74,15 +88,20 @@ export function useAuthorNotes(pubkey: string | null): UseAuthorNotesReturn {
       [{ kinds: [NOTE_KIND], authors: [pubkey], limit: PAGE_SIZE }],
       {
         onEvent: (event: NDKEvent) => {
+          // Stopping is not instant, and a relay can answer with anything.
+          if (ownerRef.current !== pubkey || event.pubkey !== pubkey) return;
           const note = toNote(event);
           // Keyed by id, so the same note from eleven relays counts once.
           if (note) bufferRef.current.set(note.id, note);
           flush();
         },
-        onEose: () => flush(),
-      }
+        onEose: () => {
+          if (ownerRef.current === pubkey) flush();
+        },
+      },
+      { relaySet }
     );
-  }, [subscribe, isConnected, pubkey, flush]);
+  }, [subscribe, isConnected, service, pubkey, theirRelays, flush]);
 
   // Stopped only on unmount or a connection change -- never on a dependency
   // change, which would kill the subscription before its burst arrived.
@@ -91,6 +110,7 @@ export function useAuthorNotes(pubkey: string | null): UseAuthorNotesReturn {
       subRef.current?.stop();
       subRef.current = null;
       ownerRef.current = null;
+      askedRef.current = null;
     };
   }, [subscribe, isConnected]);
 

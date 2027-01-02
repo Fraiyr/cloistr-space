@@ -64,16 +64,16 @@ describe('useNoteThread author routing', () => {
     expect(threadSrc).toMatch(/authors:\s*\[author\]/);
   });
 
-  it('guards the authors spread on the author value', () => {
+  it('names the author only when the reader chose them, and never undefined', () => {
     // An unconditional `authors: [undefined]` sends NDK to an undefined
     // pubkey's relays -- which is a no-op at best and a never-returning query
-    // at worst. The spread is only emitted when author is truthy.
-    expect(threadSrc).toMatch(/author\s*\?\s*\{\s*authors:/);
+    // at worst. A stranger's own relays would see the reader's address.
+    expect(threadSrc).toMatch(/chosen && author \? \{ authors:/);
   });
 
   it('includes author in the effect dependency array', () => {
     // A stale author value would persist after navigating between notes.
-    expect(threadSrc).toMatch(/relayHints,\s*author\]/);
+    expect(threadSrc).toMatch(/noteId, author, chosen, flush, settle\]/);
   });
 });
 

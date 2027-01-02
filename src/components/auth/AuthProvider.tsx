@@ -1,12 +1,9 @@
 import { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import {
   connectNip07,
-  connectNip46,
   isNip07Supported,
-  isValidBunkerUrl,
   useNostrAuth,
   type SignerInterface,
-  type Nip46Config,
 } from '@cloistr/auth';
 import {
   getSharedSession,
@@ -15,6 +12,12 @@ import {
   withSignerRetry,
   classifySignerError,
   useIdentityChange,
+  beginRestore,
+  checkSharedSave,
+  onSignedOutElsewhere,
+  watchForSignOut,
+  type RestoreToken,
+  type SharedSession,
 } from '@cloistr/ui';
 import { useSharedSessionMaybe } from '@cloistr/ui/components';
 import { useAuthStore } from '@/stores/authStore';
@@ -22,6 +25,8 @@ import { config } from '@/config/environment';
 import { resetMirrorCache } from '@/services/cloistr/useMirrorSign';
 import { useContactsStore } from '@/stores/contactsStore';
 import { clearAll as clearCache } from '@/services/cache';
+import { clearTaskCardsCache } from '@/services/activity/useTaskCards';
+import { clearStoredSession } from '@/services/activity/fileSources';
 import { clearTriedWraps } from '@/services/threads/triedWraps';
 
 interface AuthContextValue {
@@ -31,8 +36,6 @@ interface AuthContextValue {
   error: string | null;
   signer: SignerInterface | null;
   nip07Available: boolean;
-  loginNip07: () => Promise<void>;
-  loginNip46: (bunkerUrl: string) => Promise<void>;
   logout: () => Promise<void>;
   signEvent: (event: object) => Promise<object>;
   /**
@@ -44,27 +47,45 @@ interface AuthContextValue {
   /** Clear the error after the user has acknowledged or retried. */
   clearSignerError: () => void;
   /**
-   * Re-attempt the NIP-46 signer connection using the stored credentials.
-   * Safe to call when signerError is set; clears the error before trying.
+   * Clear the error so the person can try again, and ask an extension that did
+   * not answer once more. The shared provider reconnects every other signer.
    */
   retrySignerConnection: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-// IMPORTANT: Use a different key than authStore's 'cloistr-space-auth'
-// to avoid zustand persist overwriting our session data
-const STORAGE_KEY = 'cloistr-space-session';
+/**
+ * Where older versions of Space kept a login of their own. Never read: it knew
+ * nothing of a sign-out in another Cloistr app, so opening Space brought the
+ * person back in, here and, through the shared session, everywhere. Deleted on
+ * opening; the shared session is the only word on who is signed in.
+ */
+const OLD_LOGIN_KEY = 'cloistr-space-session';
+
+/**
+ * Drop what such a login left behind. A bunker address holds the secret that
+ * lets anyone with it ask to connect, so it must not outlive its session.
+ */
+function forgetOldLogin(restore: RestoreToken): void {
+  localStorage.removeItem(OLD_LOGIN_KEY);
+  // Never read; older versions kept the bunker address in it.
+  if (useAuthStore.getState().signerUrl?.startsWith('bunker:')) useAuthStore.setState({ signerUrl: null });
+  const session = getSharedSession();
+  // Both remove the shared bunker cookie, whose name only the library knows.
+  if (!session) clearSharedSession();
+  else if (session.method === 'nip07') saveSharedSession(session, { restore });
+}
+
+/** The shared session is no longer the one a restore set out to bring back. */
+const OVERTAKEN = ['signed-out', 'given-up', 'moved', 'gone'];
+
+/** Only reloading asks the extension again, so the message says to. */
+const EXTENSION_CHANGED =
+  'Your extension is now using another account. Switch it back and reload this page, or sign in again.';
 
 /** How long a connected shared session may take to reach Space's store. */
 export const MIRROR_WAIT_MS = 5000;
-
-interface PersistedAuth {
-  method: 'nip07' | 'nip46';
-  bunkerUrl?: string;
-  /** Client secret key (hex) for NIP-46 session persistence */
-  clientSecretKey?: string;
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   // Select specific state values to avoid re-render on every state change
@@ -85,6 +106,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [signer, setSigner] = useState<SignerInterface | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nip07Available, setNip07Available] = useState(false);
+  /** When the extension login this page restored itself began, if it has one. */
+  const [extensionSince, setExtensionSince] = useState<number | null>(null);
   /**
    * Signer connectivity error — distinct from session validity.
    *
@@ -94,7 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    *
    * This state is set on retryable and needs-user signing failures. It is
    * never set by a genuine session expiry. Setting it must NEVER also clear
-   * the session (localStorage key or authStore).
+   * the session (shared cookies or authStore).
    */
   const [signerError, setSignerError] = useState<unknown | null>(null);
 
@@ -170,7 +193,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Skip if the key hasn't actually changed
     if (prevActivePubkeyRef.current === activePubkey) return;
 
-    console.log('[Auth] Key switch detected:', prevActivePubkeyRef.current, '→', activePubkey);
     prevActivePubkeyRef.current = activePubkey;
 
     // 1. Update signer for the new key
@@ -201,157 +223,102 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timeout);
   }, []);
 
-  // Restore session on mount - check local storage first, then shared session
-  useEffect(() => {
-    const restoreSession = async () => {
-      let stored = localStorage.getItem(STORAGE_KEY);
-      console.log('[Auth] Checking for saved session:', stored ? 'found' : 'none');
+  const { disconnect: disconnectShared, signer: sharedSigner } = shared;
+  /**
+   * Forget who was signed in, in this page only. The shared session is not
+   * touched: after a sign-in elsewhere it is the next person's.
+   */
+  const forgetHere = useCallback(() => {
+    storeLogout();
+    // Kept by person, so nobody else is shown them; but signed out means gone.
+    clearTaskCardsCache();
+    clearStoredSession();
+    setSigner(null);
+    setExtensionSince(null);
+    setError(null);
+    setSignerError(null);
+    // Clear IndexedDB cache so the next user does not inherit this one's feed.
+    void clearCache();
+    clearTriedWraps();
+    // And the in-memory contact list, CRDT and pending changes with it, so
+    // the next key to sign in in this tab starts from nothing.
+    useContactsStore.getState().resetFor(null);
+    resetMirrorCache();
 
-      // If no local session, check shared session cookie (SSO)
-      if (!stored) {
-        const sharedSession = getSharedSession();
-        if (sharedSession) {
-          console.log('[Auth] Found shared session from another Cloistr app:', sharedSession.method);
-          // Convert shared session format to our local format
-          stored = JSON.stringify({
-            method: sharedSession.method,
-            bunkerUrl: sharedSession.bunkerUrl,
-          } as PersistedAuth);
+    // A signer Space connected itself is not the shared session's to close.
+    if (signer?.disconnect && signer !== sharedSigner) {
+      Promise.resolve(signer.disconnect()).catch((err) => console.warn('Error during signer disconnect:', err));
+    }
+  }, [signer, sharedSigner, storeLogout]);
+
+  /**
+   * Ask the extension again for the session the shared cookies name. Only for
+   * an extension: the shared provider restores every signer reached over a
+   * relay, and the bridge above brings that here.
+   */
+  const restoreExtension = useCallback(
+    async (began: SharedSession, restore: RestoreToken = beginRestore()) => {
+      // Nobody has signed out since, or in as someone else, in any Cloistr app.
+      const notSignedOut = watchForSignOut();
+      const stillSignedIn = () => notSignedOut() && getSharedSession()?.pubkey === began.pubkey;
+      let late: SignerInterface | undefined;
+      try {
+        late = await connectNip07();
+        const extensionPubkey = (await late.getPublicKey()).toLowerCase();
+        if (stillSignedIn() && extensionPubkey !== began.pubkey.toLowerCase()) {
+          // The person chose another account in their extension. Taking it up here
+          // would sign them in as it in every Cloistr app, without being asked.
+          // The shared session stays as it is: the other apps still have it.
+          void Promise.resolve(late.disconnect?.()).catch(() => {});
+          forgetHere();
+          setError(EXTENSION_CHANGED);
+          return;
         }
-      }
-
-      if (!stored) {
-        setLoading(false);
-        return;
-      }
-
-      // Parse the stored session outside the restore try/catch so the catch
-      // can reference `auth` when deciding whether to preserve the session.
-      let auth: PersistedAuth;
-      try {
-        auth = JSON.parse(stored);
-      } catch {
-        // Corrupted data — nothing to recover.
-        localStorage.removeItem(STORAGE_KEY);
-        setLoading(false);
-        return;
-      }
-
-      try {
-        console.log('[Auth] Session data:', {
-          method: auth.method,
-          hasBunkerUrl: !!auth.bunkerUrl,
-          hasClientSecretKey: !!auth.clientSecretKey,
-        });
-
-        if (auth.method === 'nip07') {
-          if (isNip07Supported()) {
-            const nip07Signer = await connectNip07();
-            const nip07Pubkey = await nip07Signer.getPublicKey();
-            setSigner(nip07Signer);
-            storeLogin(nip07Pubkey, 'nip07');
-            // Sync to shared session
-            saveSharedSession({ method: 'nip07', pubkey: nip07Pubkey });
-          } else {
-            // Extension no longer available — terminal, clear the session.
-            localStorage.removeItem(STORAGE_KEY);
-            setLoading(false);
-          }
-        } else if (auth.method === 'nip46' && auth.bunkerUrl) {
-          // Use persisted client secret key for session continuity
-          if (!auth.clientSecretKey) {
-            console.warn('No client secret key found, session cannot be restored');
-            localStorage.removeItem(STORAGE_KEY);
-            setLoading(false);
-            return;
-          }
-
-          // The timeout error needs a code so classifySignerError can handle
-          // it correctly. A bare Error with no code is classified 'terminal',
-          // which would cause the session to be wrongly cleared when the race
-          // fires before @cloistr/auth's own internal timeout does.
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => {
-              const err = Object.assign(
-                new Error('Session restore timeout'),
-                { code: 'TIMEOUT' },
-              );
-              reject(err);
-            }, 15000)
-          );
-          console.log('[Auth] Attempting session restore with NIP-46...');
-          const nip46Signer = await Promise.race([
-            connectNip46({
-              bunkerUrl: auth.bunkerUrl,
-              timeout: 15000,
-              clientSecretKey: auth.clientSecretKey,
-            }),
-            timeoutPromise,
-          ]);
-          console.log('[Auth] NIP-46 connected, getting public key...');
-          const nip46Pubkey = await nip46Signer.getPublicKey();
-          console.log('[Auth] Session restored successfully, pubkey:', nip46Pubkey.slice(0, 16) + '...');
-          setSigner(nip46Signer);
-          storeLogin(nip46Pubkey, 'nip46', auth.bunkerUrl);
-          // Sync to shared session
-          saveSharedSession({ method: 'nip46', pubkey: nip46Pubkey, bunkerUrl: auth.bunkerUrl });
-        } else {
-          // A SESSION WE CANNOT RESTORE FROM. This is what locked the operator
-          // out: a shared SSO session reporting method 'nip46' with no
-          // bunkerUrl, so neither branch above ran, nothing resolved the
-          // loading state, and the app sat on "Loading..." forever -- no error,
-          // no login screen, no way to act.
-          //
-          // THE SHARED SESSION IS DELIBERATELY NOT CLEARED. bunkerUrl is
-          // written into it only by a SUCCESSFUL connect (see the
-          // saveSharedSession calls below), so its absence means bootstrap has
-          // not succeeded YET -- not that the session is corrupt. The observed
-          // cause is the signer answering 409 key_locked, which is transient
-          // and resolves when the user unlocks their key. Deleting the shared
-          // session over that would sign them out of every Cloistr app to
-          // "fix" a server-side condition that was going to clear on its own.
-          //
-          // Only the local copy goes, and it is the one this function
-          // synthesised a moment ago rather than anything the user established.
-          console.warn('[Auth] Cannot restore from this session:', {
-            method: auth.method,
-            hasBunkerUrl: !!auth.bunkerUrl,
-            hasClientSecretKey: !!auth.clientSecretKey,
-          });
-          localStorage.removeItem(STORAGE_KEY);
-          setError('We could not restore your previous session. Please sign in again.');
+        const session: SharedSession = { method: 'nip07', pubkey: extensionPubkey };
+        if (stillSignedIn() && !OVERTAKEN.includes(checkSharedSave(session, { restore }))) {
+          saveSharedSession(session, { restore });
+          setSigner(late);
+          storeLogin(extensionPubkey, 'nip07');
+          setExtensionSince(restore.at);
+          return;
         }
       } catch (err) {
-        console.error('[Auth] Failed to restore session:', err);
+        if (stillSignedIn()) {
+          console.error('[Auth] The extension did not answer:', err);
+          // Still signed in; it could not be reached. Keep the person where
+          // they were, with a way to try again, rather than at the sign-in page.
+          if (classifySignerError(err) !== 'terminal' && useAuthStore.getState().pubkey === began.pubkey) {
+            storeLogin(began.pubkey, 'nip07');
+            setExtensionSince(restore.at);
+            setSignerError(err);
+          }
+          return;
+        }
+      }
+      // Signed out meanwhile. Whoever has signed in since is left alone.
+      if (late?.disconnect) void Promise.resolve(late.disconnect()).catch(() => {});
+      if (!useAuthStore.getState().isAuthenticated) storeLogout();
+    },
+    [storeLogin, storeLogout, forgetHere],
+  );
 
-        const kind = classifySignerError(err);
-        const persistedPubkey = useAuthStore.getState().pubkey;
-        const persistedMethod = useAuthStore.getState().method;
-
-        if (kind !== 'terminal' && persistedPubkey && persistedMethod) {
-          // Relay was unreachable or timed out. The credential in localStorage
-          // is still valid, so do NOT remove it. Use the persisted pubkey to
-          // keep isAuthenticated true — AuthGuard passes, and the user lands in
-          // the app rather than at the login screen. The signer stays null, so
-          // signing attempts will fail until the user hits Retry in the overlay.
-          storeLogin(persistedPubkey, persistedMethod, auth.bunkerUrl);
-          setSignerError(err);
-        } else {
-          // Terminal failure (e.g., INVALID_BUNKER_URL, corrupted key) or no
-          // persisted identity to fall back on. Clear the session.
-          localStorage.removeItem(STORAGE_KEY);
-          setLoading(false);
+  // Restore an extension session on mount.
+  useEffect(() => {
+    const restoreSession = async () => {
+      try {
+        const restore = beginRestore();
+        forgetOldLogin(restore);
+        const session = getSharedSession();
+        if (session?.method === 'nip07' && isNip07Supported()) await restoreExtension(session, restore);
+        else if (session) {
+          // Seen only if the shared provider cannot restore it either. The shared
+          // session stays: a signer that is locked or slow comes back.
+          setError('We could not restore your previous session. Please sign in again.');
         }
       } finally {
-        // THE STRUCTURAL GUARANTEE. Every branch above already tries to resolve
-        // the loading state, and one of them did not -- which is not a bug you
-        // can fix by adding one more setLoading call, because the next branch
-        // somebody adds will forget too.
-        //
-        // A missed call here does not render an error. It renders an eternal
-        // spinner, which is indistinguishable from a slow network, which is why
-        // the operator waited instead of reloading. The UI must leave the
-        // loading state no matter how this function exits.
+        // However this ends, the UI must leave the loading state. A missed call
+        // renders an eternal spinner, which looks like a slow network, which is
+        // why the operator once waited instead of reloading.
         setLoading(false);
       }
     };
@@ -360,144 +327,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Run only on mount - actions are stable refs
 
-  const loginNip07 = useCallback(async () => {
-    setError(null);
-    setLoading(true);
-
-    try {
-      if (!isNip07Supported()) {
-        throw new Error('NIP-07 browser extension not detected. Install Alby, nos2x, or similar.');
-      }
-
-      const nip07Signer = await connectNip07();
-      const nip07Pubkey = await nip07Signer.getPublicKey();
-
-      setSigner(nip07Signer);
-      storeLogin(nip07Pubkey, 'nip07');
-
-      // Persist session locally
-      const auth: PersistedAuth = { method: 'nip07' };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(auth));
-
-      // Sync to shared session for SSO across Cloistr apps
-      saveSharedSession({ method: 'nip07', pubkey: nip07Pubkey });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to connect';
-      setError(message);
-      setLoading(false);
-      throw err;
-    }
-  }, [storeLogin, setLoading]);
-
-  const loginNip46 = useCallback(async (bunkerUrl: string) => {
-    setError(null);
-    setLoading(true);
-
-    try {
-      if (!bunkerUrl.trim()) {
-        throw new Error('Bunker URL is required');
-      }
-
-      if (!isValidBunkerUrl(bunkerUrl)) {
-        throw new Error('Invalid bunker URL format. Expected: bunker://<pubkey>?relay=<relay_url>');
-      }
-
-      const config: Nip46Config = {
-        bunkerUrl,
-        timeout: 30000,
-      };
-
-      const nip46Signer = await connectNip46(config);
-      const nip46Pubkey = await nip46Signer.getPublicKey();
-
-      setSigner(nip46Signer);
-      storeLogin(nip46Pubkey, 'nip46', bunkerUrl);
-
-      // Persist session locally with client secret key for session continuity
-      const clientSecretKey = nip46Signer.getClientSecretKey?.();
-      console.log('[Auth] Saving session:', {
-        method: 'nip46',
-        hasBunkerUrl: !!bunkerUrl,
-        hasClientSecretKey: !!clientSecretKey,
-      });
-      const auth: PersistedAuth = { method: 'nip46', bunkerUrl, clientSecretKey };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(auth));
-
-      // Sync to shared session for SSO across Cloistr apps
-      saveSharedSession({ method: 'nip46', pubkey: nip46Pubkey, bunkerUrl });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to connect to remote signer';
-      setError(message);
-      setLoading(false);
-      throw err;
-    }
-  }, [storeLogin, setLoading]);
-
-  const logoutHandler = useCallback(async () => {
-    try {
-      if (signer?.disconnect) {
-        await signer.disconnect();
-      }
-    } catch (err) {
-      console.warn('Error during signer disconnect:', err);
-    } finally {
-      setSigner(null);
-      setError(null);
-      setSignerError(null);
-      localStorage.removeItem(STORAGE_KEY);
-      // Clear shared session for SSO logout
-      clearSharedSession();
-      // Clear IndexedDB cache so the next user does not inherit this one's feed.
-      void clearCache();
-      clearTriedWraps();
-      // And the in-memory contact list, CRDT and pending changes with it, so
-      // the next key to sign in in this tab starts from nothing.
-      useContactsStore.getState().resetFor(null);
-      resetMirrorCache();
-      storeLogout();
-    }
-  }, [signer, storeLogout]);
-
   /**
-   * Re-attempt the NIP-46 signer connection using the stored credentials.
-   *
-   * Called by SignerErrorOverlay when the user clicks "Try again" after a
-   * session-restore failure. The retry uses withSignerRetry so RETRYABLE
-   * errors are retried automatically; a TIMEOUT or terminal error surfaces
-   * immediately so the user can see it and decide.
+   * Signed out means now. Nothing here waits for the network: the next person
+   * at this screen must not see this one's projects while a signer is slow.
    */
+  const logoutHandler = useCallback(async () => {
+    localStorage.removeItem(OLD_LOGIN_KEY);
+    // The shared session too, in memory as well as the cookie: the SSO bridge
+    // above signs Space back in while it still says connected. It clears its
+    // state first and tells its own signers in the background.
+    clearSharedSession();
+    void disconnectShared().catch((err) => console.warn('Error during shared sign-out:', err));
+    forgetHere();
+  }, [disconnectShared, forgetHere]);
+
+  // Signed out, or someone else signed in, in another Cloistr app or tab while
+  // this page is open. The shared provider notices and drops its connection;
+  // Space keeps its own login and has to follow.
+  const { isConnected: sharedConnected, isSwitching } = shared.authState;
+  const wasSharedRef = useRef(false);
+  useEffect(() => {
+    const was = wasSharedRef.current;
+    if (!isSwitching) wasSharedRef.current = sharedConnected;
+    if (was && !sharedConnected && !isSwitching && useAuthStore.getState().isAuthenticated) queueMicrotask(forgetHere);
+  }, [sharedConnected, isSwitching, forgetHere]);
+
+  // An extension login restored above is Space's alone: the shared provider
+  // does not know it, so nobody else looks.
+  useEffect(() => {
+    if (!isAuthenticated || sharedConnected || extensionSince === null) return;
+    return onSignedOutElsewhere(() => {
+      const now = getSharedSession()?.pubkey;
+      if (!now || now === useAuthStore.getState().pubkey) return extensionSince;
+      queueMicrotask(forgetHere);
+      return null;
+    }, forgetHere);
+  }, [isAuthenticated, sharedConnected, extensionSince, forgetHere]);
+
   const retrySignerConnection = useCallback(async () => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (!stored) return;
-
-    let auth: PersistedAuth;
-    try {
-      auth = JSON.parse(stored);
-    } catch {
-      return;
-    }
-
-    if (auth.method !== 'nip46' || !auth.bunkerUrl || !auth.clientSecretKey) return;
-
     setSignerError(null);
-
-    try {
-      const nip46Signer = await withSignerRetry(() =>
-        connectNip46({
-          bunkerUrl: auth.bunkerUrl!,
-          timeout: 15000,
-          clientSecretKey: auth.clientSecretKey,
-        })
-      );
-      const retryPubkey = await nip46Signer.getPublicKey();
-      setSigner(nip46Signer);
-      storeLogin(retryPubkey, 'nip46', auth.bunkerUrl);
-      saveSharedSession({ method: 'nip46', pubkey: retryPubkey, bunkerUrl: auth.bunkerUrl! });
-    } catch (err) {
-      console.error('[Auth] Retry signer connection failed:', err);
-      setSignerError(err);
-    }
-  }, [storeLogin]);
+    const session = getSharedSession();
+    if (session?.method === 'nip07') await restoreExtension(session);
+  }, [restoreExtension]);
 
   const clearSignerError = useCallback(() => {
     setSignerError(null);
@@ -565,8 +436,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         error,
         signer,
         nip07Available,
-        loginNip07,
-        loginNip46,
         logout: logoutHandler,
         signEvent,
         signerError,

@@ -113,13 +113,8 @@ test.describe('Activity Dashboard', () => {
     // Main content should still be visible on mobile
     await expect(activityDashboard.mainContent).toBeVisible();
 
-    // Sidebar behavior might change on mobile (could be collapsed by default)
-    await expect(activityDashboard.sidebar).toBeVisible();
-
-    // Toggle should still work
-    if (await activityDashboard.sidebarToggle.isVisible()) {
-      await activityDashboard.toggleSidebar();
-      await expect(activityDashboard.sidebar).toBeVisible();
-    }
+    // On a phone the pages are behind the menu button
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await expect(page.getByRole('dialog', { name: 'Menu' }).getByRole('link', { name: 'Projects' })).toBeVisible();
   });
 });

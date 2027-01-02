@@ -10,6 +10,8 @@
  */
 
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
+import type { Event } from 'nostr-tools';
+import { verifyFresh } from '../nostr/verifyFresh';
 import { NOTE_KIND, type Note } from '@/types/social';
 import { describedMedia } from './noteContent';
 
@@ -81,12 +83,16 @@ export function tryParseEmbeddedNote(raw: string): RawEvent | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null) return null;
-    const e = parsed as Partial<RawEvent>;
+    const e = parsed as Partial<Event>;
     if (
       typeof e.id !== 'string' || !e.id ||
       typeof e.pubkey !== 'string' || !e.pubkey ||
       e.kind !== NOTE_KIND ||
-      !Array.isArray(e.tags)
+      typeof e.sig !== 'string' ||
+      !Array.isArray(e.tags) ||
+      // Whoever reposts writes this JSON. Unsigned, it could put any words
+      // under anyone's name.
+      !verifyFresh(e as Event)
     ) return null;
     // Filter tags: each must be an array of strings. A relay that sends a
     // non-string tag value inside an embedded event would otherwise produce a
