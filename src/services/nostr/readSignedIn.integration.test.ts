@@ -5,11 +5,11 @@
  * that gives it only to members who have signed in and says nothing about it to
  * anybody else. Binds to 127.0.0.1; no outward traffic.
  */
-import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
+import { NDKRelaySet, type NDKEvent, type NDKFilter } from '@nostr-dev-kit/ndk';
 import type { SignerInterface } from '@cloistr/auth';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event, type UnsignedEvent } from 'nostr-tools';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { NdkService } from './ndk';
 import { checkProjectSetup } from '../groups/projectSetup';
 
@@ -24,7 +24,7 @@ const owner = getPublicKey(ownerSk);
 const GARDEN = `garden-${owner.slice(0, 16)}-0a0b0c0d`;
 const gardenList = make(39002, '', [['d', GARDEN], ['p', owner], ['p', member]]);
 
-interface Relay { url: string; drop: () => void; close: () => void; say: (e: Event) => void; keep: (e: Event) => void; dialled: number; questions: number; hangsUp?: boolean }
+interface Relay { url: string; drop: () => void; close: () => void; say: (e: Event) => void; keep: (e: Event) => void; dialled: number; questions: number; hangsUp?: boolean; /** Takes any sign-in, also one for another connection. */ trusting?: boolean; signedIn: string[] }
 /** Until then the relay hears nothing. */
 let slowUntil = 0;
 const closing: (() => void)[] = [];
@@ -40,7 +40,7 @@ async function relay(asks: Asks = 'beside the answer'): Promise<Relay> {
   const sockets = new Set<WebSocket>();
   const live = new Set<(e: Event) => void>();
   const mine: Event[] = [];
-  const me: Relay = { url: '', dialled: 0, questions: 0, keep: (e) => void mine.push(e), say: (e) => live.forEach((l) => l(e)), drop: () => sockets.forEach((s) => s.terminate()), close: () => { sockets.forEach((s) => s.terminate()); wss.close(); } };
+  const me: Relay = { url: '', dialled: 0, signedIn: [], questions: 0, keep: (e) => void mine.push(e), say: (e) => live.forEach((l) => l(e)), drop: () => sockets.forEach((s) => s.terminate()), close: () => { sockets.forEach((s) => s.terminate()); wss.close(); } };
   wss.on('connection', (ws) => {
     me.dialled++;
     if (me.hangsUp) return void setTimeout(() => ws.terminate(), 20);
@@ -64,8 +64,8 @@ async function relay(asks: Asks = 'beside the answer'): Promise<Relay> {
       const [type, a, ...filters] = message;
       if (type === 'AUTH') {
         // As a real relay does: only for the question asked on this very connection.
-        const fits = (a as Event).tags.some((t) => t[0] === 'challenge' && t[1] === mineToAsk);
-        if (fits) who = (a as Event).pubkey;
+        const fits = (a as Event).tags.some((t) => t[0] === 'challenge' && (t[1] === mineToAsk || me.trusting));
+        if (fits) me.signedIn.push((who = (a as Event).pubkey));
         ws.send(JSON.stringify(['OK', (a as Event).id, fits, fits ? '' : 'error: failed to authenticate']));
       } else if (type === 'EVENT') {
         ws.send(JSON.stringify(['OK', (a as Event).id, true, '']));
@@ -380,3 +380,42 @@ it.each([
   expect(back).toBeGreaterThan(0);
   expect([...service.getRelayStatuses().values()].map((r) => r.status)).toEqual(['connected']);
 }, 20_000);
+
+it.each([[900, 50, 1500], [300, 50, 1500], [900, 50, 4000], [900, 400, 1200], [100, 0, 3000]])(
+  'the first person approves only after somebody else is here (switch after %i ms, signers %i and %i ms): never sent, even to a relay that would take it',
+  async (after, fast, slow) => {
+    const at = await relay();
+    at.trusting = true;
+    const service = await space(at, memberSk, slow);
+    await sleep(after);
+    service.setSigner(null);
+    service.setSigner(signer(strangerSk, fast));
+    const { log } = listen(service, CHATS);
+    await sleep(slow + 1500);
+    expect(at.signedIn).not.toContain(member);
+    expect(at.signedIn).toContain(getPublicKey(strangerSk));
+    expect(log).not.toContain('for members');
+    expect((await service.readFromOwnRelays({ kinds: [9], '#h': ['closed'] })).events).toHaveLength(0);
+  }, 30_000);
+
+it.each([['one of the person’s own', true], ['one found on the way', false]])('another relay that knew the first person, %s, does not take the next one for them', async (_what, own) => {
+  const home = await relay();
+  const other = await relay('at once');
+  const service = await space(home, memberSk, 50, own ? [other.url] : []);
+  const ask = () => {
+    const log: string[] = [];
+    service.subscribe([{ kinds: [9], '#h': ['closed'] }], { closeOnEose: false, relaySet: NDKRelaySet.fromRelayUrls([other.url], service.getNdk()) }, { onEvent: (e: NDKEvent) => void log.push(e.content) });
+    return log;
+  };
+  ask();
+  // The sign-in, not the clock: a busy machine takes its time.
+  await vi.waitFor(() => expect(other.signedIn).toContain(member), 10_000);
+  await sleep(300); // and the other connection's, if there is one
+  other.signedIn.length = 0;
+  service.setSigner(signer(strangerSk, 50));
+  const log = ask();
+  await vi.waitFor(() => expect(other.signedIn).toContain(getPublicKey(strangerSk)), 10_000);
+  await sleep(1000); // long enough for something wrong to come after it
+  expect([...new Set(other.signedIn)]).toEqual([getPublicKey(strangerSk)]); // on one connection or two
+  expect(log).toEqual([]);
+}, 30_000);

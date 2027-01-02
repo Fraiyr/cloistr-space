@@ -55,6 +55,17 @@ server {
     location ~* \.html$ {
         add_header Cache-Control "no-cache, no-store, must-revalidate";
         add_header Pragma "no-cache";
+        # Content-Security-Policy: the page runs only scripts from its own address.
+        # CLOISTR_CSP_HEADER is the header's NAME. The image sets it to
+        # Content-Security-Policy-Report-Only, which blocks nothing and writes what it
+        # would have blocked to the browser's console. A deployment enforces the policy
+        # by setting it to Content-Security-Policy.
+        # Pictures, media and connections stay open to any https/wss address: people's
+        # avatars, relays and file servers can be anywhere.
+        # frame-src: Stash, which shows the files, and the click-to-load video player.
+        # It is set here and not in "location /": every page is answered with
+        # /index.html, and nginx serves that file from this location.
+        add_header ${CLOISTR_CSP_HEADER} "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' ${CLOISTR_STASH_URL} https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
     }
 
     # SPA routing - serve index.html for all routes

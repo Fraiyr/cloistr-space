@@ -127,6 +127,12 @@ describe('SignerAdapter', () => {
     expect(adapter.pubkey).toBe('abc123pubkey');
   });
 
+  it('does not pass off another account’s signature, when the account was switched in between', async () => {
+    const event = { kind: 27235, content: '', tags: [], created_at: 1, pubkey: 'abc123pubkey' };
+    vi.mocked(mockSigner.signEvent).mockResolvedValueOnce({ sig: 's', pubkey: 'someone else' } as never);
+    await expect(adapter.sign(event as never)).rejects.toThrow('Another account is signed in now.');
+  });
+
   it('signs events', async () => {
     const mockEvent = {
       kind: 1,

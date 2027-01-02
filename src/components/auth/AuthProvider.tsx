@@ -25,6 +25,8 @@ import { config } from '@/config/environment';
 import { resetMirrorCache } from '@/services/cloistr/useMirrorSign';
 import { useContactsStore } from '@/stores/contactsStore';
 import { clearAll as clearCache } from '@/services/cache';
+import { clearTaskCardsCache } from '@/services/activity/useTaskCards';
+import { clearStoredSession } from '@/services/activity/fileSources';
 import { clearTriedWraps } from '@/services/threads/triedWraps';
 
 interface AuthContextValue {
@@ -228,6 +230,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const forgetHere = useCallback(() => {
     storeLogout();
+    // Kept by person, so nobody else is shown them; but signed out means gone.
+    clearTaskCardsCache();
+    clearStoredSession();
     setSigner(null);
     setExtensionSince(null);
     setError(null);

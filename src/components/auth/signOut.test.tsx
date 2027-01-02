@@ -44,6 +44,9 @@ vi.mock('@cloistr/ui', async (original) => ({
   useIdentityChange: () => {},
 }));
 vi.mock('@/services/cache', () => ({ clearAll: vi.fn(async () => {}) }));
+const forgotten = vi.hoisted(() => ({ tasks: vi.fn(), files: vi.fn() }));
+vi.mock('@/services/activity/useTaskCards', () => ({ clearTaskCardsCache: forgotten.tasks }));
+vi.mock('@/services/activity/fileSources', () => ({ clearStoredSession: forgotten.files }));
 
 const { AuthProvider, useAuth } = await import('./AuthProvider');
 const { AuthGuard } = await import('./AuthGuard');
@@ -103,4 +106,12 @@ describe('signing out', () => {
     expect(signerDisconnect).toHaveBeenCalledTimes(1);
     expect(screen.getByText('sign in page')).toBeInTheDocument();
   });
+});
+
+it('forgets the tasks and the file list it kept', async () => {
+  await signedIn();
+  signOut();
+  await settle();
+  expect(forgotten.tasks).toHaveBeenCalled();
+  expect(forgotten.files).toHaveBeenCalled();
 });

@@ -101,6 +101,8 @@ export class SignerAdapter implements NDKSigner {
     signer: SignerInterface,
     /** Signing in to a relay was refused; NDK itself only logs that. */
     private readonly onSignInRefused?: (relayUrl: string) => void,
+    /** Whether this is still the signer in use. */
+    private readonly inUse: () => boolean = () => true,
   ) {
     this.signer = signer;
   }
@@ -149,7 +151,14 @@ export class SignerAdapter implements NDKSigner {
     };
 
     try {
-      return (await this.signer.signEvent(unsigned)).sig;
+      const { sig, pubkey } = await this.signer.signEvent(unsigned);
+      // Prepared for one person and signed by another, after a switch in between: no
+      // server would take it. Said here, not left to them to refuse.
+      if (pubkey && unsigned.pubkey && pubkey !== unsigned.pubkey) throw new Error('Another account is signed in now.');
+      // Approved after somebody else has signed in here: a relay that does not check
+      // which connection it is for would take the next person for this one.
+      if (unsigned.kind === 22242 && !this.inUse()) throw new Error('Somebody else has signed in meanwhile.');
+      return sig;
     } catch (err) {
       if (unsigned.kind === 22242) this.onSignInRefused?.(unsigned.tags.find((t) => t[0] === 'relay')?.[1] ?? '');
       throw err;
@@ -231,6 +240,8 @@ export class NdkService {
   /** How often in a row a connection was lost. By connection: NDK keeps two to the same relay. */
   private readonly lost = new Map<NDKRelay, number>();
   private readonly heard = new WeakSet<NDKRelay>();
+  /** Relays that know, or are about to, who is here. */
+  private readonly signedInTo = new Set<NDKRelay>();
 
   constructor(config: NdkServiceConfig = {}) {
     const relayUrls = config.explicitRelayUrls ?? [...defaultRelays];
@@ -265,9 +276,11 @@ export class NdkService {
       // Outbox resolves each author's own write relays instead.
       autoConnectUserRelays: true,
       enableOutboxModel: true,
-      relayAuthDefaultPolicy: (relay, challenge) => {
+      relayAuthDefaultPolicy: async (relay, challenge) => {
         if (this.ndk.pool.relays.get(relay.url) === relay && this.isHome(relay)) this.home.challengedBy(relay);
-        return this.authPolicy.policy(relay, challenge);
+        const signIn = await this.authPolicy.policy(relay, challenge);
+        if (signIn) this.signedInTo.add(relay);
+        return signIn;
       },
     });
     this.home = new HomeSignIn(
@@ -576,13 +589,26 @@ export class NdkService {
       for (const relay of this.ndk.pool.relays.values()) {
         if (!this.isHome(relay) || relay.status < NDKRelayStatus.CONNECTED) continue;
         this.letGo(relay); // connectAgain does the rest
+        this.signedInTo.delete(relay);
       }
+    }
+    // The same for every other relay that was told: the person's own, and those
+    // where people they follow write. The latter are connected again when needed.
+    if (this.ndk.signer) {
+      for (const relay of this.signedInTo) {
+        this.letGo(relay);
+        if (this.configuredRelays.has(NdkService.normalizeUrl(relay.url))) continue;
+        for (const pool of [this.ndk.pool, this.ndk.outboxPool]) {
+          if (pool?.relays.get(relay.url) === relay) pool.removeRelay(relay.url);
+        }
+      }
+      this.signedInTo.clear();
     }
     if (signer) {
       const adapter: SignerAdapter = new SignerAdapter(signer, (url) => {
         // Not if somebody else has signed in meanwhile.
         if (this.ndk.signer === adapter && this.projectRelays.includes(NdkService.normalizeUrl(url))) this.home.refused();
-      });
+      }, () => this.ndk.signer === adapter);
       this.ndk.signer = adapter;
       // Emit signer:ready for any pending auth flows
       this.ndk.emit('signer:ready', adapter);
