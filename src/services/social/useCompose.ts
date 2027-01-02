@@ -58,7 +58,7 @@ export function useCompose(): UseComposeReturn {
         const files = options?.media ?? [];
         const media: UploadedMedia[] = [];
         for (const file of files) {
-          const result = await upload(file, { publishMetadata: false });
+          const result = await upload(file, { publishMetadata: false, keepOriginal: options?.keepOriginal?.includes(file) });
           if (result?.url) media.push({ url: result.url, mimeType: file.type || undefined });
         }
         if (media.length < files.length) {

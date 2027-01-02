@@ -21,6 +21,7 @@ const GUARDED: Record<string, string> = {
   '/src/components/integrations/StashEmbedFrame.tsx': "Stash's own page",
   '/src/components/profile/UserProfileView.tsx': 'the banner: people the reader follows; else after a tap',
   '/src/components/profile/ProfileView.tsx': "the reader's own profile form",
+  '/src/components/social/PostComposer.tsx': "the reader's own file, before upload",
   '/src/services/cloistr/useFileUpload.ts': "the reader's own file, before upload",
 };
 // Not after a word: Promise<object> is a type.

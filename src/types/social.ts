@@ -202,6 +202,8 @@ export interface ComposeOptions {
   mentions?: string[];
   /** Media attachments */
   media?: File[];
+  /** Those of them to upload as they are, with the place they were taken. Only on the person's own choice. */
+  keepOriginal?: File[];
 }
 
 /** Zap options */

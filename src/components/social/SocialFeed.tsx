@@ -7,7 +7,8 @@ import { Avatar } from './Avatar';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { profilePath, notePath } from '@/services/nostr';
-import { useFeed, useCompose, useNoteActions } from '@/services/social';
+import { useFeed, useNoteActions } from '@/services/social';
+import { PostComposer } from './PostComposer';
 import { useEmojiSets } from '@/services/social/useEmojiSets';
 import { reactionPayload, isRenderable, type EmojiEntry } from '@/services/social/emojiSets';
 import { useMirrorSign, type MirrorMap } from '@/services/cloistr/useMirrorSign';
@@ -53,7 +54,6 @@ export function SocialFeed() {
     markReposted,
     wot,
   } = useFeed();
-  const { post, isPosting, error: composeError, canPost } = useCompose();
   const { react, repost, undo, canAct, blockedReason } = useNoteActions();
   const { emoji, isLoading: emojiLoading, refresh: refreshEmoji } = useEmojiSets();
   const { sign, mirrorMap, isSigning } = useMirrorSign();
@@ -84,7 +84,6 @@ export function SocialFeed() {
   }, [notes]);
   const authorProfiles = useAuthorProfiles(authorPubkeys);
 
-  const [composeText, setComposeText] = useState('');
   // Publish failures were caught and console.error'd only, so a refused action
   // was as invisible as a working one. Optimism without this would be worse
   // than the original bug: the user would trust something that did not happen.
@@ -115,18 +114,6 @@ export function SocialFeed() {
       observerRef.current?.disconnect();
     };
   }, [hasMore, isLoading, loadMore]);
-
-  const handlePost = useCallback(async () => {
-    if (!composeText.trim() || isPosting) return;
-
-    try {
-      await post(composeText);
-      setComposeText('');
-      refresh();
-    } catch {
-      // Error is handled by hook
-    }
-  }, [composeText, isPosting, post, refresh]);
 
   const handleReact = useCallback(
     async (note: Note, entry?: EmojiEntry) => {
@@ -262,47 +249,7 @@ export function SocialFeed() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      {/* Compose */}
-      <div className="rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-4">
-        <textarea
-          value={composeText}
-          onChange={(e) => setComposeText(e.target.value)}
-          placeholder="What's on your mind?"
-          rows={3}
-          disabled={!canPost || isPosting}
-          className="w-full resize-none rounded-lg border border-cloistr-light/10 bg-transparent p-3 text-sm text-cloistr-light placeholder-cloistr-light/40 focus:border-cloistr-primary focus:outline-none disabled:opacity-50"
-        />
-        {composeError && (
-          <p className="mt-2 text-sm text-cloistr-error">{composeError}</p>
-        )}
-        <div className="mt-3 flex items-center justify-between">
-          <div className="flex gap-2">
-            <button
-              className="rounded-lg p-2 text-cloistr-light/40 hover:bg-cloistr-light/5 hover:text-cloistr-light"
-              title="Add image"
-            >
-              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
-            </button>
-            <button
-              className="rounded-lg p-2 text-cloistr-light/40 hover:bg-cloistr-light/5 hover:text-cloistr-light"
-              title="Add link"
-            >
-              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
-              </svg>
-            </button>
-          </div>
-          <button
-            onClick={handlePost}
-            disabled={!canPost || !composeText.trim() || isPosting}
-            className="rounded-lg bg-cloistr-primary px-4 py-2 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90 disabled:opacity-50"
-          >
-            {isPosting ? 'Posting...' : 'Post'}
-          </button>
-        </div>
-      </div>
+      <PostComposer onPosted={refresh} />
 
       {/* Filter bar */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 px-4 py-2">
