@@ -32,6 +32,8 @@ export interface Group {
   relay: string;
   /** Creation timestamp */
   createdAt: number;
+  /** From before everything of a project stayed on Cloistr's relay. */
+  sentElsewhere?: boolean;
 }
 
 /** Raw member data from kind:39002 p-tag (unused - useGroupMembers provides enriched type) */
@@ -79,18 +81,6 @@ export interface GroupMessage {
   };
 }
 
-/** Join request from kind:9021 */
-export interface JoinRequest {
-  id: string;
-  pubkey: string;
-  groupId: string;
-  /** Optional message with request */
-  message?: string;
-  createdAt: number;
-  /** Request status */
-  status: 'pending' | 'approved' | 'rejected';
-}
-
 /** User's relationship to a group */
 export interface GroupMembership {
   group: Group;
@@ -98,12 +88,14 @@ export interface GroupMembership {
   isMember: boolean;
   /** Whether user is an admin */
   isAdmin: boolean;
+  /** Whether the project is theirs. Unknown for an id that names no owner. */
+  isOwner?: boolean;
   /** User's admin permissions (if admin) */
   permissions: AdminPermission[];
   /** All admin pubkeys for this group */
   adminPubkeys: string[];
-  /** Pending join request (if any) */
-  pendingRequest?: JoinRequest;
+  /** Everyone in it, admins and owner included. Missing while the member list is not known. */
+  memberPubkeys?: string[];
 }
 
 /** Group list filter options */

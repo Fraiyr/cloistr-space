@@ -18,6 +18,7 @@
  * signed-in key marks the request answered.
  */
 
+import { NotAMember, OutsidersLine } from '@/components/projects/ProjectNotices';
 import { useState, useCallback, useMemo, type ReactNode } from 'react';
 import { useAuthStore } from '@/stores/authStore';
 import { useHeadlessAdapters } from '@/services/nostr';
@@ -58,12 +59,17 @@ export function PublicThreadDetail({
   item,
   onBack,
   repliesState = 'ready',
+  path,
 }: {
   item: PublicThreadItem;
   onBack: () => void;
   repliesState?: 'loading' | 'ready' | 'unreachable';
+  /** The thread's own address, for Copy link. */
+  path?: string;
 }) {
-  const { thread, groupId, rootKind } = item;
+  const { groupId, rootKind, outsiders } = item;
+  const [showOutsiders, setShowOutsiders] = useState(false);
+  const thread = showOutsiders ? item.full : item.thread;
   const { root } = thread;
   const { pubkey } = useAuthStore();
   const { signer, relay } = useHeadlessAdapters();
@@ -117,12 +123,14 @@ export function PublicThreadDetail({
         {archived && (
           <span className="shrink-0 rounded bg-cloistr-warning/15 px-1.5 py-0.5 text-xs text-cloistr-warning">Archived</span>
         )}
+        {path && <CopyLink path={path} />}
       </DetailHeader>
 
       {isOwner && !archived && <ArchiveControl onArchive={archive} disabled={!signer || !relay} />}
 
       <div className="space-y-2">
-        <Message author={shortNpub(root.pubkey)} createdAt={root.createdAt} text={root.content} />
+        <Message author={<Author pubkey={root.pubkey} outsider={outsiders.has(root.id)} />} createdAt={root.createdAt} text={root.content} />
+        <OutsidersLine count={item.foldedReplies} what="reply" open={showOutsiders} onToggle={() => setShowOutsiders((v) => !v)} />
         {thread.replies.length > 1 && <SortControl mode={tree.mode} setMode={tree.setMode} />}
         {thread.replies.length === 0 && (
           <p className="text-xs text-cloistr-light/50">
@@ -138,6 +146,7 @@ export function PublicThreadDetail({
             key={node.id}
             node={node}
             tree={tree}
+            outsiders={outsiders}
             onSelect={archived ? undefined : (n) => setReplyTo({ id: n.id, pubkey: n.pubkey })}
           />
         ))}
@@ -171,7 +180,15 @@ export function PublicThreadDetail({
   );
 }
 
-export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThread; onBack: () => void }) {
+export function PrivateThreadDetail({
+  thread,
+  onBack,
+  path,
+}: {
+  thread: StandaloneThread;
+  onBack: () => void;
+  path?: string;
+}) {
   const { pubkey } = useAuthStore();
   const keyStore = useThreadKeyStore();
   const { sendMessage, canPublish } = useBucketWriter();
@@ -225,6 +242,7 @@ export function PrivateThreadDetail({ thread, onBack }: { thread: StandaloneThre
         {archived && (
           <span className="shrink-0 rounded bg-cloistr-warning/15 px-1.5 py-0.5 text-xs text-cloistr-warning">Archived</span>
         )}
+        {path && <CopyLink path={path} />}
       </DetailHeader>
 
       {thread.root && thread.root.pubkey === pubkey && !archived && (
@@ -355,6 +373,25 @@ function ArchiveControl({ onArchive, disabled }: { onArchive: () => Promise<void
   );
 }
 
+function CopyLink({ path }: { path: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const url = `${window.location.origin}${path}`;
+  return (
+    <span className="ml-auto shrink-0 text-xs text-cloistr-light/60" role="status">
+      {state === 'failed' ? (
+        <span className="break-all">{url}</span>
+      ) : (
+        <button
+          onClick={() => void navigator.clipboard.writeText(url).then(() => setState('copied'), () => setState('failed'))}
+          className="min-h-[44px] px-2 hover:text-cloistr-light sm:min-h-0"
+        >
+          {state === 'copied' ? 'Link copied' : 'Copy link'}
+        </button>
+      )}
+    </span>
+  );
+}
+
 function DetailHeader({ onBack, title, children }: { onBack: () => void; title: string; children?: ReactNode }) {
   return (
     <div className="flex items-center gap-3">
@@ -377,27 +414,40 @@ function indentStep(depth: number): string {
   return depth >= 1 && depth <= 4 ? '16px' : '0px';
 }
 
+/** Who wrote it; marked when they are not in the project. */
+function Author({ pubkey, outsider }: { pubkey: string; outsider: boolean }) {
+  return (
+    <>
+      {shortNpub(pubkey)} {outsider && <NotAMember />}
+    </>
+  );
+}
+
 function ReplyTree({
   node,
   tree,
+  outsiders,
   onSelect,
 }: {
   node: Node;
   tree: TreeControls<Node>;
+  outsiders: ReadonlySet<string>;
   onSelect?: (n: Node) => void;
 }) {
   const collapsed = tree.isCollapsed(node.id);
   return (
     <div style={{ marginLeft: indentStep(node.depth) }} className="space-y-2">
       <Message
-        author={shortNpub(node.pubkey)}
+        author={<Author pubkey={node.pubkey} outsider={outsiders.has(node.id)} />}
         createdAt={node.createdAt}
         text={node.content}
         onReply={onSelect && (() => onSelect(node))}
         actions={<BranchToggle node={node} collapsed={collapsed} onToggle={() => tree.toggle(node.id)} />}
       />
       {!collapsed &&
-        tree.order(node.replies).map((child) => <ReplyTree key={child.id} node={child} tree={tree} onSelect={onSelect} />)}
+        tree.order(node.replies).map((child) => (
+          <ReplyTree key={child.id} node={child} tree={tree} outsiders={outsiders} onSelect={onSelect} />
+        ))}
     </div>
   );
 }

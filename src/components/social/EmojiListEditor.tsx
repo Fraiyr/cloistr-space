@@ -17,6 +17,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { isRenderable, isOwnFile, resolveIcon } from '@/services/social/emojiSets';
 import { useMirrorSign } from '@/services/cloistr/useMirrorSign';
 import { config } from '@/config/environment';
+import { shortNpub } from '@/components/threads/sealedParts';
 import { useEmojiListEditor } from '@/services/social/useEmojiListEditor';
 
 interface Props {
@@ -37,6 +38,8 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
     addCustom,
     addUploaded,
     addSet,
+    removeSet,
+    sets,
     remove,
     moveUp,
     moveDown,
@@ -51,6 +54,7 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
   const [customUrl, setCustomUrl] = useState('');
   const [uploadShortcode, setUploadShortcode] = useState('');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [setInput, setSetInput] = useState('');
 
   const modalRef = useRef<HTMLDivElement>(null);
@@ -92,9 +96,11 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
   const submitUpload = async (e: FormEvent) => {
     e.preventDefault();
     if (!uploadFile) return;
-    await addUploaded(uploadShortcode, uploadFile);
+    // Refused: what was typed and chosen stays, to be put right.
+    if (!(await addUploaded(uploadShortcode, uploadFile))) return;
     setUploadShortcode('');
     setUploadFile(null);
+    if (fileInput.current) fileInput.current.value = '';
   };
 
   const submitSet = async (e: FormEvent) => {
@@ -175,6 +181,7 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
                     entry.native
                   ) : resolution && (resolution.kind === 'own' || resolution.kind === 'mirrored') ? (
                     <img
+                      referrerPolicy="no-referrer"
                       src={resolution.url}
                       alt={`:${entry.shortcode}:`}
                       className="h-7 w-7 rounded object-contain"
@@ -218,6 +225,28 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
               </li>
               );
             })}
+          </ul>
+        )}
+
+        {sets.length > 0 && (
+          <ul className="mb-4 divide-y divide-cloistr-light/10" aria-label="Sets by other people">
+            {sets.map((set) => (
+              <li key={`${set.pubkey}:${set.identifier}`} className="flex items-center gap-2 py-2">
+                <span className="min-w-0 flex-1 truncate text-sm text-cloistr-light/80">
+                  {set.identifier || 'Unnamed set'}{' '}
+                  <span className="text-xs text-cloistr-light/50">set by {shortNpub(set.pubkey)}</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void removeSet(set)}
+                  aria-label={`Remove the set ${set.identifier || 'without a name'}`}
+                  className="min-h-[44px] rounded px-1.5 py-0.5 text-cloistr-error/70 hover:bg-cloistr-error/10 disabled:opacity-30"
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
           </ul>
         )}
 
@@ -319,6 +348,7 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
             </label>
             <input
               id="emoji-upload-file"
+              ref={fileInput}
               type="file"
               accept="image/png,image/jpeg,image/gif,image/webp"
               onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}

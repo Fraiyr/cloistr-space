@@ -21,7 +21,7 @@ let relayListHangs = false;
 let heldFetch: Promise<Set<unknown>> | null = null;
 // Stable across renders, as the real provider's service is.
 const stableService = {
-  getOwnRelayUrls: () => ['wss://relay.cloistr.xyz'],
+  getOwnRelayUrls: () => ['wss://relay.cloistr.invalid'],
   getRelaySetFor: (urls: string[]) => ({ urls }),
 };
 const fetchEventsMock = vi.fn(() =>
@@ -59,7 +59,7 @@ describe('useMentions relay routing', () => {
     renderHook(() => useMentions());
     await waitFor(() => expect(subscribe).toHaveBeenCalled());
     const { relaySet } = subscribe.mock.calls[0][1];
-    expect(relaySet?.urls).toEqual(['wss://relay.cloistr.xyz', 'wss://relay.damus.io', 'wss://nos.lol']);
+    expect(relaySet?.urls).toEqual(['wss://relay.cloistr.invalid', 'wss://relay.damus.io', 'wss://nos.lol']);
   });
 
   it('still asks our relay when the relay list never arrives', async () => {
@@ -69,7 +69,7 @@ describe('useMentions relay routing', () => {
       renderHook(() => useMentions());
       await vi.advanceTimersByTimeAsync(RELAY_LIST_READ_TIMEOUT_MS + 10);
       expect(subscribe).toHaveBeenCalled();
-      expect(subscribe.mock.calls[0][1].relaySet?.urls).toEqual(['wss://relay.cloistr.xyz']);
+      expect(subscribe.mock.calls[0][1].relaySet?.urls).toEqual(['wss://relay.cloistr.invalid']);
     } finally {
       vi.useRealTimers();
     }
@@ -96,7 +96,7 @@ describe('useMentions relay routing', () => {
     ];
     renderHook(() => useMentions());
     await waitFor(() => expect(subscribe).toHaveBeenCalled());
-    expect(subscribe.mock.calls[0][1].relaySet?.urls).toEqual(['wss://relay.cloistr.xyz', 'wss://new.example']);
+    expect(subscribe.mock.calls[0][1].relaySet?.urls).toEqual(['wss://relay.cloistr.invalid', 'wss://new.example']);
   });
 
   it('reads the relay list once per key, not on every mark-read', async () => {
@@ -116,7 +116,7 @@ describe('useMentions relay routing', () => {
       heldFetch = new Promise((r) => { release = r; });
       renderHook(() => useMentions());
       await vi.advanceTimersByTimeAsync(RELAY_LIST_READ_TIMEOUT_MS + 10);
-      expect(subscribe.mock.calls.at(-1)![1].relaySet?.urls).toEqual(['wss://relay.cloistr.xyz']);
+      expect(subscribe.mock.calls.at(-1)![1].relaySet?.urls).toEqual(['wss://relay.cloistr.invalid']);
 
       await act(async () => {
         release(new Set(relayList));
@@ -128,7 +128,7 @@ describe('useMentions relay routing', () => {
       });
 
       expect(subscribe.mock.calls.at(-1)![1].relaySet?.urls).toEqual([
-        'wss://relay.cloistr.xyz',
+        'wss://relay.cloistr.invalid',
         'wss://relay.damus.io',
         'wss://nos.lol',
       ]);
@@ -147,7 +147,7 @@ describe('useMentions relay routing', () => {
     fetchEventsMock.mockImplementationOnce(() => Promise.reject(new Error('relay down')));
     const { result } = renderHook(() => useMentions());
     await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
-    expect(subscribe.mock.calls[0][1].relaySet?.urls).toEqual(['wss://relay.cloistr.xyz']);
+    expect(subscribe.mock.calls[0][1].relaySet?.urls).toEqual(['wss://relay.cloistr.invalid']);
     await new Promise((r) => setTimeout(r, 10));
 
     act(() => result.current.refresh());

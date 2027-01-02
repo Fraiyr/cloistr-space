@@ -1,13 +1,13 @@
 /**
- * @fileoverview Recent files hook using NDK subscriptions
- * Subscribes to kind:1063 (NIP-94 file metadata) events
+ * @fileoverview Files the person shared from Space: public files, announced with
+ * a kind:1063 (NIP-94) event. Not what is in Stash, which Stash shows itself.
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import { useNdk, useHeadlessAdapters, subscribeStream, type NDKEvent } from '@/services/nostr';
 import { useAuthStore } from '@/stores/authStore';
-import { listDriveFiles, listBlossomFiles, mergeFiles } from './fileSources';
+import { listStored, isGone, isOnOurStore, newestFiles, type StoredFiles } from './fileSources';
 import { trackAnswers, useUnreachable, withReachability, NO_RELAY_ANSWERED } from './widgetReads';
 import type { FileMetadata, WidgetState } from '@/types/activity';
 
@@ -16,6 +16,12 @@ const FILE_METADATA_KIND = 1063;
 
 /** Maximum files to display */
 const MAX_FILES = 10;
+
+/** The last part of an address, unless it is only the file's hash. */
+function readableName(url: string): string {
+  const last = url.split(/[?#]/)[0].split('/').pop() ?? '';
+  return !last || /^[0-9a-f]{64}(\.\w+)?$/i.test(last) ? 'Unnamed file' : last;
+}
 
 /** Parse a kind:1063 event into FileMetadata */
 function parseFileEvent(event: NDKEvent): FileMetadata | null {
@@ -28,7 +34,7 @@ function parseFileEvent(event: NDKEvent): FileMetadata | null {
   // Get filename from tag or infer from URL
   const nameTag = tags.find((t) => t[0] === 'name');
   const url = urlTag[1];
-  const name = nameTag?.[1] || url.split('/').pop() || 'Unnamed file';
+  const name = nameTag?.[1] || readableName(url);
 
   // MIME type
   const mimeTag = tags.find((t) => t[0] === 'm' || t[0] === 'mime');
@@ -86,17 +92,10 @@ interface UseRecentFilesOptions {
   /** Auto-subscribe on mount */
   autoSubscribe?: boolean;
   /**
-   * Also list the user's Drive and Blossom files (default: on, except for a
-   * group's files, which those services do not hold). Blossom needs a signed
-   * request, so this runs only where the widget is actually shown.
+   * Leave out announced files that no longer exist (default: on, except for a
+   * group's files). Needs a signed request, so this runs only where shown.
    */
-  includeServices?: boolean;
-}
-
-interface ServiceFiles {
-  items: FileMetadata[];
-  isLoading: boolean;
-  error: string | null;
+  checkStored?: boolean;
 }
 
 /**
@@ -105,10 +104,12 @@ interface ServiceFiles {
  */
 export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState<FileMetadata> & {
   refresh: () => void;
+  /** Said beside the files when the list may not be all of them. */
+  notice: string | null;
 } {
-  const { limit = MAX_FILES, groupId, autoSubscribe = true, includeServices = !groupId } = options;
+  const { limit = MAX_FILES, groupId, autoSubscribe = true, checkStored = !groupId } = options;
   const { signer } = useHeadlessAdapters();
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const unreachable = useUnreachable(isConnected);
   const { pubkey, isAuthenticated } = useAuthStore();
 
@@ -156,10 +157,9 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
 
         filesMapRef.current.set(file.id, file);
 
-        // Sort by created_at descending and limit
+        // All of them: some may turn out to be deleted. mergeFiles limits.
         const sortedFiles = Array.from(filesMapRef.current.values())
-          .sort((a, b) => b.createdAt - a.createdAt)
-          .slice(0, limit);
+          .sort((a, b) => b.createdAt - a.createdAt);
 
         setState({
           items: sortedFiles,
@@ -179,7 +179,12 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
         // Nobody answered: an error, never "nothing here". Items that did arrive stay.
         setState((prev) => ({ ...prev, isLoading: false, error: prev.items.length ? prev.error : NO_RELAY_ANSWERED }))
       );
-      const subscription = subscribeStream(subscribe, [filter], tracked.handlers, { closeOnEose: false });
+      const subscription = subscribeStream(subscribe, [filter], tracked.handlers, {
+        closeOnEose: false,
+        // By author alone NDK would ask only the person's own list, and a project's
+        // files are on Cloistr's relay.
+        relaySet: service?.getKnownRelaySet(),
+      });
 
 
 
@@ -198,7 +203,7 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
         lastUpdated: Date.now(),
       });
     }
-  }, [subscribe, isConnected, pubkey, limit, groupId]);
+  }, [subscribe, service, isConnected, pubkey, limit, groupId]);
 
   // Auto-subscribe on mount
   useEffect(() => {
@@ -217,68 +222,46 @@ export function useRecentFiles(options: UseRecentFilesOptions = {}): WidgetState
     };
   }, [autoSubscribe, isAuthenticated, isConnected, startSubscription]);
 
-  // Drive and Blossom. Either failing is an error, never "no files"; a
-  // Blossom refusal is not cached, so refresh asks again.
-  const [services, setServices] = useState<ServiceFiles>({
-    items: [],
-    isLoading: includeServices,
-    error: null,
-  });
-  const [servicesRun, setServicesRun] = useState(0);
+  const [run, setRun] = useState(0);
 
+  // Announced files that have since been deleted. Asked only when there is one
+  // to ask about: the request may need the user's approval. A refusal is not
+  // kept, so refresh asks again.
+  const [stored, setStored] = useState<{ for: string; list: StoredFiles | null; failed: boolean } | null>(null);
+  const hasAnnounced = state.items.some(isOnOurStore);
   useEffect(() => {
-    if (!includeServices || !pubkey || !signer) return;
+    if (!checkStored || !hasAnnounced || !pubkey || !signer) return;
     let cancelled = false;
-    const start = setTimeout(() => {
-      setServices((prev) => ({ ...prev, isLoading: true, error: null }));
-      void Promise.allSettled([listDriveFiles(pubkey), listBlossomFiles(signer, pubkey)]).then(
-        ([drive, blossom]) => {
-          if (cancelled) return;
-          const failures: string[] = [];
-          if (drive.status === 'rejected') failures.push(`Drive: ${sentence(reason(drive.reason))}`);
-          if (blossom.status === 'rejected') failures.push(`Cloistr Files: ${sentence(reason(blossom.reason))}`);
-          setServices({
-            items: [
-              ...(drive.status === 'fulfilled' ? drive.value : []),
-              ...(blossom.status === 'fulfilled' ? blossom.value : []),
-            ],
-            isLoading: false,
-            error: failures.length ? `Could not list all your files. ${failures.join(' ')}` : null,
-          });
-        }
-      );
-    }, 0);
+    listStored(signer, pubkey).then(
+      (list) => !cancelled && setStored({ for: pubkey, list, failed: false }),
+      () => !cancelled && setStored({ for: pubkey, list: null, failed: true }),
+    );
     return () => {
       cancelled = true;
-      clearTimeout(start);
     };
-  }, [includeServices, pubkey, signer, servicesRun]);
+  }, [checkStored, hasAnnounced, pubkey, signer, run]);
 
   const refresh = useCallback(() => {
     startSubscription();
-    setServicesRun((n) => n + 1);
+    setRun((n) => n + 1);
   }, [startSubscription]);
 
   const relays = withReachability(state, unreachable);
-  const items = mergeFiles([relays.items, services.items], limit);
-  const servicesPending = includeServices && services.isLoading;
-  const isLoading = items.length === 0 && (relays.isLoading || servicesPending);
+  const known = stored && stored.for === pubkey ? stored : null;
+  const announced = known?.list ? relays.items.filter((f) => !isGone(f, known.list!)) : relays.items;
+  const items = newestFiles(announced, limit);
+  // Not shown until checked, or a deleted file would flash up and vanish.
+  const checking = checkStored && Boolean(signer) && hasAnnounced && !known;
+  const isLoading = checking || (items.length === 0 && relays.isLoading);
+  const notice =
+    relays.error ?? (known?.failed ? 'Space could not check whether all of these files still exist.' : null);
   return {
     items,
     isLoading,
-    // With files to show, a source that failed does not hide them.
-    error: items.length === 0 && !isLoading ? (relays.error ?? (includeServices ? services.error : null)) : null,
+    // With files to show, a source that failed does not hide them; the notice says so.
+    error: items.length === 0 && !isLoading ? relays.error : null,
+    notice: items.length > 0 ? notice : null,
     lastUpdated: relays.lastUpdated,
     refresh,
   };
-}
-
-/** End a message with a full stop, so two failures read as two sentences. */
-function sentence(text: string): string {
-  const t = text.trim();
-  return /[.!?]$/.test(t) ? t : `${t}.`;
-}
-
-function reason(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

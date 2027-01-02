@@ -17,6 +17,8 @@ import { render, screen } from '@testing-library/react';
 const fetchFromOwnRelays = vi.fn().mockResolvedValue(new Set());
 let connected = true;
 
+vi.mock('@/services/groups/useGroups', () => ({ useGroups: () => ({ groups: [], left: [] }) }));
+vi.mock('@/services/groups/useMembershipWishes', () => ({ useMyWishes: () => new Map() }));
 vi.mock('@/services/nostr', () => ({
   useNdk: () => ({
     fetchFromOwnRelays,
@@ -63,6 +65,7 @@ describe('GroupBrowser relay routing', () => {
   it('renders groups returned from the fetch', async () => {
     const fakeEvent = {
       id: 'evt-1',
+      kind: 39000,
       pubkey: 'a'.repeat(64),
       content: '',
       tags: [
@@ -98,6 +101,7 @@ const OWNED_ID = `design-team-${'a'.repeat(16)}-deadbeef`;
 function metadataEvent(pubkey: string, identifier: string, name: string) {
   return {
     id: `evt-${pubkey.slice(0, 4)}`,
+    kind: 39000,
     pubkey,
     content: '',
     tags: [['d', identifier], ['name', name], ['public']],

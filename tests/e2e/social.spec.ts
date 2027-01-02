@@ -173,8 +173,10 @@ test.describe('Social Feed', () => {
     // Main content should still be visible on mobile
     await expect(socialFeed.mainContent).toBeVisible();
 
-    // Sidebar should still be accessible
-    await expect(socialFeed.sidebar).toBeVisible();
+    // On a phone the pages are behind the menu button
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await expect(page.getByRole('dialog', { name: 'Menu' }).getByRole('link', { name: 'Activity' })).toBeVisible();
+    await page.keyboard.press('Escape');
 
     // Check if posts adapt to mobile layout
     if ((await socialFeed.getPostCount()) > 0) {

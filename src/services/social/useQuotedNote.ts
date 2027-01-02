@@ -18,6 +18,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNdk, subscribeOnce } from '@/services/nostr';
 import { verifyFresh } from '@/services/nostr/verifyFresh';
 import { toNote } from './noteProjection';
+import { useIsChosen } from './strangerMedia';
 import { NOTE_KIND, type Note } from '@/types/social';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 
@@ -58,14 +59,17 @@ function signatureHolds(event: NDKEvent): boolean {
 /**
  * The relays a quote names are not contacted: whoever wrote the post chose
  * them, and showing a feed must not connect the viewer to a stranger's server.
- * `author` finds the note on the relays its author writes to instead.
+ * For someone the reader follows, `author` finds the note on the relays they
+ * write to; anyone else's is looked for only on relays Space already uses.
  */
 export function useQuotedNote(noteId: string | null, author?: string): UseQuotedNoteReturn {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, isConnected, service } = useNdk();
   const [state, setState] = useState<FetchState | null>(null);
 
   const noteRef = useRef<Note | null>(null);
   const ownerRef = useRef<string | null>(null);
+
+  const chosen = useIsChosen(author ?? '');
 
   useEffect(() => {
     if (!subscribe || !isConnected || !noteId) return;
@@ -73,12 +77,10 @@ export function useQuotedNote(noteId: string | null, author?: string): UseQuoted
     ownerRef.current = noteId;
     noteRef.current = null;
 
-    // Including `authors` when known lets NDK's outbox routing find the note
-    // on its author's write relays rather than our explicit relays alone --
-    // same reason useNoteThread's root filter does this.
+    const relaySet = chosen ? undefined : service?.getKnownRelaySet();
     const sub = subscribeOnce(
       subscribe,
-      [{ ids: [noteId], ...(author ? { authors: [author] } : {}) }],
+      [{ ids: [noteId], ...(chosen && author ? { authors: [author] } : {}) }],
       {
         onEvent: (event: NDKEvent) => {
           if (ownerRef.current !== noteId || noteRef.current) return;
@@ -103,11 +105,12 @@ export function useQuotedNote(noteId: string | null, author?: string): UseQuoted
           // never silently keep a stale/empty state (CLAUDE.md failure #1).
           setState((prev) => (prev && prev.owner === noteId ? prev : { owner: noteId, note: noteRef.current, settled: true }));
         },
-      }
+      },
+      { relaySet }
     );
 
     return () => sub.stop();
-  }, [subscribe, isConnected, noteId, author]);
+  }, [subscribe, isConnected, service, noteId, author, chosen]);
 
   const current = state && state.owner === noteId ? state : null;
 

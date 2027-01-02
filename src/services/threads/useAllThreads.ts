@@ -105,7 +105,7 @@ function signatureHolds(event: NDKEvent): boolean {
 const sortedKey = (values: Iterable<string>) => [...new Set(values)].sort().join(',');
 
 export function useAllThreads(): UseAllThreadsReturn {
-  const { subscribe, isConnected } = useNdk();
+  const { subscribe, service, isConnected } = useNdk();
   const { groups: memberships, isLoading: groupsLoading } = useGroups();
   const keyStore = useThreadKeyStore();
   const me = useAuthStore((s) => s.pubkey) ?? null;
@@ -129,6 +129,11 @@ export function useAllThreads(): UseAllThreadsReturn {
   // every engagement-style update, and re-subscribing on each one would be
   // constant churn.
   const groupIdsKey = sortedKey(groups.map((g) => g.id));
+  const membersKey = sortedKey(memberships.flatMap((m) => m.memberPubkeys ?? []));
+  const membersOf = useMemo(
+    () => new Map(memberships.flatMap((m) => (m.memberPubkeys ? [[m.group.identifier, new Set(m.memberPubkeys)] as const] : []))),
+    [memberships],
+  );
 
   const membershipRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -186,11 +191,16 @@ export function useAllThreads(): UseAllThreadsReturn {
   // the sealed threads they hold a key for. Thread roots are HISTORICAL --
   // written once and read forever -- so the opening burst is the whole answer;
   // the subscription stays open so a thread started meanwhile appears.
-  const scopeKey = `${groupIdsKey}|${meKey}|${threadIdsKey}`;
+  const scopeKey = `${groupIdsKey}|${meKey}|${threadIdsKey}|${membersKey}`;
   useEffect(() => {
     if (!subscribe || !isConnected) return;
     const filters: NDKFilter[] = [];
     if (groupIdsKey) filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], '#h': groupIdsKey.split(',') });
+    // Members' own once more by author: a relay caps what one question returns,
+    // and a stranger's flood must not use that up.
+    if (groupIdsKey && membersKey) {
+      filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], '#h': groupIdsKey.split(','), authors: membersKey.split(',') });
+    }
     if (meKey) filters.push({ kinds: [THREAD_ROOT_KIND, THREAD_KIND], authors: [meKey] });
     if (threadIdsKey) filters.push({ kinds: [THREAD_KIND], '#d': threadIdsKey.split(',') });
     if (filters.length === 0) return;
@@ -219,7 +229,9 @@ export function useAllThreads(): UseAllThreadsReturn {
         });
       },
       onEose: () => setSettled(scopeKey),
-    });
+      // These name every member, chosen by the reader or not. Without a relay set
+      // NDK would connect to relays each of them picked.
+    }, { closeOnEose: false, relaySet: service?.getKnownRelaySet() });
     // A subscription that throws on creation would otherwise leave the view
     // spinning forever with nothing to explain it.
     if (!sub) {
@@ -231,7 +243,7 @@ export function useAllThreads(): UseAllThreadsReturn {
     // keyStore and me are read through meKey and the closure; a key held later
     // arrives with its hand-off, which changes threadIdsKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subscribe, isConnected, scopeKey]);
+  }, [subscribe, service, isConnected, scopeKey]);
 
   const comments = useMemo(
     () => (publicState.me === meKey ? [...publicState.comments.values()] : []),
@@ -276,7 +288,8 @@ export function useAllThreads(): UseAllThreadsReturn {
         );
       },
       onEose: () => setReplies({ key: repliesKey, state: 'ready' }),
-    });
+      // Names whoever started a thread; see above.
+    }, { closeOnEose: false, relaySet: service?.getKnownRelaySet() });
     if (!sub) {
       setReplies({ key: repliesKey, state: 'unreachable' });
       return;
@@ -291,11 +304,11 @@ export function useAllThreads(): UseAllThreadsReturn {
     };
     // me is read through meKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subscribe, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
+  }, [subscribe, service, isConnected, meKey, allRootsKey, rootAuthorsKey, outsideRootsKey]);
 
   const publicThreads = useMemo(
-    () => foldPublicThreads(comments, publicState.me === meKey ? [...publicState.labels.values()] : []),
-    [comments, publicState, meKey],
+    () => foldPublicThreads(comments, publicState.me === meKey ? [...publicState.labels.values()] : [], membersOf),
+    [comments, publicState, meKey, membersOf],
   );
 
   const labels = useMemo(() => sealedLabels(sealedReader.messages, rows), [sealedReader.messages, rows]);

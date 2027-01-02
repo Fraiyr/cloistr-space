@@ -93,16 +93,16 @@ describe('widenRelays', () => {
 });
 
 describe('needsExplicitRelays', () => {
-  it('is true only for global', () => {
+  it('is true for global, and for wot whose thousand authors would open hundreds of connections', () => {
     expect(needsExplicitRelays('global')).toBe(true);
+    expect(needsExplicitRelays('wot')).toBe(true);
   });
 
-  it('is FALSE for following and wot', () => {
-    // Overriding routing for these would CONFINE them to relays we happen to be
+  it('is FALSE for following', () => {
+    // Overriding routing for it would CONFINE it to relays we happen to be
     // connected to, rather than the ones their authors actually write to --
     // making the feeds that currently work worse in order to fix the one that
     // does not.
     expect(needsExplicitRelays('following')).toBe(false);
-    expect(needsExplicitRelays('wot')).toBe(false);
   });
 });

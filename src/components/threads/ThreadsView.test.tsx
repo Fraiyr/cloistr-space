@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { PublicThreadItem, StandaloneThread } from '@/services/threads';
 import type { Reaction } from '@/services/threads/replyRanking';
 import { useContactsStore } from '@/stores/contactsStore';
@@ -98,6 +99,7 @@ vi.mock('@/services/groups/useGroupMembers', () => ({
 vi.mock('@/services/profile/useAuthorProfiles', () => ({
   useAuthorProfiles: () => new Map([[OTHER, { displayName: 'Robin' }]]),
 }));
+vi.mock('@/services/threads/usePublicThread', () => ({ usePublicThread: () => ({ item: null, settled: true }) }));
 let publicReactions: Reaction[] = [];
 let publicReplies = 'ready';
 vi.mock('@/services/threads/useThreadReactions', () => ({ useThreadReactions: () => publicReactions }));
@@ -118,6 +120,17 @@ vi.mock('@/stores/authStore', () => ({
 }));
 
 const { ThreadsView } = await import('./ThreadsView');
+
+function Page({ groupId }: { groupId?: string }) {
+  return (
+    <MemoryRouter initialEntries={['/threads']}>
+      <Routes>
+        <Route path="/threads" element={<ThreadsView groupId={groupId} />} />
+        <Route path="/threads/:id" element={<ThreadsView groupId={groupId} />} />
+      </Routes>
+    </MemoryRouter>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -146,18 +159,15 @@ function pub(opts: {
     replies: [],
     depth: 1,
   }));
-  return {
-    thread: {
+  const thread = {
       root: { id: opts.id, pubkey: author, groupId: groupId ?? '', content: `body of ${opts.title}`, createdAt: opts.at, subject: opts.title },
       replies,
       replyCount: replies.length,
       lastActivity: opts.at,
       status: opts.archived ? 'archived' : 'open',
       hiddenLaterReplies: opts.hidden ?? 0,
-    },
-    groupId,
-    rootKind: 11,
-  } as PublicThreadItem;
+  } as PublicThreadItem['thread'];
+  return { thread, full: thread, outsiders: new Set(), foldedReplies: 0, folded: false, groupId, rootKind: 11 };
 }
 
 function priv(opts: { title: string; at: number; text?: string; approx?: boolean; projectId?: string | null }): StandaloneThread {
@@ -216,7 +226,7 @@ describe('ThreadsView list', () => {
   it('interleaves public and private threads by last activity, with a lock on private ones only', () => {
     publicFixtures = [pub({ id: 'p1', title: 'Oldest public', at: 100 }), pub({ id: 'p2', title: 'Newest public', at: 300 })];
     privateFixtures = [priv({ title: 'Middle private', at: 200 })];
-    render(<ThreadsView />);
+    render(<Page />);
 
     const rows = rowTitles();
     expect(rows[0]).toContain('Newest public');
@@ -230,7 +240,7 @@ describe('ThreadsView list', () => {
   it('names who started a public thread, and claims no author for a private one', () => {
     publicFixtures = [pub({ id: 'p1', title: 'Seeds', at: 300, author: ME })];
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
-    render(<ThreadsView />);
+    render(<Page />);
 
     const rows = rowTitles();
     // The signer of the kind 11 root, in the short npub form ThreadDetail uses.
@@ -242,7 +252,7 @@ describe('ThreadsView list', () => {
 
   it('keeps archived threads out of the active list, under Archived, and in search', () => {
     publicFixtures = [pub({ id: 'p1', title: 'Live topic', at: 100 }), pub({ id: 'p2', title: 'Old decision', at: 200, archived: true })];
-    render(<ThreadsView />);
+    render(<Page />);
 
     expect(rowTitles().join()).not.toContain('Old decision');
     fireEvent.click(screen.getByRole('button', { name: 'Archived (1)' }));
@@ -257,7 +267,7 @@ describe('ThreadsView list', () => {
   it('searches the text of private messages as well as public posts', () => {
     publicFixtures = [pub({ id: 'p1', title: 'Unrelated', at: 100 })];
     privateFixtures = [priv({ title: 'Fleet', at: 200, text: 'the relay migration is done' })];
-    render(<ThreadsView />);
+    render(<Page />);
 
     fireEvent.change(screen.getByLabelText('Search threads'), { target: { value: 'migration' } });
     expect(rowTitles()).toHaveLength(1);
@@ -266,19 +276,19 @@ describe('ThreadsView list', () => {
 
   it('says which empty it is when a search finds nothing', () => {
     publicFixtures = [pub({ id: 'p1', title: 'Something', at: 100 })];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.change(screen.getByLabelText('Search threads'), { target: { value: 'zzz' } });
     expect(screen.getByText('No threads match “zzz”.')).toBeInTheDocument();
   });
 
   it('says there are no threads yet, rather than showing a blank panel', () => {
-    render(<ThreadsView />);
+    render(<Page />);
     expect(screen.getByText('No threads yet. Start one in a project, or on its own.')).toBeInTheDocument();
   });
 
   it('does not say "no threads yet" when it could not look for private threads', () => {
     reader = makeReader({ handoffLookupUnavailable: true });
-    render(<ThreadsView />);
+    render(<Page />);
     expect(screen.queryByText('No threads yet. Start one in a project, or on its own.')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('could not look for private threads');
   });
@@ -287,7 +297,7 @@ describe('ThreadsView list', () => {
     groupFixtures = [{ id: 'g1', name: 'Garden' }];
     publicFixtures = [pub({ id: 'p1', title: 'In the garden', at: 100, groupId: 'g1' })];
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
-    render(<ThreadsView />);
+    render(<Page />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Garden' }));
     expect(rowTitles()).toHaveLength(1);
@@ -302,7 +312,7 @@ describe('ThreadsView list', () => {
       pub({ id: 'p1', title: 'In the garden', at: 100, groupId: 'g1' }),
       pub({ id: 'p2', title: 'In the kitchen', at: 200, groupId: 'g2' }),
     ];
-    render(<ThreadsView groupId="g1" />);
+    render(<Page groupId="g1" />);
 
     expect(rowTitles()).toHaveLength(1);
     expect(rowTitles()[0]).toContain('In the garden');
@@ -318,14 +328,14 @@ describe('ThreadsView new thread', () => {
   it('will not post until a project (or no project) is chosen, then says it is public', async () => {
     groupFixtures = [{ id: 'g1', name: 'Garden' }, { id: 'g2', name: 'Kitchen' }];
     createPublicThread.mockResolvedValue({ accepted: 1 });
-    render(<ThreadsView />);
+    render(<Page />);
 
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }));
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Seeds' } });
     expect(screen.getByRole('button', { name: 'Post thread' })).toBeDisabled();
 
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '__none__' } });
-    expect(screen.getByText(/Public: anyone can read it/)).toBeInTheDocument();
+    expect(screen.getByText(/Public: anyone who has its link can read it\. It is not listed for others/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Post thread' }));
 
     await waitFor(() => expect(createPublicThread).toHaveBeenCalledTimes(1));
@@ -335,7 +345,7 @@ describe('ThreadsView new thread', () => {
   it("in a project's tab, posts into that project without asking", async () => {
     groupFixtures = [{ id: 'g1', name: 'Garden' }, { id: 'g2', name: 'Kitchen' }];
     createPublicThread.mockResolvedValue({ accepted: 1 });
-    render(<ThreadsView groupId="g1" />);
+    render(<Page groupId="g1" />);
 
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }));
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
@@ -355,7 +365,7 @@ describe('ThreadsView public thread', () => {
   it('replies with the root kind and project, and keeps the text when the relay refuses', async () => {
     publicFixtures = [pub({ id: 'p1', title: 'Topic', at: 100, groupId: 'g1' })];
     replyToPublicThread.mockRejectedValue(new Error('No relay accepted the event'));
-    render(<ThreadsView />);
+    render(<Page />);
 
     fireEvent.click(screen.getByText('Topic'));
     fireEvent.change(screen.getByLabelText('Reply…'), { target: { value: 'my answer' } });
@@ -374,7 +384,7 @@ describe('ThreadsView public thread', () => {
   it('offers archive to the owner only after saying it is read-only, searchable and permanent', async () => {
     publicFixtures = [pub({ id: 'p1', title: 'Mine', at: 100, author: ME })];
     archivePublicThread.mockResolvedValue({ accepted: 1 });
-    render(<ThreadsView />);
+    render(<Page />);
 
     fireEvent.click(screen.getByText('Mine'));
     fireEvent.click(screen.getByRole('button', { name: 'Archive thread' }));
@@ -391,7 +401,7 @@ describe('ThreadsView public thread', () => {
 
   it('offers no archive on a thread someone else started', () => {
     publicFixtures = [pub({ id: 'p1', title: 'Theirs', at: 100 })];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Theirs'));
     expect(screen.queryByRole('button', { name: 'Archive thread' })).not.toBeInTheDocument();
   });
@@ -400,7 +410,7 @@ describe('ThreadsView public thread', () => {
     publicFixtures = [
       pub({ id: 'p1', title: 'Closed', at: 100, archived: true, hidden: 2, replies: [{ id: 'r1', content: 'before the archive', at: 90 }] }),
     ];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByRole('button', { name: /Archived/ }));
     fireEvent.click(screen.getByText('Closed'));
 
@@ -418,7 +428,7 @@ describe('ThreadsView public thread', () => {
 describe('ThreadsView private thread', () => {
   it('shows the sender as an unverified key, never the name the message claims', () => {
     privateFixtures = [priv({ title: 'Fleet', at: 200, text: 'status green' })];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     expect(screen.getByText('status green')).toBeInTheDocument();
@@ -428,7 +438,7 @@ describe('ThreadsView private thread', () => {
 
   it('shows only the day for a message whose exact time is unknown', () => {
     privateFixtures = [priv({ title: 'Fleet', at: 1_700_000_000, approx: true })];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     const approx = screen.getAllByTitle('Exact time not recorded by the sender');
@@ -442,7 +452,7 @@ describe('ThreadsView private thread', () => {
     const other = { ...base.messages[0], id: 'w-other', rumorId: 'c'.repeat(64), text: 'unrelated', createdAt: 250 };
     const child = { ...base.messages[0], id: 'w-child', rumorId: 'b'.repeat(64), parentId: 'a'.repeat(64), text: 'answer', createdAt: 300 };
     privateFixtures = [{ ...base, messages: [parent, other, child] }];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     const indent = (text: string) => (screen.getByText(text).closest('[style]') as HTMLElement | null)?.style.marginLeft;
@@ -467,7 +477,7 @@ describe('ThreadsView private thread', () => {
       createdAt: 200 + n,
     }));
     privateFixtures = [{ ...base, messages }];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     // Nested boxes: the distance from the edge is the SUM of the margins.
@@ -485,7 +495,7 @@ describe('ThreadsView private thread', () => {
     authState.signer = fakeSigner;
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
     sendMessage.mockResolvedValue(undefined);
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'ack' } });
@@ -506,7 +516,7 @@ describe('ThreadsView private thread', () => {
       msg(2, { rumorId: id('2'), parentId: id('1'), rootId: id('0'), rootPubkey: OTHER, rootKind: 14, pubkey: OTHER }),
     ] }];
     sendMessage.mockResolvedValue(undefined);
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Reply' })[2]);
@@ -528,7 +538,7 @@ describe('ThreadsView private thread', () => {
       { ...base.messages[0], id: 'v2', text: 'proven', rumorId: 'e'.repeat(64), verified: true },
       { ...base.messages[0], id: 'v1', text: 'claimed', rumorId: undefined, verified: false },
     ] }];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     expect(screen.getAllByText('unverified')).toHaveLength(1);
@@ -540,7 +550,7 @@ describe('ThreadsView private thread', () => {
     authState.signer = fakeSigner;
     privateFixtures = [priv({ title: 'Fleet', at: 200 })];
     sendMessage.mockRejectedValue(new Error('rate-limited: slow down'));
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
 
     fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'ack' } });
@@ -557,7 +567,7 @@ describe('ThreadsView private thread', () => {
 describe('ThreadsView key offers', () => {
   it('asks before taking a handed-off key, and says the sender cannot be verified', () => {
     reader = makeReader({ pendingHandoffs: [{ wrapId: 'w1', granterPubkey: OTHER }] });
-    render(<ThreadsView />);
+    render(<Page />);
 
     const offer = screen.getByRole('alert');
     expect(offer).toHaveTextContent('Unverified invitation');
@@ -570,7 +580,7 @@ describe('ThreadsView key offers', () => {
 
   it("shows a stranger's key-wrap as an offer from a sender Space does not trust", () => {
     pendingKeyWraps = [{ eventId: 'e1', senderPubkey: OTHER }];
-    render(<ThreadsView />);
+    render(<Page />);
     expect(screen.getByRole('alert')).toHaveTextContent('not a sender Space knows to trust');
   });
 });
@@ -614,7 +624,7 @@ describe('ThreadsView gate requests', () => {
 
   function openThread(messages: StandaloneMessage[]) {
     privateFixtures = [{ ...priv({ title: 'Fleet', at: 200 }), messages }];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
   }
 
@@ -665,13 +675,13 @@ describe('ThreadsView gate requests', () => {
     authState.pubkey = OPERATOR_PK;
     sendGateYes.mockResolvedValue(undefined);
     privateFixtures = [{ ...priv({ title: 'Fleet', at: 200 }), messages: [requestMessage()] }];
-    const { rerender } = render(<ThreadsView />);
+    const { rerender } = render(<Page />);
     fireEvent.click(screen.getByText('Fleet'));
     fireEvent.click(screen.getByRole('button', YES_BUTTON));
     expect(await screen.findByText(/signed yes sent/i)).toBeInTheDocument();
 
     authState.pubkey = OTHER;
-    rerender(<ThreadsView />);
+    rerender(<Page />);
     expect(screen.queryByText(/signed yes sent/i)).toBeNull();
     expect(screen.getByRole('button', YES_BUTTON)).toBeEnabled();
   });
@@ -727,7 +737,7 @@ describe('collapsing, counting and sorting replies', () => {
     'hides a %s branch and says how many replies it holds, at any depth',
     (_kind, open) => {
       open();
-      render(<ThreadsView />);
+      render(<Page />);
       fireEvent.click(screen.getByText('Tree'));
 
       fireEvent.click(screen.getByRole('button', { name: 'Hide 3 replies' }));
@@ -744,7 +754,7 @@ describe('collapsing, counting and sorting replies', () => {
     openPrivate([like(id(3), 'e'.repeat(64)), like(id(3), 'f'.repeat(64))]);
     const other = { ...privateFixtures[0].messages[0], id: 'w-5', text: 'level 5', createdAt: 5, rumorId: id(5) };
     privateFixtures[0].messages.push(other);
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Tree'));
     expect(shown()).toEqual(['level 1', 'level 3', 'level 2', 'level 4', 'level 5']);
     expect(document.body.textContent).not.toMatch(/point|score|karma|like/i);
@@ -759,7 +769,7 @@ describe('collapsing, counting and sorting replies', () => {
     const [gone, fan] = ['e'.repeat(64), 'f'.repeat(64)];
     useContactsStore.setState({ contacts: new Map([[gone, { pubkey: gone, isFollowing: false } as Contact]]) });
     openPrivate([like(id(2), gone), like(id(3), fan), like(id(3), 'c'.repeat(64))]);
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Tree'));
     expect(shown()).toEqual(['level 1', 'level 3', 'level 2', 'level 4']);
     useContactsStore.setState({ contacts: new Map() });
@@ -767,21 +777,21 @@ describe('collapsing, counting and sorting replies', () => {
 
   it('says whether a public thread has no replies, is loading them, or could not get them', () => {
     publicFixtures = [pub({ id: id(9), title: 'Quiet', at: 100 })];
-    const { rerender } = render(<ThreadsView />);
+    const { rerender } = render(<Page />);
     fireEvent.click(screen.getByText('Quiet'));
     expect(screen.getByText('No replies yet.')).toBeInTheDocument();
     publicReplies = 'loading';
-    rerender(<ThreadsView />);
+    rerender(<Page />);
     expect(screen.getByText('Loading replies…')).toBeInTheDocument();
     publicReplies = 'unreachable';
-    rerender(<ThreadsView />);
+    rerender(<Page />);
     expect(screen.getByText("Could not load this thread's replies.")).toBeInTheDocument();
   });
 });
 
 describe('starting a private thread', () => {
   const compose = () => {
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }));
   };
 
@@ -822,7 +832,7 @@ describe('starting a private thread', () => {
 
   it('shows a signed invitation by its sender and title', () => {
     reader = makeReader({ pendingHandoffs: [{ wrapId: 'w', granterPubkey: OTHER, verified: true, name: 'Garden plans' }] });
-    render(<ThreadsView />);
+    render(<Page />);
     expect(screen.getByRole('alert').textContent).toMatch(/invited you to a private thread: Garden plans/);
     fireEvent.click(screen.getByRole('button', { name: 'Join' }));
     expect(reader.acceptHandoff).toHaveBeenCalledWith('w');
@@ -833,7 +843,7 @@ describe('starting a private thread', () => {
     const root = { id: 'e'.repeat(64), pubkey: OTHER };
     privateFixtures = [{ ...priv({ title: 'Old', at: 5 }), messages: [], root }];
     sendMessage.mockResolvedValue(undefined);
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Old'));
     expect(screen.getByText(/Nothing from the last two days/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Sealed reply…'), { target: { value: 'still here' } });
@@ -851,7 +861,7 @@ describe('archiving a private thread', () => {
     authState.signer = fakeSigner;
     archivePrivate.mockReset().mockResolvedValue(undefined);
     privateFixtures = [{ ...priv({ title: 'Mine', at: 200 }), root }];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Mine'));
     fireEvent.click(screen.getByRole('button', { name: 'Archive thread' }));
     expect(archivePrivate).not.toHaveBeenCalled();
@@ -861,14 +871,14 @@ describe('archiving a private thread', () => {
 
   it('is not offered to anyone else', () => {
     privateFixtures = [{ ...priv({ title: 'Theirs', at: 200 }), root: { ...root, pubkey: OTHER } }];
-    render(<ThreadsView />);
+    render(<Page />);
     fireEvent.click(screen.getByText('Theirs'));
     expect(screen.queryByRole('button', { name: 'Archive thread' })).toBeNull();
   });
 
   it('moves the thread under Archived and makes it read-only', () => {
     privateFixtures = [{ ...priv({ title: 'Done', at: 200 }), root, status: 'archived', hiddenLater: 2 }];
-    render(<ThreadsView />);
+    render(<Page />);
     expect(screen.queryByText('Done')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Archived (1)' }));
     fireEvent.click(screen.getByText('Done'));
@@ -876,5 +886,39 @@ describe('archiving a private thread', () => {
     expect(screen.getByText(/2 later replies hidden/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Sealed reply…')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
+  });
+});
+
+describe('what is not from a member of the project', () => {
+  const PROJECT = `devs-${'d'.repeat(16)}-0a0b0c0d`;
+  beforeEach(() => {
+    groupFixtures = [{ id: PROJECT, name: 'Developers' }];
+  });
+
+  it('a thread is folded away behind a count; shown, it is marked', () => {
+    publicFixtures = [
+      pub({ id: 'm', title: 'Release plan', at: 1, groupId: PROJECT }),
+      { ...pub({ id: 's', title: 'Free coins', at: 9, groupId: PROJECT }), folded: true, outsiders: new Set(['s']) },
+    ];
+    render(<Page groupId={PROJECT} />);
+    expect(rowTitles()).toHaveLength(1);
+    expect(screen.getByText(/1 thread from people who are not members \(any more\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(rowTitles()[0]).toMatch(/Free coins.*not a member/);
+    expect(rowTitles()[1]).not.toMatch(/not a member/);
+    expect(screen.queryByText(/member list of this project cannot be verified/)).toBeNull();
+  });
+
+  it('so is a reply, inside the thread', () => {
+    const full = pub({ id: 'm', title: 'Release plan', at: 1, groupId: PROJECT, replies: [{ id: 'r1', content: 'looks good', at: 2 }, { id: 'r2', content: 'click here', at: 3 }] });
+    const thread = { ...full.thread, replies: full.thread.replies.slice(0, 1), replyCount: 1 };
+    publicFixtures = [{ ...full, thread, foldedReplies: 1, outsiders: new Set(['r2']) }];
+    render(<Page groupId={PROJECT} />);
+    fireEvent.click(screen.getByRole('button', { name: /Release plan/ }));
+    expect(screen.getByText('looks good')).toBeInTheDocument();
+    expect(screen.queryByText('click here')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.getByText('click here')).toBeInTheDocument();
+    expect(screen.getAllByText('not a member')).toHaveLength(1);
   });
 });

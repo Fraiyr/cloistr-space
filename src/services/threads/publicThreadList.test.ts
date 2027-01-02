@@ -149,3 +149,45 @@ describe('matchesSearch', () => {
     expect(matchesSearch(item, 'budget')).toBe(false);
   });
 });
+
+describe('threads and replies by people who are not members', () => {
+  const STRANGER = 'e'.repeat(64);
+  const members = new Map([[GROUP, new Set([ME, OTHER])]]);
+  const inGroup = (id: string, pubkey: string, at = 1000) => root(id, id, { pubkey, created_at: at, tags: buildPublicRootTags({ title: id, groupId: GROUP }) });
+  const answer = (id: string, rootId: string, at: number, pubkey: string, parentId = rootId) =>
+    reply(id, rootId, at, { pubkey, tags: buildPublicReplyTags({ rootId, rootPubkey: ME, parentId, parentPubkey: ME, groupId: GROUP }) });
+  const foldIn = (...events: PublicEvent[]) =>
+    new Map(foldPublicThreads(events.map((e) => admitPublicEvent(e, ctx)).filter((c) => c !== null), [], members).map((i) => [i.thread.root.id, i]));
+
+  it("a stranger's thread is folded; one a member has answered is not, and is marked", () => {
+    const items = foldIn(inGroup('ours', ME), inGroup('spam', STRANGER), inGroup('left', STRANGER), answer('r', 'left', 1100, OTHER));
+    expect([...items].map(([id, i]) => [id, i.folded, i.outsiders.has(id)]).sort()).toEqual([
+      ['left', false, true],
+      ['ours', false, false],
+      ['spam', true, true],
+    ]);
+  });
+
+  it("a stranger's reply is folded and counted, and does not move the thread up", () => {
+    const item = foldIn(inGroup('t', ME), answer('m', 't', 1100, OTHER), answer('s', 't', 9000, STRANGER)).get('t')!;
+    expect(item.thread).toMatchObject({ replyCount: 1, lastActivity: 1100 });
+    expect(item.thread.replies.map((r) => r.id)).toEqual(['m']);
+    expect(item.foldedReplies).toBe(1);
+    expect(item.full.replies.map((r) => r.id).sort()).toEqual(['m', 's']);
+    expect(matchesSearch({ ...item, thread: item.thread }, 's')).toBe(false);
+  });
+
+  it('but stays, marked, where a member answered it', () => {
+    const item = foldIn(inGroup('t', ME), answer('s', 't', 1100, STRANGER), answer('m', 't', 1200, OTHER, 's')).get('t')!;
+    expect(item.thread.replies[0]).toMatchObject({ id: 's', replies: [{ id: 'm' }] });
+    expect([...item.outsiders]).toEqual(['s']);
+    expect(item.foldedReplies).toBe(0);
+  });
+
+  it('nobody is judged outside a project, or in one whose members are not known', () => {
+    const lone = fold([root('lone', 'x', { pubkey: STRANGER })])[0];
+    expect(lone).toMatchObject({ folded: false, foldedReplies: 0 });
+    expect(lone.outsiders.size).toBe(0);
+    expect(fold([inGroup('g', STRANGER)])[0].folded).toBe(false);
+  });
+});

@@ -24,6 +24,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
+import { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { NdkService } from './ndk';
 
 interface StubRelay {
@@ -133,6 +134,7 @@ describe('own-relay kinds are fetched from our relay, not the indexers', () => {
 
       const service = new NdkService({
         explicitRelayUrls: [ours.url],
+        projectRelayUrls: [ours.url],
         autoConnect: false,
         relayAuthEnabled: false,
         outboxIndexerUrls: [indexer.url],
@@ -183,6 +185,7 @@ describe('own-relay kinds are fetched from our relay, not the indexers', () => {
       // for this author finds no write relays.
       const service = new NdkService({
         explicitRelayUrls: [ours.url],
+        projectRelayUrls: [ours.url],
         autoConnect: false,
         relayAuthEnabled: false,
         outboxIndexerUrls: [indexer.url],
@@ -230,3 +233,27 @@ describe('own-relay kinds are fetched from our relay, not the indexers', () => {
     20000
   );
 });
+
+it('a project message reaches the project relay and no other, though the author’s and the tagged person’s are open', async () => {
+  const [home, mine, theirs, indexer] = await Promise.all([startRelay(), startRelay(), startRelay(), startRelay()]);
+  open.push(home, mine, theirs, indexer);
+  const [me, them] = [generateSecretKey(), generateSecretKey()];
+  for (const [sk, at] of [[me, mine], [them, theirs]] as const) {
+    indexer.seed(finalizeEvent({ kind: 10002, created_at: 1, content: '', tags: [['r', at.url]] }, sk) as unknown as Record<string, unknown>);
+  }
+  const service = new NdkService({ explicitRelayUrls: [mine.url, theirs.url], projectRelayUrls: [home.url], autoConnect: false, relayAuthEnabled: false, outboxIndexerUrls: [indexer.url] });
+  service.getNdk().signer = new NDKPrivateKeySigner(me);
+  await service.connect();
+  await sleep(600);
+  const send = async (kind: number, tags: string[][]) => {
+    await service.publish(new NDKEvent(service.getNdk(), { kind, tags, content: `kind ${kind}`, created_at: 2, pubkey: getPublicKey(me) }));
+    await sleep(300);
+  };
+  const got = (kind: number) => [home, mine, theirs, indexer].map((r) => r.events.filter((e) => e.kind === kind && e.content === `kind ${kind}`).length);
+
+  await send(9, [['h', 'garden'], ['p', getPublicKey(them)]]);
+  expect(got(9)).toEqual([1, 0, 0, 0]);
+  // The control: an ordinary post with the same tag does go to the others.
+  await send(1, [['p', getPublicKey(them)]]);
+  expect(got(1).slice(0, 3)).toEqual([0, 1, 1]);
+}, 30_000);

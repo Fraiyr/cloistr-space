@@ -297,12 +297,15 @@ describe('which keys a wrap is tried against', () => {
     // for a user holding fifteen keys. A wrap is placed in its thread's bucket,
     // so only that bucket's keys can open it.
     const aSk = generateSecretKey();
-    const bSk = generateSecretKey();
+    const now = Math.floor(Date.now() / 1000);
+    // A bucket is one byte: one pair of keys in 256 shares it, and then there is nothing to tell apart.
+    const bucketOf = (sk: Uint8Array) => computeThreadBucket(bytesToHex(sk), getWindowId(now));
+    let bSk = generateSecretKey();
+    while (bucketOf(bSk) === bucketOf(aSk)) bSk = generateSecretKey();
     store.current = new ThreadKeyStore();
     store.current.set(getPublicKey(aSk), aSk);
     store.current.set(getPublicKey(bSk), bSk);
     auth.signer = null;
-    const now = Math.floor(Date.now() / 1000);
     const misfiled = wrapThreadMessage('opens with A, filed under B', getPublicKey(aSk), bytesToHex(aSk), now) as unknown as Wrap;
     misfiled.tags = [['t', computeThreadBucket(bytesToHex(bSk), getWindowId(now))]];
     const filed = wrapThreadMessage('filed under B', getPublicKey(bSk), bytesToHex(bSk), now) as unknown as Wrap;

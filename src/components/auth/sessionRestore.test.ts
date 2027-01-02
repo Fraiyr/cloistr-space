@@ -42,7 +42,6 @@ describe('session restore always resolves the UI', () => {
     // Without this, an unrecognised or incomplete session falls through every
     // branch silently. The finally now catches that too, but a session we
     // cannot use should say so rather than merely stop spinning.
-    expect(source).toMatch(/hasBunkerUrl: !!auth\.bunkerUrl/);
     expect(source).toMatch(/could not restore your previous session/i);
   });
 

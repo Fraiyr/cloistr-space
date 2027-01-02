@@ -31,18 +31,13 @@ import {
   removeGroupMember,
   setGroupPermissions as setGroupPermissionsPure,
   updateGroupMetadata as updateGroupMetadataPure,
+  type GroupMetadataEdit,
 } from './groupService';
 
-export interface GroupMetadataEdit {
-  name?: string;
-  about?: string;
-  picture?: string;
-}
-
 interface UseGroupAdminReturn {
-  addMember: (pubkey: string) => Promise<void>;
+  addMember: (pubkey: string) => Promise<boolean>;
   setPermissions: (pubkey: string, permissions: AdminPermission[]) => Promise<void>;
-  removeMember: (pubkey: string) => Promise<void>;
+  removeMember: (pubkey: string) => Promise<boolean>;
   updateMetadata: (edit: GroupMetadataEdit) => Promise<void>;
   isBusy: boolean;
   error: string | null;
@@ -66,19 +61,21 @@ export function useGroupAdmin(groupId: string): UseGroupAdminReturn {
 
   const addMember = useCallback(
     async (pubkey: string) => {
-      if (!signer || !relay) { setError('Not connected'); return; }
+      if (!signer || !relay) { setError('Not connected'); return false; }
       setIsBusy(true);
       setError(null);
       setNotice(null);
       try {
         const result = await addGroupMember(signer, relay, groupId, pubkey);
         if (!result.ok) {
-          setNotice(REFUSAL_MESSAGE[result.reason]);
-          return;
+          setNotice(result.message ?? REFUSAL_MESSAGE[result.reason]);
+          return false;
         }
         setNotice('Member added.');
+        return true;
       } catch (e) {
         setError(e instanceof Error ? e.message : 'The change was not saved.');
+        return false;
       } finally {
         setIsBusy(false);
       }
@@ -88,19 +85,21 @@ export function useGroupAdmin(groupId: string): UseGroupAdminReturn {
 
   const removeMember = useCallback(
     async (pubkey: string) => {
-      if (!signer || !relay) { setError('Not connected'); return; }
+      if (!signer || !relay) { setError('Not connected'); return false; }
       setIsBusy(true);
       setError(null);
       setNotice(null);
       try {
         const result = await removeGroupMember(signer, relay, groupId, pubkey);
         if (!result.ok) {
-          setNotice(REFUSAL_MESSAGE[result.reason]);
-          return;
+          setNotice(result.message ?? REFUSAL_MESSAGE[result.reason]);
+          return false;
         }
         setNotice('Member removed.');
+        return true;
       } catch (e) {
         setError(e instanceof Error ? e.message : 'The change was not saved.');
+        return false;
       } finally {
         setIsBusy(false);
       }

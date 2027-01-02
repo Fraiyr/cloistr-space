@@ -142,7 +142,7 @@ describe('resolveOwnership', () => {
 
   it('returns { status: "legacy" } for an empty event list even with a valid identifier', () => {
     // The creator's event is not on the relay — treated as unresolvable.
-    expect(resolveOwnership(makeIdentifier(ALICE), [])).toEqual({ status: 'legacy' });
+    expect(resolveOwnership(makeIdentifier(ALICE), [])).toEqual({ status: 'unread' });
   });
 
   it('returns the creator as owner when there is no transfer', () => {

@@ -180,3 +180,34 @@ describe('adding someone else\u2019s set (R4, R5)', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 });
+
+describe('a set by someone else, once added', () => {
+  const SET = `30030:${'b'.repeat(64)}:cats`;
+
+  it('is listed and can be removed, and everything else stays', async () => {
+    const rest = [['emoji', 'dog', 'https://x.example/d.png'], ['a', `30030:${'c'.repeat(64)}:dogs`], ['title', 'mine']];
+    storeTags = [rest[0], ['a', SET], rest[1], rest[2]];
+    publish.mockImplementationOnce(async (event) => {
+      storeTags = event.tags; // as a relay keeps it
+      return 1;
+    });
+    render(<EmojiListEditor isOpen onClose={() => {}} />);
+    expect(await screen.findByRole('list', { name: 'Sets by other people' })).toHaveTextContent(/cats.*dogs/);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the set cats' }));
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    expect(publish.mock.calls[0][0].tags).toEqual(rest);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove the set cats' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Remove the set dogs' })).toBeInTheDocument();
+  });
+});
+
+it('a refused upload keeps what was typed and chosen', async () => {
+  render(<EmojiListEditor isOpen onClose={() => {}} />);
+  const name = await screen.findByPlaceholderText('selfie');
+  await waitFor(() => expect(name).toBeEnabled());
+  fireEvent.change(name, { target: { value: 'big' } });
+  fireEvent.change(screen.getByLabelText('Upload a picture'), { target: { files: [new File([new Uint8Array(600 * 1024)], 'x.png', { type: 'image/png' })] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+  expect(await screen.findByText(/larger than 512 KB/)).toBeInTheDocument();
+  expect(name).toHaveValue('big');
+});

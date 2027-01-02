@@ -129,8 +129,8 @@ describe('REFUSAL_MESSAGE', () => {
     }
   });
 
-  it('explains the read-failure consequence rather than just stating it', () => {
-    expect(REFUSAL_MESSAGE['read-failed']).toMatch(/removed everyone/i);
+  it('says what to do when the project could not be read, and that nothing was changed', () => {
+    expect(REFUSAL_MESSAGE['read-failed']).toMatch(/try again.*Nothing was changed/i);
   });
 });
 

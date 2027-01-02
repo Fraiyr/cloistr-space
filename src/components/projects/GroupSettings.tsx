@@ -17,23 +17,29 @@
  * non-admins keeps honest users from doing damage by accident; it stops nobody.
  */
 
+import { extractOwnerPrefix } from '@/services/groups/ownership';
+import { closeNotPrivate, OlderProject, WhoCanRead } from './ProjectNotices';
 import { useMemo, useState } from 'react';
 import { useGroupAdmin } from '@/services/groups/useGroupAdmin';
 import { useGroupOwner } from '@/services/groups/useGroupOwner';
 import { useGroups } from '@/services/groups/useGroups';
+import { FinishProjectSetup } from './FinishProjectSetup';
 
 interface Props {
   groupId: string;
   canAdmin: boolean;
+  /** Open the form for a new project, with this name in it. */
+  onCreateNew?: (name: string) => void;
 }
 
 interface Edits {
   name?: string;
   about?: string;
   picture?: string;
+  isPublic?: boolean;
 }
 
-export function GroupSettings({ groupId, canAdmin }: Props) {
+export function GroupSettings({ groupId, canAdmin, onCreateNew }: Props) {
   const admin = useGroupAdmin(groupId);
   const owner = useGroupOwner(groupId);
   const { groups } = useGroups();
@@ -68,15 +74,27 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
   const name = edits.name ?? group?.name ?? '';
   const about = edits.about ?? group?.description ?? '';
   const picture = edits.picture ?? group?.picture ?? '';
+  const isPublic = edits.isPublic ?? group?.isPublic ?? false;
 
   const setName = (v: string) => setEdits((e) => ({ ...e, name: v }));
   const setAbout = (v: string) => setEdits((e) => ({ ...e, about: v }));
   const setPicture = (v: string) => setEdits((e) => ({ ...e, picture: v }));
 
+  if (!extractOwnerPrefix(groupId)) {
+    return (
+      <div className="max-w-lg p-4">
+        <OlderProject onCreate={onCreateNew && (() => onCreateNew(group?.name ?? ''))} />
+      </div>
+    );
+  }
+
+  // The setup panel sits before the admin gate too: an owner whose project has
+  // no admin list yet may not be recognised as an admin until it is finished.
   if (!canAdmin) {
     return (
-      <div className="p-4 text-sm text-cloistr-light/60">
-        Only project admins can change these details.
+      <div className="space-y-3 p-4 text-sm text-cloistr-light/60">
+        <FinishProjectSetup groupId={groupId} />
+        <p>Only project admins can change these details.</p>
       </div>
     );
   }
@@ -108,6 +126,7 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
 
   return (
     <div className="max-w-lg space-y-3 p-4">
+      <FinishProjectSetup groupId={groupId} />
       <Field label="Name" value={name} onChange={setName} placeholder="Project name" />
       <Field
         label="Description"
@@ -122,6 +141,17 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
         onChange={setPicture}
         placeholder="https://…"
       />
+
+      <label className="flex min-h-[44px] items-center gap-3 text-sm text-cloistr-light/80">
+        <input
+          type="checkbox"
+          checked={isPublic}
+          onChange={(e) => setEdits((prev) => ({ ...prev, isPublic: e.target.checked }))}
+          className="h-5 w-5 accent-cloistr-primary"
+        />
+        Show under Browse groups, where others can ask to join
+      </label>
+      <WhoCanRead existing={group.sentElsewhere} />
 
       {/* kind:39000 is addressable, so a save REPLACES the whole record. Said
           out loud because the form shows three fields and the event carries
@@ -142,7 +172,11 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
       )}
 
       <button
-        onClick={() => void admin.updateMetadata({ name, about, picture })}
+        onClick={() => {
+          // Taken off the list here, beside the line that says what that does not do.
+          if (edits.isPublic === false) closeNotPrivate(groupId);
+          void admin.updateMetadata({ name, about, picture, isPublic: edits.isPublic });
+        }}
         disabled={admin.isBusy || !name.trim()}
         className="rounded bg-cloistr-primary px-4 py-2 text-sm text-cloistr-dark disabled:opacity-50"
       >
@@ -158,6 +192,11 @@ export function GroupSettings({ groupId, canAdmin }: Props) {
           notice={owner.notice}
           onDismiss={owner.dismiss}
         />
+      )}
+      {!owner.isLoading && owner.ownership?.status === 'unread' && (
+        <p role="status" className="text-xs text-cloistr-light/70">
+          Could not load who owns this project, try again.
+        </p>
       )}
       {!owner.isLoading && owner.ownership?.status === 'legacy' && (
         <div className="border-t border-cloistr-light/10 pt-4">
@@ -239,13 +278,13 @@ function OwnershipTransfer({
       ) : (
         <div className="space-y-3 rounded-lg border border-cloistr-error/20 bg-cloistr-error/5 p-3">
           <p className="text-xs text-cloistr-light/70">
-            Ownership is derived from this group's creation event. This client, and
-            any client that checks that event, will walk the transfer chain to
-            recognise the new owner.
+            The new owner needs to be a member. Members, name and settings stay as they are.
           </p>
           <p className="text-xs text-cloistr-warning">
-            Once transferred, reversing this requires the new owner's cooperation.
+            You and all other admins lose your rights in this project. The new owner starts as its only admin and can name
+            admins again.
           </p>
+          <p className="text-xs text-cloistr-warning">You cannot take this back yourself: only the new owner can hand it back.</p>
           <Field
             label="New owner (npub or hex pubkey)"
             value={successor}

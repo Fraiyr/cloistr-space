@@ -62,13 +62,14 @@ export async function replyToPublicThread(
 export async function archivePublicThread(
   signer: SignerInterface,
   relay: RelayClient,
-  root: { id: string; pubkey: string },
+  root: { id: string; pubkey: string; groupId?: string },
 ): Promise<PublishOutcome> {
   const me = await signer.getPublicKey();
   if (me !== root.pubkey) throw new Error('Only the person who started a thread can archive it');
   return signAndPublish(signer, relay, {
     kind: STATUS_LABEL_KIND,
     content: '',
-    tags: buildStatusLabelTags(root.id, 'archived'),
+    // Named as the project's, or it would go out on its own and say who did what there.
+    tags: [...buildStatusLabelTags(root.id, 'archived'), ...(root.groupId ? [['h', root.groupId]] : [])],
   });
 }

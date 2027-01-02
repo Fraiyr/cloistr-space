@@ -41,6 +41,8 @@ export interface ThreadRow {
   owner?: string;
   /** The opening message's rumor id. Set together with owner. */
   root?: string;
+  /** The thread's permanent address, when its key alone cannot give it. Set once, by the owner's word. */
+  addr?: string;
   /** Set only from the owner's own seal. */
   status?: ThreadStatusMark;
   /** On the owner's row: who was invited, to tell them of an archive. */
@@ -102,6 +104,7 @@ function mergeRow(a: ThreadRow, b: ThreadRow): ThreadRow {
     tid: a.tid ?? b.tid,
     owner: owned.owner,
     root: owned.root,
+    addr: a.addr ?? b.addr,
     status: newerStatus(a.status, b.status),
     added: Math.min(a.added ?? b.added, b.added ?? a.added),
     left: b.left ?? a.left ?? null,
@@ -165,10 +168,11 @@ export function openThreadsList(signer: ListSigner, relay: RelayClient): LoadThe
         if (accepted > 0) newestSeen = Math.max(newestSeen, event.created_at);
         return accepted;
       },
-      fetch: async (filter) => {
+      read: async (filter) => {
+        // Throws unless the list was read, so what comes back was answered.
         const events = await readWholeList(relay, filter);
         for (const e of events) newestSeen = Math.max(newestSeen, e.created_at);
-        return events;
+        return { events, answeredBy: 1 };
       },
     },
     empty: EMPTY_LIST,

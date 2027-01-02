@@ -3,10 +3,12 @@
  * Displays chat messages and allows sending new ones
  */
 
+import { Avatar } from '@/components/social/Avatar';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useGroupChat } from '@/services/groups';
 import { useAuthorProfiles } from '@/services/profile';
 import type { GroupMessage } from '@/types/groups';
+import { NotAMember, OutsidersLine, UnverifiableMembers } from './ProjectNotices';
 
 interface GroupChatProps {
   groupId: string;
@@ -14,10 +16,17 @@ interface GroupChatProps {
 }
 
 export function GroupChat({ groupId, groupName }: GroupChatProps) {
-  const { messages, isLoading, error, sendMessage, refresh } = useGroupChat(groupId);
+  const { messages, outsiders, unverifiable, isLoading, error, sendMessage, refresh } = useGroupChat(groupId);
+  const [showOutsiders, setShowOutsiders] = useState(false);
+  const shown = useMemo(
+    () => (showOutsiders ? [...messages, ...outsiders].sort((a, b) => a.createdAt - b.createdAt) : messages),
+    [showOutsiders, messages, outsiders],
+  );
+  const outside = useMemo(() => new Set(outsiders.map((m) => m.id)), [outsiders]);
 
   // kind:0 for everyone in the visible history. Nothing populated
   // message.authorProfile, so every message showed a truncated pubkey.
+  // Members only: a stranger's name and picture are theirs to choose.
   const authorPubkeys = useMemo(() => messages.map((m) => m.pubkey), [messages]);
   const authorProfiles = useAuthorProfiles(authorPubkeys);
 
@@ -58,8 +67,12 @@ export function GroupChat({ groupId, groupName }: GroupChatProps) {
 
   return (
     <div className="flex h-full flex-col">
+      {unverifiable && <UnverifiableMembers />}
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4">
+        {!isLoading && !error && (
+          <OutsidersLine count={outsiders.length} what="message" open={showOutsiders} onToggle={() => setShowOutsiders((v) => !v)} />
+        )}
         {isLoading ? (
           <div className="space-y-4">
             {Array.from({ length: 5 }).map((_, i) => (
@@ -84,7 +97,7 @@ export function GroupChat({ groupId, groupName }: GroupChatProps) {
               </button>
             </div>
           </div>
-        ) : messages.length === 0 ? (
+        ) : shown.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             <div className="text-center">
               <p className="text-sm text-cloistr-light/60">No messages yet</p>
@@ -93,10 +106,11 @@ export function GroupChat({ groupId, groupName }: GroupChatProps) {
           </div>
         ) : (
           <div className="space-y-4">
-            {messages.map((message) => (
+            {shown.map((message) => (
               <MessageBubble
                 key={message.id}
                 message={message}
+                notAMember={outside.has(message.id)}
                 profile={authorProfiles.get(message.pubkey)}
               />
             ))}
@@ -141,9 +155,11 @@ export function GroupChat({ groupId, groupName }: GroupChatProps) {
 
 function MessageBubble({
   message,
+  notAMember,
   profile,
 }: {
   message: GroupMessage;
+  notAMember: boolean;
   profile?: { name?: string; displayName?: string; picture?: string };
 }) {
   const timeStr = formatMessageTime(message.createdAt);
@@ -154,22 +170,13 @@ function MessageBubble({
 
   return (
     <div className="flex gap-3">
-      {author?.picture ? (
-        <img
-          src={author.picture}
-          alt=""
-          className="h-8 w-8 rounded-full object-cover"
-        />
-      ) : (
-        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-cloistr-primary/20 text-xs font-medium text-cloistr-primary">
-          {displayName.slice(0, 2).toUpperCase()}
-        </div>
-      )}
+      <Avatar pubkey={message.pubkey} name={displayName} picture={author?.picture} className="h-8 w-8 shrink-0 text-xs" />
       {/* min-w-0 so an unbreakable string in the message body shrinks this
           column rather than widening the whole chat pane. */}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span className="truncate text-sm font-medium text-cloistr-light">{displayName}</span>
+          {notAMember && <NotAMember />}
           <span className="text-xs text-cloistr-light/60">{timeStr}</span>
         </div>
         <p className="mt-1 whitespace-pre-wrap break-words text-sm text-cloistr-light/80">

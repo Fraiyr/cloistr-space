@@ -14,7 +14,8 @@ const fetchMock = vi.fn();
 
 vi.mock('@/config/environment', () => ({ config: { tasksUrl: 'https://tasks.cloistr.xyz' } }));
 vi.mock('@/services/nostr', () => ({ useHeadlessAdapters: () => ({ signer, relay: null }) }));
-vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: ME }) }));
+const who = vi.hoisted(() => ({ pubkey: 'ab'.repeat(32) }));
+vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ pubkey: who.pubkey }) }));
 
 const { fetchAssignedCards, sortByDue, assignedCardsUrl } = await import('./taskCards');
 const { useTaskCards, clearTaskCardsCache } = await import('./useTaskCards');
@@ -26,6 +27,7 @@ const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body }
 
 beforeEach(() => {
   clearTaskCardsCache();
+  who.pubkey = ME;
   signEvent.mockReset().mockImplementation(async (e: object) => ({ ...e, id: 'id', sig: 'sig' }));
   fetchMock.mockReset().mockResolvedValue(ok([]));
   vi.stubGlobal('fetch', fetchMock);
@@ -129,4 +131,18 @@ describe('useTaskCards', () => {
     act(() => result.current.refresh());
     await waitFor(() => expect(signEvent).toHaveBeenCalledTimes(2));
   });
+});
+
+it('the last person’s cards, answered after a switch of accounts, are not shown to the next', async () => {
+  let answer: (v: unknown) => void = () => {};
+  fetchMock.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  // As in the app: the page starts afresh for each account (MainLayout).
+  const first = renderHook(() => useTaskCards());
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  who.pubkey = 'cd'.repeat(32);
+  first.unmount();
+  fetchMock.mockResolvedValue(ok([card('2', null, 'mine')]));
+  const second = renderHook(() => useTaskCards());
+  await act(async () => answer(ok([card('1', null, 'not yours')])));
+  await waitFor(() => expect(second.result.current.items.map((c) => c.title)).toEqual(['mine']));
 });

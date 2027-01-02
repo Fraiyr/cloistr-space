@@ -14,7 +14,7 @@ import type { MirrorMap } from '@/services/cloistr/useMirrorSign';
 
 const THIRD_PARTY_URL = 'https://evil-stranger.test/x.png';
 const OUR_MIRROR_URL = 'https://files.cloistr.xyz/media/mirror?u=abc&s=def';
-const OWN_HOST_URL = 'https://files.cloistr.xyz/abc123';
+const OWN_HOST_URL = 'https://files.cloistr.xyz/1111111111111111111111111111111111111111111111111111111111111111';
 
 const customEntry: EmojiEntry = { shortcode: 'party', url: THIRD_PARTY_URL };
 const nativeEntry: EmojiEntry = { shortcode: 'fire', native: '🔥' };
@@ -81,8 +81,15 @@ describe('ReactionPicker never fetches a third-party image', () => {
     expect(img?.src).not.toContain('evil-stranger.test');
   });
 
-  it('renders an own-host entry as a picture directly, with no mirror entry at all', () => {
-    const ownEntry: EmojiEntry = { shortcode: 'mine', url: OWN_HOST_URL };
+  it("shows someone else's icon on our server as text until the mirror has it: whoever made it chose the file", () => {
+    const { container } = render(
+      <ReactionPicker emoji={[{ shortcode: 'theirs', url: OWN_HOST_URL }]} isLoading={false} mirrorMap={new Map()} isMirroring={false} onPick={noop} onClose={noop} />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it("renders the user's own entry on our server as a picture directly, with no mirror entry at all", () => {
+    const ownEntry: EmojiEntry = { shortcode: 'mine', url: OWN_HOST_URL, mine: true };
     const { container } = render(
       <ReactionPicker
         emoji={[ownEntry]}

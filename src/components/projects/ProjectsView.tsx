@@ -4,21 +4,30 @@
  */
 
 import { useState, useCallback } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { GroupList } from './GroupList';
 import { GroupWorkspace } from './GroupWorkspace';
 import { GroupBrowser } from './GroupBrowser';
 import { CreateGroupModal } from './CreateGroupModal';
 import { useGroups } from '@/services/groups';
 
+/** /projects, or one project by its address; `?tab=members` opens it there. */
 export function ProjectsView() {
+  const { groupId } = useParams();
+  const [search] = useSearchParams();
+  const onMembers = search.get('tab') === 'members';
+  return <Projects key={`${groupId ?? ''} ${onMembers}`} startWith={groupId ?? null} onMembers={onMembers} />;
+}
+
+function Projects({ startWith, onMembers }: { startWith: string | null; onMembers: boolean }) {
   const { groups, refresh } = useGroups();
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(startWith);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [showBrowser, setShowBrowser] = useState(false);
   // On mobile the two panels cannot coexist — stack them and show one at a time.
   // true = show group list (default); false = show workspace.
   // On md+ this flag is ignored; both panels render via CSS.
-  const [mobileShowList, setMobileShowList] = useState(true);
+  const [mobileShowList, setMobileShowList] = useState(startWith === null);
 
   const selectedGroup = groups.find((g) => g.group.identifier === selectedGroupId);
 
@@ -27,7 +36,13 @@ export function ProjectsView() {
     setMobileShowList(false); // switch to workspace on mobile
   }, []);
 
+  const [newName, setNewName] = useState('');
   const handleOpenCreateModal = useCallback(() => {
+    setNewName('');
+    setIsCreateModalOpen(true);
+  }, []);
+  const handleCreateNamed = useCallback((name: string) => {
+    setNewName(name);
     setIsCreateModalOpen(true);
   }, []);
 
@@ -47,12 +62,11 @@ export function ProjectsView() {
     setMobileShowList(true);
   }, [refresh]);
 
-  const handleJoinGroup = useCallback((groupId: string) => {
-    refresh();
+  const handleOpenGroup = useCallback((groupId: string) => {
     setSelectedGroupId(groupId);
     setShowBrowser(false);
     setMobileShowList(false);
-  }, [refresh]);
+  }, []);
 
   const handleBackToList = useCallback(() => {
     setMobileShowList(true);
@@ -129,14 +143,18 @@ export function ProjectsView() {
         <div className="flex-1 overflow-hidden">
           {showBrowser ? (
             <GroupBrowser
-              onJoinGroup={handleJoinGroup}
+              onOpenGroup={handleOpenGroup}
               onClose={() => setShowBrowser(false)}
             />
           ) : selectedGroup ? (
             <GroupWorkspace
+              key={selectedGroup.group.identifier}
               groupId={selectedGroup.group.identifier}
               groupName={selectedGroup.group.name}
+              onCreateNew={handleCreateNamed}
               onLeaveGroup={handleLeaveGroup}
+              ownMarkedPrivate={Boolean(selectedGroup.isOwner) && !selectedGroup.group.isPublic && Boolean(selectedGroup.group.sentElsewhere)}
+              startOnMembers={onMembers && selectedGroup.group.identifier === startWith}
             />
           ) : (
             <div className="flex h-full items-center justify-center">
@@ -158,6 +176,8 @@ export function ProjectsView() {
 
       {/* Create group modal */}
       <CreateGroupModal
+        key={newName}
+        initialName={newName}
         isOpen={isCreateModalOpen}
         onClose={handleCloseCreateModal}
         onGroupCreated={handleGroupCreated}

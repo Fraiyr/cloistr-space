@@ -22,6 +22,7 @@ import { resendDueHandoffs } from './resendHandoffs';
 import { getWindowId } from './bucketCrypto';
 import { useThreadRows } from './useThreadsList';
 import type { ThreadRow } from './threadsList';
+import { privateThreadId } from './threadAddress';
 import type { HandoffDetails } from './giftWrap';
 
 interface UseThreadKeyGrantReturn {
@@ -45,7 +46,7 @@ const RETRY_EVERY_MS = 5 * 60_000;
 /** Only a thread made in Space has an owner on record; its hand-offs are sealed. */
 function detailsOf(rows: ThreadRow[], threadPubkey: string): HandoffDetails | undefined {
   const row = rows.find((r) => r.tpk === threadPubkey);
-  return row?.owner ? { name: row.name, owner: row.owner, root: row.root, status: row.status } : undefined;
+  return row?.owner ? { name: row.name, owner: row.owner, root: row.root, addr: privateThreadId(row), status: row.status } : undefined;
 }
 
 function useRowsRef() {

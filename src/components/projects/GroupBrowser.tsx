@@ -3,26 +3,38 @@
  * Browse and join public NIP-29 groups
  */
 
+import { Avatar } from '@/components/social/Avatar';
 import { useState, useCallback, useEffect } from 'react';
 import { useNdk } from '@/services/nostr';
 import { useGroupActions } from '@/services/groups/useGroupActions';
-import { extractOwnerPrefix } from '@/services/groups/ownership';
+import { useGroups } from '@/services/groups/useGroups';
+import { useMyWishes } from '@/services/groups/useMembershipWishes';
+import { extractOwnerPrefix, isAboutProject } from '@/services/groups/ownership';
+import { authoritativeMetadata, resolveTrustedWriters } from '@/services/groups/trustedWriters';
 import { GROUP_METADATA_KIND, type Group } from '@/types/groups';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 
 interface GroupBrowserProps {
-  onJoinGroup?: (groupId: string) => void;
+  /** Go to a project the reader is in. */
+  onOpenGroup?: (groupId: string) => void;
   onClose?: () => void;
 }
 
-export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
+export function GroupBrowser({ onOpenGroup, onClose }: GroupBrowserProps) {
   const { fetchFromOwnRelays, isConnected } = useNdk();
   const { joinGroup, canAct } = useGroupActions();
   const [groups, setGroups] = useState<Group[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  /** Asked just now, before the relay has sent the request back. */
+  const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
+  const { groups: mine, left } = useGroups();
+  const myWishes = useMyWishes();
+  const isIn = (id: string) =>
+    mine.some((m) => m.group.identifier === id) || (asked.has(id) && left.some((m) => m.group.identifier === id));
 
   // Fetch public groups
   useEffect(() => {
@@ -45,26 +57,32 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
 
         if (cancelled) return;
 
-        const publicGroups: Group[] = [];
-
+        // Which of several events speaks for a project. An id that names its
+        // creator is followed from there: the newest by its owner today. Anyone
+        // can publish a kind:39000 carrying another project's id plus a `public`
+        // tag, and this is the PUBLIC directory: unchecked, that would list a
+        // private project here under a name and picture of their choosing. Ids
+        // from before that scheme have nobody to check against and are taken as
+        // they come, as in useGroups.
+        const byId = new Map<string, NDKEvent[]>();
+        const speaking: NDKEvent[] = [];
         events.forEach((event: NDKEvent) => {
           const identifier = event.tags.find((t) => t[0] === 'd')?.[1];
+          if (!identifier || !isAboutProject(identifier, event)) return;
+          if (!extractOwnerPrefix(identifier)) speaking.push(event);
+          else byId.set(identifier, [...(byId.get(identifier) ?? []), event]);
+        });
+        for (const [identifier, all] of byId) {
+          const event = authoritativeMetadata(resolveTrustedWriters(identifier, all), all);
+          if (event) speaking.push(event);
+        }
+
+        const publicGroups: Group[] = [];
+        speaking.forEach((event) => {
+          const identifier = event.tags.find((t) => t[0] === 'd')![1];
           const name = event.tags.find((t) => t[0] === 'name')?.[1];
           const isPublic = event.tags.some((t) => t[0] === 'public');
-
-          if (!identifier || !name || !isPublic) return;
-
-          // Author filter, same check the useGroups sidebar applies and for a
-          // stronger reason: this is the PUBLIC directory. A pubkey-aware
-          // identifier embeds its creator's pubkey prefix, so an event whose
-          // author does not match is someone else publishing under that
-          // group's identity. Without this, anyone can publish a kind:39000
-          // carrying another group's `d` tag plus a `public` tag and list a
-          // private group here under a name, description and picture they
-          // choose. Legacy identifiers carry no prefix and so no anchor to
-          // verify against; they are accepted unconditionally, as in useGroups.
-          const ownerPrefix = extractOwnerPrefix(identifier);
-          if (ownerPrefix && !event.pubkey.startsWith(ownerPrefix)) return;
+          if (!name || !isPublic) return;
 
           publicGroups.push({
             id: event.id ?? '',
@@ -105,15 +123,16 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
     if (!canAct || joiningId) return;
 
     setJoiningId(group.identifier);
+    setJoinError(null);
     try {
       await joinGroup(group.identifier);
-      onJoinGroup?.(group.identifier);
+      setAsked((prev) => new Set(prev).add(group.identifier));
     } catch (err) {
-      console.error('Failed to join group:', err);
+      setJoinError(err instanceof Error ? err.message : 'Your request was not sent.');
     } finally {
       setJoiningId(null);
     }
-  }, [canAct, joiningId, joinGroup, onJoinGroup]);
+  }, [canAct, joiningId, joinGroup]);
 
   const filteredGroups = groups.filter((group) => {
     if (!searchQuery.trim()) return true;
@@ -152,6 +171,12 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
         />
       </div>
 
+      {joinError && (
+        <p role="alert" className="border-b border-cloistr-light/10 px-4 py-2 text-sm text-cloistr-error">
+          {joinError}
+        </p>
+      )}
+
       {/* Groups list */}
       <div className="flex-1 overflow-y-auto p-4">
         {isLoading ? (
@@ -187,27 +212,21 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
                 key={group.identifier}
                 className="flex items-start gap-3 rounded-lg border border-cloistr-light/10 bg-cloistr-light/5 p-4"
               >
-                {group.picture ? (
-                  <img
-                    src={group.picture}
-                    alt=""
-                    className="h-12 w-12 rounded-lg object-cover"
-                  />
-                ) : (
-                  <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-cloistr-primary/10 text-cloistr-primary">
+                <Avatar
+                  square
+                  pubkey={group.pubkey}
+                  name={group.name}
+                  picture={group.picture}
+                  className="h-12 w-12 shrink-0"
+                  fallback={
                     <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
                     </svg>
-                  </div>
-                )}
+                  }
+                />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     <h3 className="font-medium text-cloistr-light truncate">{group.name}</h3>
-                    {group.isOpen && (
-                      <span className="rounded bg-cloistr-success/20 px-1.5 py-0.5 text-xs text-cloistr-success">
-                        Open
-                      </span>
-                    )}
                   </div>
                   {group.description && (
                     <p className="mt-1 text-sm text-cloistr-light/60 line-clamp-2">
@@ -215,13 +234,28 @@ export function GroupBrowser({ onJoinGroup, onClose }: GroupBrowserProps) {
                     </p>
                   )}
                 </div>
-                <button
-                  onClick={() => handleJoin(group)}
-                  disabled={!canAct || joiningId === group.identifier}
-                  className="shrink-0 rounded-lg bg-cloistr-primary px-3 py-1.5 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90 disabled:opacity-50"
-                >
-                  {joiningId === group.identifier ? 'Joining...' : group.isOpen ? 'Join' : 'Request'}
-                </button>
+                {isIn(group.identifier) ? (
+                  <button
+                    onClick={() => onOpenGroup?.(group.identifier)}
+                    className="min-h-[44px] shrink-0 rounded-lg px-3 text-sm font-medium text-cloistr-primary hover:bg-cloistr-primary/10"
+                  >
+                    Go to project
+                  </button>
+                ) : !extractOwnerPrefix(group.identifier) ? (
+                  <p className="w-28 shrink-0 text-right text-xs text-cloistr-light/60">Older project: nobody can be added any more.</p>
+                ) : asked.has(group.identifier) || myWishes.get(group.identifier)?.wants === 'in' ? (
+                  <p role="status" className="w-28 shrink-0 text-right text-xs text-cloistr-light/70">
+                    Request sent. The owner has to add you.
+                  </p>
+                ) : (
+                  <button
+                    onClick={() => void handleJoin(group)}
+                    disabled={!canAct || joiningId !== null}
+                    className="min-h-[44px] shrink-0 rounded-lg bg-cloistr-primary px-3 text-sm font-medium text-cloistr-primary-fg hover:bg-cloistr-primary/90 disabled:opacity-50"
+                  >
+                    {joiningId === group.identifier ? 'Asking…' : 'Ask to join'}
+                  </button>
+                )}
               </div>
             ))}
           </div>
