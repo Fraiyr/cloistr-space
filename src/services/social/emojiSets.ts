@@ -202,7 +202,8 @@ function parseBareCoordinate(raw: string): SetCoordinate | 'wrong-kind' | null {
   const kind = Number(kindStr);
   if (!pubkey || pubkey.length !== 64 || !/^[0-9a-f]+$/i.test(pubkey) || Number.isNaN(kind)) return null;
   if (kind !== EMOJI_SET_KIND) return 'wrong-kind';
-  return { kind, pubkey, identifier: identifier.join(':') };
+  // Relays compare letter by letter, and events carry keys in lower case.
+  return { kind, pubkey: pubkey.toLowerCase(), identifier: identifier.join(':') };
 }
 
 /**

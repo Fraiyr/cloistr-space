@@ -211,3 +211,29 @@ it('a refused upload keeps what was typed and chosen', async () => {
   expect(await screen.findByText(/larger than 512 KB/)).toBeInTheDocument();
   expect(name).toHaveValue('big');
 });
+
+it('says before the upload that the picture is public, and stays when the icon goes', async () => {
+  render(<EmojiListEditor isOpen onClose={() => {}} />);
+  expect(await screen.findByRole('button', { name: 'Upload' })).toHaveAccessibleDescription(/will be public\. It stays .* even if you remove the icon/);
+});
+
+it('a set whose key was pasted or saved in capitals is the same set', async () => {
+  const caps = `30030:${'AB'.repeat(32)}:cats`;
+  storeTags = [['a', caps]];
+  render(<EmojiListEditor isOpen onClose={() => {}} />);
+  await screen.findByRole('button', { name: 'Remove the set cats' });
+  const add = (what: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/^naddr1/), { target: { value: what } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add set' }));
+  };
+  add(caps.toLowerCase());
+  expect(await screen.findByText(/already/i)).toBeInTheDocument();
+  expect(publish).not.toHaveBeenCalled();
+  add(caps.replace('cats', 'dogs'));
+  await waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+  expect(publish.mock.calls[0][0].tags).toContainEqual(['a', `30030:${'ab'.repeat(32)}:dogs`]);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Remove the set cats' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Remove the set cats' }));
+  await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+  expect(JSON.stringify(publish.mock.calls[1][0].tags)).not.toContain('cats');
+});

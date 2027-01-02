@@ -41,7 +41,7 @@
 
 import { signAndPublish, PublishTimeoutError, type RelayClient, type SignerInterface } from '../headless';
 import { getBlossom, type BlobDescriptor } from '../cloistr/blossom';
-import {
+import { parseSetCoordinates,
   EMOJI_LIST_KIND,
   EMOJI_NATIVE_TAG,
   isManagedEmojiTag,
@@ -194,11 +194,15 @@ export function listAfterAddCustom(read: ListRead, shortcode: string, url: strin
   return { ok: true, tags: rebuild([...entries, ['emoji', code, href]], other) };
 }
 
+/** By meaning, not by spelling: another app may have written the key in capitals. */
+const pointsAt = (tag: string[], coord: SetCoordinate): boolean =>
+  parseSetCoordinates([tag]).some((c) => c.pubkey === coord.pubkey && c.identifier === coord.identifier);
+
 /** The list after adding a reference to someone else's kind:30030 set. Pure; exported for tests. */
 export function listAfterAddSet(read: ListRead, coord: SetCoordinate): EditResult {
   const { entries, other } = splitManagedTags(read.tags);
   const value = `${coord.kind}:${coord.pubkey}:${coord.identifier}`;
-  const already = other.some((t) => t[0] === 'a' && t[1] === value);
+  const already = other.some((t) => pointsAt(t, coord));
   if (already) return { ok: false, reason: 'duplicate-set' };
 
   // `a` pointers are OTHER (this module never reorders or judges them), so
@@ -208,8 +212,7 @@ export function listAfterAddSet(read: ListRead, coord: SetCoordinate): EditResul
 
 /** The list without a set by someone else; their other tags stay as they are. Pure; exported for tests. */
 export function listAfterRemoveSet(read: ListRead, coord: SetCoordinate): EditResult {
-  const value = `${coord.kind}:${coord.pubkey}:${coord.identifier}`;
-  const tags = read.tags.filter((t) => !(t[0] === 'a' && t[1] === value));
+  const tags = read.tags.filter((t) => !pointsAt(t, coord));
   return tags.length === read.tags.length ? { ok: false, reason: 'not-found' } : { ok: true, tags };
 }
 

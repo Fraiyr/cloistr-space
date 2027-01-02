@@ -359,10 +359,14 @@ export function EmojiListEditor({ isOpen, onClose }: Props) {
           <button
             type="submit"
             disabled={isBusy || !uploadShortcode.trim() || !uploadFile}
+            aria-describedby="emoji-upload-public"
             className="min-h-[44px] rounded bg-cloistr-primary px-3 py-1.5 text-sm text-white disabled:opacity-40"
           >
             Upload
           </button>
+          <p id="emoji-upload-public" className="w-full text-xs text-cloistr-light/60">
+            The picture will be public. It stays on Cloistr&rsquo;s file server even if you remove the icon.
+          </p>
         </form>
 
         <form onSubmit={submitSet} className="flex flex-wrap items-end gap-2">
