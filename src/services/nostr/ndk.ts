@@ -151,7 +151,10 @@ export class SignerAdapter implements NDKSigner {
     };
 
     try {
-      const { sig } = await this.signer.signEvent(unsigned);
+      const { sig, pubkey } = await this.signer.signEvent(unsigned);
+      // Prepared for one person and signed by another, after a switch in between: no
+      // server would take it. Said here, not left to them to refuse.
+      if (pubkey && unsigned.pubkey && pubkey !== unsigned.pubkey) throw new Error('Another account is signed in now.');
       // Approved after somebody else has signed in here: a relay that does not check
       // which connection it is for would take the next person for this one.
       if (unsigned.kind === 22242 && !this.inUse()) throw new Error('Somebody else has signed in meanwhile.');
