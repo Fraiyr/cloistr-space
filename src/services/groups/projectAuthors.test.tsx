@@ -12,7 +12,7 @@ const ID = `boat-${ANNA.slice(0, 16)}-0a0b0c0d`;
 type Sent = { id: string; pubkey: string; kind: number; content: string; created_at: number; tags: string[][] };
 const world = vi.hoisted(() => ({ project: [] as unknown[], events: [] as unknown[], filters: [] as { authors?: string[] }[], opts: [] as unknown[] }));
 
-const OWN = { own: true };
+const OWN = { own: true, relayUrls: [] };
 const ndk = {
   isConnected: true,
   service: { getOwnRelaySet: () => OWN, getKnownRelaySet: () => OWN },

@@ -7,7 +7,7 @@
  * every surface silently fell back to a truncated pubkey. It was not a broken
  * fetch; there was no fetch.
  *
- * One subscription for all authors rather than one per author. A feed of fifty
+ * One subscription for all authors on the page (askForProfiles.ts) rather than one per author. A feed of fifty
  * notes from thirty people is one filter with thirty entries in `authors`, not
  * thirty subscriptions -- and under the outbox model each subscription fans out
  * across that author's relays, so the per-author version multiplies rather than
@@ -15,9 +15,10 @@
  */
 
 import { useEffect, useRef, useState, useMemo } from 'react';
-import type { NDKFilter, NDKRelaySet, NDKSubscription } from '@nostr-dev-kit/ndk';
-import { useNdk, subscribeStream, type NDKEvent } from '@/services/nostr';
-import { METADATA_KIND, parseProfileContent } from './profileEvents';
+import type { NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { useNdk, type NDKEvent } from '@/services/nostr';
+import { askForProfiles } from './askForProfiles';
+import { parseProfileContent } from './profileEvents';
 import { loadTiming } from '@/services/performance';
 import { saveProfiles, loadProfilesFor } from '@/services/cache';
 import { useChosenAmong } from '@/services/social/strangerMedia';
@@ -81,7 +82,7 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
   const cacheRef = useRef<AuthorProfiles>(new Map());
   const requestedRef = useRef<Set<string>>(new Set());
   // Live subscriptions, kept out of the effect's cleanup on purpose. See below.
-  const subsRef = useRef<NDKSubscription[]>([]);
+  const subsRef = useRef<(() => void)[]>([]);
   const cacheRestoredRef = useRef(false);
 
   // Restore profiles from IndexedDB on mount. Happens once, before any relay
@@ -145,70 +146,66 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
     // Left open rather than closeOnEose because kind:0 is replaceable -- if
     // someone updates their picture while the feed is on screen, the new event
     // arrives on this same subscription and the avatar updates in place.
-    const handlers = {
-      onEvent: (event: NDKEvent) => {
-        const existing = cacheRef.current.get(event.pubkey);
-        // kind:0 is replaceable: the newest wins, not the last to arrive. A
-        // relay that never purged an old profile otherwise overwrites the
-        // current one depending on which relay answers last.
-        const createdAt = event.created_at ?? 0;
-        // The same event again is read again: a copy saved before a field was
-        // kept (banner, website) would otherwise never gain it.
-        if (existing?.createdAt !== undefined && createdAt < existing.createdAt) return;
+    const onEvent = (event: NDKEvent) => {
+      const existing = cacheRef.current.get(event.pubkey);
+      // kind:0 is replaceable: the newest wins, not the last to arrive. A
+      // relay that never purged an old profile otherwise overwrites the
+      // current one depending on which relay answers last.
+      const createdAt = event.created_at ?? 0;
+      // The same event again is read again: a copy saved before a field was
+      // kept (banner, website) would otherwise never gain it.
+      if (existing?.createdAt !== undefined && createdAt < existing.createdAt) return;
 
-        const fields = parseProfileContent(event.content ?? '');
-        const next: AuthorProfile = {
-          name: fields.name,
-          // NIP-01 spells it display_name; the UI reads displayName.
-          displayName: fields.display_name,
-          picture: fields.picture,
-          nip05: fields.nip05,
-          lud16: fields.lud16,
-          lud06: readLud06(event.content ?? ''),
-          about: fields.about,
-          banner: fields.banner,
-          website: fields.website,
-          createdAt,
-        };
+      const fields = parseProfileContent(event.content ?? '');
+      const next: AuthorProfile = {
+        name: fields.name,
+        // NIP-01 spells it display_name; the UI reads displayName.
+        displayName: fields.display_name,
+        picture: fields.picture,
+        nip05: fields.nip05,
+        lud16: fields.lud16,
+        lud06: readLud06(event.content ?? ''),
+        about: fields.about,
+        banner: fields.banner,
+        website: fields.website,
+        createdAt,
+      };
 
-        // Skip the state update when nothing actually changed -- relays
-        // commonly return the same replaceable event more than once, and each
-        // one would otherwise re-render every card in the feed.
-        if (
-          existing &&
-          existing.name === next.name &&
-          existing.displayName === next.displayName &&
-          existing.picture === next.picture &&
-          existing.nip05 === next.nip05 &&
-          existing.lud16 === next.lud16 &&
-          existing.lud06 === next.lud06 &&
-          existing.about === next.about &&
-          existing.banner === next.banner &&
-          existing.website === next.website
-        ) {
-          // Same content from a newer event: remember the newer timestamp so
-          // an older copy arriving later still loses.
-          existing.createdAt = createdAt;
-          return;
-        }
+      // Skip the state update when nothing actually changed -- relays
+      // commonly return the same replaceable event more than once, and each
+      // one would otherwise re-render every card in the feed.
+      if (
+        existing &&
+        existing.name === next.name &&
+        existing.displayName === next.displayName &&
+        existing.picture === next.picture &&
+        existing.nip05 === next.nip05 &&
+        existing.lud16 === next.lud16 &&
+        existing.lud06 === next.lud06 &&
+        existing.about === next.about &&
+        existing.banner === next.banner &&
+        existing.website === next.website
+      ) {
+        // Same content from a newer event: remember the newer timestamp so
+        // an older copy arriving later still loses.
+        existing.createdAt = createdAt;
+        return;
+      }
 
-        cacheRef.current.set(event.pubkey, next);
-        loadTiming.mark('first-profile');
-        setProfiles(new Map(cacheRef.current));
-        // Persist to IndexedDB. Fire-and-forget; failures are harmless.
-        void saveProfiles(new Map([[event.pubkey, next]]));
-      },
+      cacheRef.current.set(event.pubkey, next);
+      loadTiming.mark('first-profile');
+      setProfiles(new Map(cacheRef.current));
+      // Persist to IndexedDB. Fire-and-forget; failures are harmless.
+      void saveProfiles(new Map([[event.pubkey, next]]));
     };
-    const ask = (authors: string[], opts?: { relaySet: NDKRelaySet }) => {
-      if (authors.length === 0) return;
-      const filter: NDKFilter = { kinds: [METADATA_KIND], authors };
-      subsRef.current.push(subscribeStream(subscribe, [filter], handlers, opts));
+    const ask = (authors: string[], of: NDKRelaySet | 'their own') => {
+      if (authors.length > 0) subsRef.current.push(askForProfiles(subscribe, authors, onEvent, of));
     };
-    ask(unresolved.filter((pubkey) => chosen.has(pubkey)));
+    ask(unresolved.filter((pubkey) => chosen.has(pubkey)), 'their own');
     // Everyone else only from relays Space already uses. With none to name,
     // nobody is asked: leaving the set out would let NDK connect to theirs.
     const known = service?.getKnownRelaySet();
-    if (known) ask(unresolved.filter((pubkey) => !chosen.has(pubkey)), { relaySet: known });
+    if (known) ask(unresolved.filter((pubkey) => !chosen.has(pubkey)), known);
 
     // DELIBERATELY NO CLEANUP HERE. Returning () => sub.stop() looks correct
     // and destroys the feature.
@@ -236,9 +233,7 @@ export function useAuthorProfiles(pubkeys: string[]): AuthorProfiles {
   // which would turn a reconnect into permanently missing avatars.
   useEffect(() => {
     return () => {
-      for (const sub of subsRef.current) {
-        sub.stop();
-      }
+      for (const stop of subsRef.current) stop();
       subsRef.current = [];
       requestedRef.current = new Set();
     };

@@ -16,7 +16,6 @@ const NAMED = [
   '/src/services/groups/useGroupFiles.ts',
   '/src/services/groups/useMembershipWishes.ts',
   '/src/services/profile/useAuthorNotes.ts',
-  '/src/services/profile/useAuthorProfiles.ts',
   '/src/services/profile/useFollowLists.ts',
   '/src/services/social/useEmojiSets.ts',
   '/src/services/social/useNoteThread.ts',
@@ -30,6 +29,7 @@ const CHOSEN: Record<string, string> = {
   '/src/services/activity/useMentions.ts': 'the reader',
   '/src/services/activity/useRecentFiles.ts': 'the reader',
   '/src/services/crdt/nip0a.ts': 'the reader',
+  '/src/services/profile/askForProfiles.ts': 'whoever calls it has to say whose relays; checked below',
   '/src/services/profile/useProfile.ts': 'the reader',
   '/src/services/social/emojiListService.ts': 'the reader',
   '/src/services/social/feedPrefs.ts': 'the reader',
@@ -61,4 +61,12 @@ it('and one that may name a stranger gives a relay set to each of its subscripti
       if (/\bauthors\b|\bfilters?\b/.test(call)) expect(call, path).toMatch(/\brelaySet\b|\bopts\b/);
     }
   }
+});
+
+it("asks a person's own relays for a name only if the reader chose that person", () => {
+  const callers = Object.entries(sources).filter(([path, text]) => /\baskForProfiles\(/.test(code(text)) && !path.endsWith('/askForProfiles.ts'));
+  expect(callers.map(([path]) => path)).toEqual(['/src/services/profile/useAuthorProfiles.ts']);
+  const asks = [...code(callers[0][1]).matchAll(/\bask\((unresolved.*)\);/g)].map((m) => m[1]);
+  expect(asks).toEqual(['unresolved.filter((pubkey) => chosen.has(pubkey)), \'their own\'', 'unresolved.filter((pubkey) => !chosen.has(pubkey)), known']);
+  expect(code(callers[0][1])).toContain('const known = service?.getKnownRelaySet();');
 });

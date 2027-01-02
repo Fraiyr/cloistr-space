@@ -15,8 +15,8 @@
  * The first test fails against that version and passes now.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { renderHook as render, act } from '@testing-library/react';
 
 interface AuthorFilter {
   kinds: number[];
@@ -34,7 +34,7 @@ const subscribe = vi.fn(
   })
 );
 let connected = true;
-const KNOWN = { known: true };
+const KNOWN = { relayUrls: ['wss://known.test/'] };
 const service = { getKnownRelaySet: () => KNOWN };
 
 vi.mock('@/services/nostr', async () => {
@@ -47,10 +47,21 @@ vi.mock('@/services/nostr', async () => {
 
 const { useAuthorProfiles } = await import('./useAuthorProfiles');
 const { useContactsStore } = await import('@/stores/contactsStore');
+const { COLLECT_MS } = await import('./askForProfiles');
+
+/** Questions are collected for a moment before one is sent. */
+const collected = () => act(() => void vi.advanceTimersByTime(COLLECT_MS));
+const renderHook: typeof render = (hook, options) => {
+  const view = render(hook, options);
+  collected();
+  return { ...view, rerender: (props) => (view.rerender(props), collected()) };
+};
+afterEach(() => vi.useRealTimers());
 const follow = (...pubkeys: string[]) =>
   useContactsStore.setState({ contacts: new Map(pubkeys.map((p) => [p, { pubkey: p, isFollowing: true }])) as never });
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   stop.mockClear();
   subscribe.mockClear();
   connected = true;
@@ -203,5 +214,63 @@ describe('useAuthorProfiles', () => {
     expect(result.current.get(pk)?.banner).toBe('https://img.test/b.png');
     act(() => handlers.onEvent(event({ name: 'Old name' }, 9)));
     expect(result.current.get(pk)?.name).toBe('Robin');
+  });
+});
+
+describe('many places on one page', () => {
+  const event = (pubkey: string, name: string, created_at = 10) => ({ pubkey, kind: 0, created_at, content: JSON.stringify({ name }) });
+  const say = (n: number, e: unknown) => act(() => (subscribe.mock.calls[n][2] as { onEvent: (e: unknown) => void }).onEvent(e));
+
+  it('ask one question together, and each learns what it wanted', () => {
+    const posts = Array.from({ length: 80 }, (_, n) => render(() => useAuthorProfiles([`p${n}`, 'everybody'])));
+    collected();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe.mock.calls[0][0][0].authors).toHaveLength(81);
+    say(0, event('everybody', 'Robin'));
+    say(0, event('p7', 'Seven'));
+    expect(posts.every((p) => p.result.current.get('everybody')?.name === 'Robin')).toBe(true);
+    expect(posts.filter((p) => p.result.current.has('p7'))).toHaveLength(1);
+    // It stays open until the last of them is gone.
+    posts.slice(1).forEach((p) => p.unmount());
+    expect(stop).not.toHaveBeenCalled();
+    posts[0].unmount();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('one that comes later gets the answer already there, and what is new', async () => {
+    renderHook(() => useAuthorProfiles(['a']));
+    say(0, event('a', 'Newest', 20));
+    say(0, event('a', 'Older', 5));
+    const late = renderHook(() => useAuthorProfiles(['a']));
+    await act(async () => {});
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(late.result.current.get('a')?.name).toBe('Newest');
+    say(0, event('a', 'Renamed', 30));
+    expect(late.result.current.get('a')?.name).toBe('Renamed');
+  });
+
+  it('gone before the question was sent: nothing is asked; asked again later: asked anew', () => {
+    render(() => useAuthorProfiles(['a'])).unmount();
+    collected();
+    expect(subscribe).not.toHaveBeenCalled();
+    renderHook(() => useAuthorProfiles(['a'])).unmount();
+    renderHook(() => useAuthorProfiles(['a']));
+    expect(subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('left out of a question because nobody waited, somebody is asked about when needed', () => {
+    render(() => useAuthorProfiles(['a']));
+    render(() => useAuthorProfiles(['b'])).unmount();
+    collected();
+    renderHook(() => useAuthorProfiles(['b']));
+    expect(subscribe.mock.calls.map((c) => c[0][0].authors)).toEqual([['a'], ['b']]);
+  });
+
+  it('never puts people into one question whose relays differ', () => {
+    follow('friend');
+    render(() => useAuthorProfiles(['friend']));
+    render(() => useAuthorProfiles(['stranger']));
+    collected();
+    expect(subscribe.mock.calls.map((c) => c[0][0].authors)).toEqual([['friend'], ['stranger']]);
   });
 });

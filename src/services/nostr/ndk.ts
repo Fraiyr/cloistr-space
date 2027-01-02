@@ -24,6 +24,7 @@ import type { SignerInterface } from '@cloistr/auth';
 import { defaultRelays } from '@/config/environment';
 import { RelayAuthPolicy } from './authPolicy';
 import { HomeSignIn } from './homeSignIn';
+import { askPolitely } from './askPolitely';
 import { asksForProject, belongsToProject } from './projectRelays';
 import { withPublishTimeout } from '../headless';
 
@@ -320,6 +321,13 @@ export class NdkService {
     }
   }
 
+  private readonly polite = new WeakMap<NDKRelay, () => void>();
+  private politely(relay: NDKRelay): () => void {
+    const lost = this.polite.get(relay) ?? askPolitely(relay);
+    this.polite.set(relay, lost);
+    return lost;
+  }
+
   /**
    * Keep hearing from a relay.
    *
@@ -332,6 +340,7 @@ export class NdkService {
     if (this.heard.has(relay)) return;
     this.heard.add(relay);
     for (const what of ['connect', 'ready', 'disconnect', 'authed', 'auth', 'notice'] as const) relay.on(what, () => {});
+    relay.on('disconnect', this.politely(relay));
   }
 
   private setupRelayListeners(): void {
@@ -341,6 +350,7 @@ export class NdkService {
       for (const relay of pool.relays.values()) this.keepHearing(relay);
       const add = pool.addRelay.bind(pool);
       pool.addRelay = (relay, connect) => {
+        this.politely(relay); // before it: adding may connect
         add(relay, connect);
         this.keepHearing(relay); // after it: adding begins with such removals
       };

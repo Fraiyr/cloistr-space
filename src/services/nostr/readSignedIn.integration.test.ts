@@ -24,7 +24,7 @@ const owner = getPublicKey(ownerSk);
 const GARDEN = `garden-${owner.slice(0, 16)}-0a0b0c0d`;
 const gardenList = make(39002, '', [['d', GARDEN], ['p', owner], ['p', member]]);
 
-interface Relay { url: string; drop: () => void; close: () => void; say: (e: Event) => void; keep: (e: Event) => void; dialled: number; questions: number; hangsUp?: boolean; /** Takes any sign-in, also one for another connection. */ trusting?: boolean; signedIn: string[] }
+interface Relay { url: string; drop: () => void; close: () => void; say: (e: Event) => void; keep: (e: Event) => void; dialled: number; questions: number; /** Questions it still answers; after that it refuses. */ allowance?: number; hangsUp?: boolean; /** Takes any sign-in, also one for another connection. */ trusting?: boolean; signedIn: string[] }
 /** Until then the relay hears nothing. */
 let slowUntil = 0;
 const closing: (() => void)[] = [];
@@ -71,6 +71,7 @@ async function relay(asks: Asks = 'beside the answer'): Promise<Relay> {
         ws.send(JSON.stringify(['OK', (a as Event).id, true, '']));
       } else if (type === 'REQ') {
         me.questions++;
+        if (me.allowance !== undefined && me.allowance-- <= 0) return ws.send(JSON.stringify(['CLOSED', a, 'rate-limited: there is a bug in the client, no one should be making so many requests']));
         for (const e of mine.length ? mine : [publicOne, secret, list, gardenList]) {
           const wanted = filters.some((f) => f.kinds?.includes(e.kind) && ['#h', '#d'].every((k) => !(k in f) || (f as Record<string, string[]>)[k].includes(e.tags.find((t) => t[0] === k[1])?.[1] ?? '')));
           if (wanted && (e === publicOne || mine.length > 0 || who === member || who === owner)) ws.send(JSON.stringify(['EVENT', a, e]));
@@ -418,4 +419,53 @@ it.each([['one of the person’s own', true], ['one found on the way', false]])(
   await sleep(1000); // long enough for something wrong to come after it
   expect([...new Set(other.signedIn)]).toEqual([getPublicKey(strangerSk)]); // on one connection or two
   expect(log).toEqual([]);
+}, 30_000);
+
+it('refused for asking too much, a question waits and is asked again, ever more rarely, until it is answered', async () => {
+  const at = await relay('never');
+  const service = await space(at, null);
+  await sleep(300);
+  at.allowance = 0;
+  const before = at.questions;
+  const live = listen(service, [{ kinds: [9], '#h': ['open'] }]);
+  const gone = listen(service, [{ kinds: [9], '#h': ['open'], limit: 7 }]);
+  await sleep(400);
+  gone.sub.stop();
+  await sleep(6500);
+  expect(live.log).toEqual([]);
+  // One is still wanted: after about 1, 3 and 7 s, not without end.
+  expect(at.questions - before).toBeLessThanOrEqual(2 + 3);
+  expect(at.questions - before).toBeGreaterThanOrEqual(2 + 2);
+  at.allowance = undefined;
+  await vi.waitFor(() => expect(live.log).toEqual(['for all', 'that was all']), 12_000);
+  at.say(make(9, 'later', [['h', 'open']]));
+  await vi.waitFor(() => expect(live.log).toContain('later'), 3000);
+  expect(gone.log).toEqual([]);
+}, 40_000);
+
+it('a reading refused at first has its answer a moment later', async () => {
+  const at = await relay('never');
+  const service = await space(at, null);
+  await sleep(300);
+  at.allowance = 0;
+  const reading = service.readFromOwnRelays({ kinds: [9], '#h': ['open'], limit: 3 });
+  await sleep(300);
+  at.allowance = undefined;
+  expect((await reading).events.map((e) => e.content)).toEqual(['for all']);
+}, 15_000);
+
+it('after a restart the open questions come a few at a time, and all of them', async () => {
+  const at = await relay('never');
+  const service = await space(at, null);
+  const logs = Array.from({ length: 40 }, (_, n) => listen(service, [{ kinds: [9], '#h': ['open'], limit: n + 1 }]).log);
+  await vi.waitFor(() => expect(logs.every((l) => l.includes('that was all'))).toBe(true), 5000);
+  const before = at.questions;
+  const back = new Promise((r) => service.getNdk().pool.once('relay:connect', r));
+  at.drop();
+  await back;
+  await sleep(800);
+  expect(at.questions - before).toBeLessThan(20);
+  await vi.waitFor(() => expect(at.questions - before).toBeGreaterThanOrEqual(40), 6000);
+  at.say(make(9, 'after it', [['h', 'open']]));
+  await vi.waitFor(() => expect(logs.every((l) => l.includes('after it'))).toBe(true), 3000);
 }, 30_000);
