@@ -515,8 +515,9 @@ function NewThreadForm({
       {isPrivate && where && <MemberPicker groupId={where} selected={members} onChange={setMembers} />}
       {isPrivate && (
         <p className="text-xs text-cloistr-light/60">
-          Private: only you and the people you choose can read it. Private messages are kept for about two days for now.
-          This cannot be changed later.
+          Private: only you and the people you choose can read it. What you write is encrypted. Anyone can see how many
+          such messages exist on the relay and when they were sent, but not by whom, to whom or about what. Private
+          messages are kept for about two days for now. This cannot be changed later.
         </p>
       )}
       {chosen !== undefined && !isPrivate && (

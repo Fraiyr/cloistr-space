@@ -24,7 +24,7 @@ const owner = getPublicKey(ownerSk);
 const GARDEN = `garden-${owner.slice(0, 16)}-0a0b0c0d`;
 const gardenList = make(39002, '', [['d', GARDEN], ['p', owner], ['p', member]]);
 
-interface Relay { url: string; drop: () => void; close: () => void; say: (e: Event) => void; keep: (e: Event) => void }
+interface Relay { url: string; drop: () => void; close: () => void; say: (e: Event) => void; keep: (e: Event) => void; dialled: number; questions: number; hangsUp?: boolean }
 /** Until then the relay hears nothing. */
 let slowUntil = 0;
 const closing: (() => void)[] = [];
@@ -40,13 +40,16 @@ async function relay(asks: Asks = 'beside the answer'): Promise<Relay> {
   const sockets = new Set<WebSocket>();
   const live = new Set<(e: Event) => void>();
   const mine: Event[] = [];
-  const me: Relay = { url: '', keep: (e) => void mine.push(e), say: (e) => live.forEach((l) => l(e)), drop: () => sockets.forEach((s) => s.terminate()), close: () => { sockets.forEach((s) => s.terminate()); wss.close(); } };
+  const me: Relay = { url: '', dialled: 0, questions: 0, keep: (e) => void mine.push(e), say: (e) => live.forEach((l) => l(e)), drop: () => sockets.forEach((s) => s.terminate()), close: () => { sockets.forEach((s) => s.terminate()); wss.close(); } };
   wss.on('connection', (ws) => {
+    me.dialled++;
+    if (me.hangsUp) return void setTimeout(() => ws.terminate(), 20);
     sockets.add(ws);
     let who = '';
     let asked = asks === 'never';
+    const mineToAsk = `c${Math.random()}`;
     const challenge = () => {
-      if (!asked) ws.send(JSON.stringify(['AUTH', `c${Math.random()}`]));
+      if (!asked) ws.send(JSON.stringify(['AUTH', mineToAsk]));
       asked = true;
     };
     if (asks === 'at once') challenge();
@@ -60,9 +63,14 @@ async function relay(asks: Asks = 'beside the answer'): Promise<Relay> {
       }
       const [type, a, ...filters] = message;
       if (type === 'AUTH') {
-        who = (a as Event).pubkey;
+        // As a real relay does: only for the question asked on this very connection.
+        const fits = (a as Event).tags.some((t) => t[0] === 'challenge' && t[1] === mineToAsk);
+        if (fits) who = (a as Event).pubkey;
+        ws.send(JSON.stringify(['OK', (a as Event).id, fits, fits ? '' : 'error: failed to authenticate']));
+      } else if (type === 'EVENT') {
         ws.send(JSON.stringify(['OK', (a as Event).id, true, '']));
       } else if (type === 'REQ') {
+        me.questions++;
         for (const e of mine.length ? mine : [publicOne, secret, list, gardenList]) {
           const wanted = filters.some((f) => f.kinds?.includes(e.kind) && ['#h', '#d'].every((k) => !(k in f) || (f as Record<string, string[]>)[k].includes(e.tags.find((t) => t[0] === k[1])?.[1] ?? '')));
           if (wanted && (e === publicOne || mine.length > 0 || who === member || who === owner)) ws.send(JSON.stringify(['EVENT', a, e]));
@@ -278,4 +286,97 @@ it('nobody signed in: answered at once, not after the whole wait', async () => {
   const since = Date.now();
   expect((await service.fetchFromOwnRelays({ kinds: [9], '#h': ['open'] })).size).toBe(1);
   expect(Date.now() - since).toBeLessThan(2000);
+}, 20_000);
+
+it('a switch of accounts while something asks in the same moment: told once that the next person has signed in', async () => {
+  const service = await space(await relay(), strangerSk, 50);
+  const { log } = listen(service, CHATS);
+  await sleep(1200);
+  let told = 0;
+  service.onProjectSignIn(() => told++);
+  service.setSigner(signer(memberSk, 1500));
+  service.subscribe([{ kinds: [1] }], { closeOnEose: false, relaySet: service.getOwnRelaySet() }, { onEvent: () => {} });
+  await sleep(7000);
+  expect(told).toBe(1);
+  expect(log).toContain('for members');
+}, 30_000);
+
+it('signed out when the relay asked, and signed in later without a reload', async () => {
+  const service = await space(await relay(), null);
+  const { log } = listen(service, CHATS);
+  await sleep(1000);
+  expect(log).toEqual(['for all', 'that was all']);
+  service.setSigner(signer(memberSk, 50));
+  await sleep(2500);
+  expect(log).toContain('for members');
+}, 20_000);
+
+it('down when the page opens, and back after everybody has given up waiting: still no stranger’s answer', async () => {
+  const at = await relay();
+  at.hangsUp = true;
+  const service = await space(at, memberSk, 300);
+  setTimeout(() => (at.hangsUp = false), 9000);
+  const [answer] = await service.probeRelays([at.url], { kinds: [39002], '#d': ['closed'] }, 20_000);
+  expect(answer.status === 'failed' || answer.events.length === 1, JSON.stringify(answer)).toBe(true);
+}, 60_000);
+
+it('a relay that accepts and hangs up is dialled ever more rarely, and bothers no other relay', async () => {
+  const at = await relay();
+  const well = await relay('never');
+  at.hangsUp = true;
+  const service = await space(at, memberSk, 50, [well.url]);
+  listen(service, CHATS);
+  await sleep(500);
+  const before = well.questions;
+  await sleep(20_000);
+  // Two connections to it. NDK by itself dials 12 times in this time; without a count
+  // that lasts it was 28.
+  expect(at.dialled).toBeLessThan(20);
+  expect(well.questions - before).toBeLessThan(3);
+}, 30_000);
+
+it('a relay that asks nobody: a cut connection is back within seconds, also after a switch of accounts', async () => {
+  const at = await relay('never');
+  const service = await space(at, memberSk, 50);
+  const { log } = listen(service, CHATS);
+  await sleep(1000);
+  at.drop();
+  await sleep(1500);
+  at.say(make(9, 'after the cut', [['h', 'open']]));
+  await sleep(300);
+  expect(log).toContain('after the cut');
+  service.setSigner(signer(strangerSk, 50));
+  await sleep(4000);
+  const next = listen(service, CHATS);
+  await sleep(1500);
+  expect(next.log).toContain('for all');
+}, 30_000);
+
+it('switched back and forth, the last one has their own within moments, not after an ever longer wait', async () => {
+  const service = await space(await relay(), memberSk, 50);
+  await sleep(600);
+  for (const sk of [strangerSk, memberSk, strangerSk, memberSk]) {
+    service.setSigner(signer(sk, 50));
+    await sleep(500);
+  }
+  const { log } = listen(service, CHATS);
+  await sleep(2000);
+  expect(log).toContain('for members');
+}, 20_000);
+
+it.each([
+  ['the relay restarts', (_s: NdkService, at: Relay) => at.drop()],
+  ['the account is switched', (s: NdkService) => s.setSigner(signer(memberSk, 50))],
+] as [string, (s: NdkService, at: Relay) => void][])('having sent something, it still notices that the connection is back: %s', async (_what, cut) => {
+  const at = await relay();
+  const service = await space(at, memberSk, 50);
+  const event = service.createEvent();
+  Object.assign(event, { kind: 1, content: 'sent', tags: [] });
+  await service.publish(event);
+  let back = 0;
+  service.getNdk().pool.on('relay:connect', () => back++);
+  cut(service, at);
+  await sleep(3500);
+  expect(back).toBeGreaterThan(0);
+  expect([...service.getRelayStatuses().values()].map((r) => r.status)).toEqual(['connected']);
 }, 20_000);

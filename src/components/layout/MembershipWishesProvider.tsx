@@ -31,6 +31,9 @@ interface Kept {
   /** Requests held against the other devices' word, or whose answer is not coming. */
   checked: ReadonlySet<string>;
   error: string | null;
+  /** How often in a row the record could not be read. Infinity: the person said no
+   *  in their signer, who is not asked again until they do something. */
+  unheard: number;
 }
 
 const keptFor = (me: string | null): Kept => ({
@@ -39,6 +42,7 @@ const keptFor = (me: string | null): Kept => ({
   seen: me ? seenShelf.read(me) : new Set(),
   checked: new Set(),
   error: null,
+  unheard: 0,
 });
 
 export function MembershipWishesProvider({ children }: { children: ReactNode }) {
@@ -50,15 +54,13 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   // A new person starts with nothing of the last one's. Not with a `key`: that
   // would restart the header in the middle of a switch.
   if (kept.me !== me) setKept(keptFor(me));
-  const { decided, seen, checked, error } = kept;
-  /** How often in a row the record could not be read. Infinity: the person said no
-   *  in their signer, who is not asked again until they do something. */
-  const [unheard, setUnheard] = useState(0);
+  const { decided, seen, checked, error, unheard } = kept;
   /** Only while it is still about the same person. */
   const change = useCallback(
     (to: (prev: Kept) => Partial<Kept>) => setKept((prev) => (prev.me === me ? { ...prev, ...to(prev) } : prev)),
     [me],
   );
+  const setUnheard = useCallback((to: (n: number) => number) => change((prev) => ({ unheard: to(prev.unheard) })), [change]);
 
   // An id that names no owner is read-only for everyone, so there is nothing to decide.
   const mine = useMemo(
@@ -86,8 +88,8 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
   }, [mine, wishes, decided, me]);
 
   const record = useMemo(
-    () => (signer && relay ? openDecidedWishes(signer as unknown as ListSigner, relay, () => setUnheard(Infinity)) : null),
-    [signer, relay],
+    () => (signer && relay ? openDecidedWishes(signer as unknown as ListSigner, relay, () => setUnheard(() => Infinity)) : null),
+    [signer, relay, setUnheard],
   );
   const keep = useCallback(
     (ids: Iterable<string>) =>
@@ -145,7 +147,7 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
         ready();
       });
     return () => clearTimeout(late);
-  }, [needsCheck, unchecked, record, keep, change]);
+  }, [needsCheck, unchecked, record, keep, change, setUnheard]);
 
   useEffect(() => {
     if (!unheard || unheard === Infinity || !record || !openKey) return;
@@ -154,12 +156,12 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
         .load()
         .then((state) => {
           keep(state.decidedWishes);
-          setUnheard(0);
+          setUnheard(() => 0);
         })
         .catch(() => setUnheard((n) => n + 1));
     }, Math.min(RETRY_MS * 2 ** (unheard - 1), RETRY_AT_MOST_MS));
     return () => clearTimeout(again);
-  }, [unheard, openKey, record, keep]);
+  }, [unheard, openKey, record, keep, setUnheard]);
 
   // One after another, each on the record as it is then: two at once would both
   // build on the same one, and the later would drop the earlier.
@@ -215,7 +217,7 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
       },
       settle,
       stillOpen: async (groupId, who) => {
-        setUnheard(0);
+        setUnheard(() => 0);
         const ids = idsOf(groupId, who);
         if (!record || ids.length === 0) return true;
         try {
@@ -228,7 +230,7 @@ export function MembershipWishesProvider({ children }: { children: ReactNode }) 
       },
       error,
     };
-  }, [checked, open, seen, me, keep, save, change, idsOf, error, record]);
+  }, [checked, open, seen, me, keep, save, change, idsOf, error, record, setUnheard]);
 
   return (
     <WishDeskContext.Provider value={desk}>

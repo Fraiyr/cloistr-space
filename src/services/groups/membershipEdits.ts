@@ -46,7 +46,9 @@ export type EditRefusal =
   | 'secret-key'
   | 'not-allowed'
   | 'no-first-record'
-  | 'home-silent';
+  | 'home-silent'
+  | 'list-missing'
+  | 'is-owner';
 
 export type EditResult =
   | { ok: true; members: string[] }
@@ -149,8 +151,11 @@ export const REFUSAL_MESSAGE: Record<EditRefusal, string> = {
   'read-failed': 'Could not load this project, try again. Nothing was changed.',
   'no-first-record': NO_FIRST_RECORD,
   'home-silent': `This project's first record is not on your relays, and ${defaultRelays[0]}, which may have it, could not be reached. Try again later. Nothing was changed.`,
+  // Another relay has one, which may be from long ago.
+  'list-missing': `${defaultRelays[0]} has this project but did not give the list you are changing, and the one on your other relays may be out of date. Try again later. Nothing was changed.`,
   'not-allowed':
     'Space could not confirm that you may change this project, so nothing was changed. It may just have been handed over; refresh and try again.',
+  'is-owner': 'The owner cannot be removed, not by themselves either. Hand the project over first. Nothing was changed.',
   'would-empty': 'That would remove the last member. A group needs at least one.',
   'no-change': 'That person is already a member.',
   unreadable:

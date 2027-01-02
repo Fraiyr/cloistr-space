@@ -27,6 +27,8 @@ export interface RelayClient {
   read?(filter: Record<string, unknown>): Promise<{ events: Event[]; answeredBy: number }>;
   /** Space's own default relay, when the user's list leaves it out; else nothing. */
   readHome?(filter: Record<string, unknown>): Promise<Event[]>;
+  /** What the relay that holds the projects has, by itself. Throws when it does not say. */
+  atHome?(filter: Record<string, unknown>): Promise<Event[]>;
   /** A read of every relay, naming those that did not answer. */
   readEvery?(filter: Record<string, unknown>): Promise<{ events: Event[]; unanswered: string[] }>;
 }

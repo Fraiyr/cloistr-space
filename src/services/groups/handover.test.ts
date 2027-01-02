@@ -314,6 +314,27 @@ describe('a previous owner who is made an admin', () => {
   });
 });
 
+it('the owner cannot be removed from the list, not by themselves either', async () => {
+  const w = await handedToBen();
+  await takeOverProject(w.as(BEN), w.relay, w.id());
+  const before = await w.members();
+  expect(await removeGroupMember(w.as(BEN), w.relay, w.id(), BEN)).toEqual({ ok: false, reason: 'is-owner' });
+  expect(await w.members()).toEqual(before);
+});
+
+it('both lists are signed before either is sent: a no to the second leaves the previous ones in force', async () => {
+  const w = await handedToBen();
+  const sent: Event[] = [];
+  const relay: RelayClient = { ...w.relay, publish: async (e) => { sent.push(e); return w.relay.publish(e); } };
+  const ben = w.as(BEN);
+  let asked = 0;
+  const reluctant = { ...ben, signEvent: async (e: UnsignedEvent) => { if (++asked === 2) throw new Error('User rejected'); return ben.signEvent(e); } };
+  await expect(takeOverProject(reluctant, relay, w.id())).rejects.toThrow('User rejected');
+  expect(sent).toEqual([]);
+  expect(await takeOverProject(ben, relay, w.id())).toBe(true);
+  expect(sent.map((e) => e.kind).sort()).toEqual([39001, 39002]);
+});
+
 it('with a relay that never answers: no hand-over and no take over, each naming every silent relay; other edits work', async () => {
   const w = await handedToBen();
   const relay: RelayClient = { ...w.relay, readEvery: async (f) => ({ events: await w.relay.fetch(f), unanswered: ['wss://gone.example', 'wss://slow.example'] }) };

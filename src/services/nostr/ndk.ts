@@ -210,6 +210,9 @@ export class SignerAdapter implements NDKSigner {
 /** How long a read from the user's own relays may take before it counts as failed. */
 export const OWN_RELAY_READ_TIMEOUT_MS = 15_000;
 /** At once the first time, then slower; a relay that is down is not hammered. */
+export const HOLDS_AFTER_MS = 30_000;
+/** How long the other relays may still add something about a project, once ours has answered. */
+export const OTHERS_WAIT_MS = 2000;
 const RECONNECT_AFTER_MS = [250, 2000, 5000, 15_000, 30_000];
 
 export class NdkService {
@@ -226,6 +229,7 @@ export class NdkService {
   private wanted = false;
   /** How often in a row a connection was lost. By connection: NDK keeps two to the same relay. */
   private readonly lost = new Map<NDKRelay, number>();
+  private readonly heard = new WeakSet<NDKRelay>();
 
   constructor(config: NdkServiceConfig = {}) {
     const relayUrls = config.explicitRelayUrls ?? [...defaultRelays];
@@ -302,18 +306,46 @@ export class NdkService {
     }
   }
 
+  /**
+   * Keep hearing from a relay.
+   *
+   * NDK's event emitter drops an event's only listener when asked to remove any
+   * other, and NDK does that after every publish, with one it never added. The pool
+   * then no longer heard that a connection was back, and Space took itself to be
+   * offline until a reload. With a second listener nothing is dropped.
+   */
+  private keepHearing(relay: NDKRelay): void {
+    if (this.heard.has(relay)) return;
+    this.heard.add(relay);
+    for (const what of ['connect', 'ready', 'disconnect', 'authed', 'auth', 'notice'] as const) relay.on(what, () => {});
+  }
+
   private setupRelayListeners(): void {
+    for (const pool of [this.ndk.pool, this.ndk.outboxPool]) {
+      if (!pool?.addRelay) continue;
+      for (const what of ['relay:connect', 'relay:disconnect', 'relay:authed'] as const) pool.on(what, () => {});
+      for (const relay of pool.relays.values()) this.keepHearing(relay);
+      const add = pool.addRelay.bind(pool);
+      pool.addRelay = (relay, connect) => {
+        add(relay, connect);
+        this.keepHearing(relay); // after it: adding begins with such removals
+      };
+    }
+
     this.ndk.pool.on('relay:connect', (relay: NDKRelay) => {
       if (this.isHome(relay)) this.home.connected();
       this.updateRelayStatus(relay.url, 'connected');
-      if (this.lost.delete(relay)) this.askAgain();
+      // Not for one that accepts and hangs up: each time it would be every open
+      // question, at every relay.
+      if (this.lost.has(relay)) setTimeout(() => relay.status >= NDKRelayStatus.CONNECTED && this.askAgain(), 500);
+      this.staysUp(relay);
     });
     // Once back, a relay may still want to know who this is before it gives all.
     this.home.onSignIn(() => this.askAgain());
 
     // Where NDK looks up people's relay lists; the same fault, the same cure.
     this.ndk.outboxPool?.on('relay:disconnect', (relay: NDKRelay) => this.connectAgain(relay));
-    this.ndk.outboxPool?.on('relay:connect', (relay: NDKRelay) => void this.lost.delete(relay));
+    this.ndk.outboxPool?.on('relay:connect', (relay: NDKRelay) => this.staysUp(relay));
 
     this.ndk.pool.on('relay:disconnect', (relay: NDKRelay) => {
       this.updateRelayStatus(relay.url, 'disconnected');
@@ -330,16 +362,50 @@ export class NdkService {
    * NDK connects again by itself only to a relay that did not know us: it looks
    * for the status "connected", and after a sign-in that is "authenticated". So a
    * relay that restarted stayed gone for everybody signed in to it, until they
-   * reloaded. Where NDK is at it already, its connect() ignores this.
+   * reloaded.
    */
   private connectAgain(relay: NDKRelay): void {
     const url = NdkService.normalizeUrl(relay.url);
     if (!this.wanted || !(this.configuredRelays.has(url) || this.projectRelays.includes(url))) return;
     const tries = this.lost.get(relay) ?? 0;
     this.lost.set(relay, tries + 1);
+    // Where NDK does try, it waits up to a minute, and two at once would dial twice
+    // as often. So its try is called off and this one counts.
+    const own = relay.connectivity as unknown as { ws?: WebSocket; reconnectTimeout?: ReturnType<typeof setTimeout> };
+    clearTimeout(own.reconnectTimeout);
+    own.reconnectTimeout = undefined;
     setTimeout(() => {
-      if (this.wanted && relay.status <= NDKRelayStatus.DISCONNECTED) void relay.connect().catch(() => {});
+      // By the socket, not by NDK's status: a sign-in that was under way when the
+      // connection went sets that to "asked to sign in" afterwards, and nothing would
+      // ever connect again. connect() puts a status without a socket right.
+      const alive = own.ws && own.ws.readyState <= 1; // opening or open
+      if (this.wanted && !alive) void relay.connect().catch(() => {});
     }, RECONNECT_AFTER_MS[Math.min(tries, RECONNECT_AFTER_MS.length - 1)]);
+  }
+
+  /**
+   * Close a connection for good, now.
+   *
+   * A socket takes a while to close, and NDK hears of it through the same handler
+   * as for the next one: the old one's end, arriving late, passed for the new one's,
+   * which then stayed unused. So it is no longer listened to. Nor is this a relay
+   * that fails, to be tried ever more rarely.
+   */
+  private letGo(relay: NDKRelay): void {
+    const own = relay.connectivity as unknown as { ws?: WebSocket; onDisconnect(): void };
+    if (own.ws) own.ws.onclose = own.ws.onmessage = own.ws.onerror = own.ws.onopen = null;
+    relay.disconnect();
+    this.lost.delete(relay);
+    own.onDisconnect();
+  }
+
+  /** Only a connection that holds starts the count anew: one that accepts and hangs up would be dialled without end. */
+  private staysUp(relay: NDKRelay): void {
+    const tries = this.lost.get(relay);
+    if (tries === undefined) return;
+    setTimeout(() => {
+      if (relay.status >= NDKRelayStatus.CONNECTED && this.lost.get(relay) === tries) this.lost.delete(relay);
+    }, HOLDS_AFTER_MS);
   }
 
   private isHome(relay: NDKRelay): boolean {
@@ -504,11 +570,11 @@ export class NdkService {
   setSigner(signer: SignerInterface | null): void {
     // The connection stays signed in as whoever it was. Left open, the next
     // account would not get its private projects, and might get the last one's.
-    const before = this.ndk.signer;
-    if (before) {
+    // Nor does it ask a second time who this is, when nobody could say so before.
+    if (this.ndk.signer || this.home.hasAsked()) {
       for (const relay of this.ndk.pool.relays.values()) {
         if (!this.isHome(relay) || relay.status < NDKRelayStatus.CONNECTED) continue;
-        relay.disconnect(); // connectAgain does the rest
+        this.letGo(relay); // connectAgain does the rest
       }
     }
     if (signer) {
@@ -683,6 +749,13 @@ export class NdkService {
     return events;
   }
 
+  /** What the relay that holds the projects has, without what others add. Throws when it does not say. */
+  async readFromProjectRelay(filters: NDKFilter | NDKFilter[]): Promise<NDKEvent[]> {
+    const { events, answeredBy } = await this.readFrom(this.getRelaySetFor([...this.projectRelays]), filters);
+    if (answeredBy === 0) throw new Error('No answer from the relay that holds the projects.');
+    return events;
+  }
+
   /**
    * About a project only Cloistr's relay counts as having answered, and only if it
    * knew who asked: an older member list on another relay, taken for today's, would
@@ -696,9 +769,16 @@ export class NdkService {
     if (!relaySet || !asksForProject(filterArray)) return this.readOnce(relaySet, filterArray);
 
     const others = this.getRelaySetFor(relaySet.relayUrls.map((u) => NdkService.normalizeUrl(u)).filter((u) => !this.projectRelays.includes(u)));
+    const ours = this.home.ask(() => this.readOnce(this.getRelaySetFor([...this.projectRelays]), filterArray, undefined, true));
+    // Once ours has answered, the others only add to it: one that is gone must not
+    // hold up every project for as long as anybody is waited for.
+    const enough = ours.then(
+      ({ answer, asStranger }) => (answer.answeredBy > 0 && !asStranger ? new Promise<void>((r) => setTimeout(r, OTHERS_WAIT_MS)) : new Promise<void>(() => {})),
+      () => new Promise<void>(() => {}),
+    );
     const [home, rest] = await Promise.allSettled([
-      this.home.ask(() => this.readOnce(this.getRelaySetFor([...this.projectRelays]), filterArray)),
-      others ? this.readOnce(others, filterArray) : Promise.reject(new Error('There are no others.')),
+      ours,
+      others ? this.readOnce(others, filterArray, enough) : Promise.reject(new Error('There are no others.')),
     ]);
     if (home.status === 'rejected' && rest.status === 'rejected') throw home.reason;
     const events = new Map<string, NDKEvent>();
@@ -709,23 +789,37 @@ export class NdkService {
     return { events: [...events.values()], answeredBy: counts ? here.answeredBy + elsewhere.answeredBy : 0 };
   }
 
+  /**
+   * @param enough Ends the reading with what has come until then.
+   * @param theirsAlone NDK hands every event to every open question it fits, from
+   *   whichever relay it came. Set where it matters who has it.
+   */
   private readOnce(
     relaySet: NDKRelaySet | undefined,
     filterArray: NDKFilter[],
+    enough?: Promise<void>,
+    theirsAlone = false,
   ): Promise<{ events: NDKEvent[]; answeredBy: number }> {
     return new Promise((resolve, reject) => {
       const events = new Map<string, NDKEvent>();
       let settled = false;
-      let sub: { stop(): void } | undefined;
+      let sub: { stop(): void; eosesSeen?: Set<unknown> } | undefined;
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         sub?.stop();
         reject(new Error('None of your relays answered.'));
       }, OWN_RELAY_READ_TIMEOUT_MS);
+      void enough?.then(() => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        sub?.stop();
+        resolve({ events: [...events.values()], answeredBy: sub?.eosesSeen?.size ?? 0 });
+      });
       sub = this.ndk.subscribe(
         filterArray,
-        { closeOnEose: true, groupable: false, ...(relaySet ? { relaySet } : {}) },
+        { closeOnEose: true, groupable: false, ...(relaySet ? { relaySet } : {}), ...(theirsAlone ? { exclusiveRelay: true } : {}) },
         {
           onEvent: (event: NDKEvent) => {
             events.set(event.id, event);

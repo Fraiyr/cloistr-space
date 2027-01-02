@@ -25,6 +25,7 @@ import {
 
 const toPair = (entry: AdminEntry) => [entry.pubkey, entry.permissions] as const;
 
+const NO_GROUPS: GroupMembership[] = [];
 /** Events kept unchecked per group, newest arrivals kept. */
 const MAX_PENDING_PER_GROUP = 200;
 /** How soon a group may be asked for by id again. */
@@ -152,7 +153,10 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
   const { subscribe, service, isConnected, readFromHomeRelay } = useNdk();
   const { pubkey, isAuthenticated } = useAuthStore();
 
-  const [groups, setGroups] = useState<GroupMembership[]>([]);
+  // With whose they are: until the next account's arrive, it has none. The bell would
+  // go on naming the last one's projects and who wants to join them.
+  const [held, setHeld] = useState<{ me: string; groups: GroupMembership[] } | null>(null);
+  const groups = held && held.me === pubkey ? held.groups : NO_GROUPS;
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -211,7 +215,7 @@ export function useGroups(options: UseGroupsOptions = {}): UseGroupsReturn {
     memberships.sort((a, b) => a.group.name.localeCompare(b.group.name));
 
     joinedRef.current = new Set(memberships.map((m) => m.group.identifier));
-    setGroups(memberships);
+    setHeld({ me: pubkey, groups: memberships });
   }, [pubkey]);
 
   /**
