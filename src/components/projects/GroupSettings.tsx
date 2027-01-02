@@ -278,16 +278,13 @@ function OwnershipTransfer({
       ) : (
         <div className="space-y-3 rounded-lg border border-cloistr-error/20 bg-cloistr-error/5 p-3">
           <p className="text-xs text-cloistr-light/70">
-            Ownership is derived from this group's creation event. This client, and
-            any client that checks that event, will walk the transfer chain to
-            recognise the new owner.
+            The new owner needs to be a member. Members, name and settings stay as they are.
           </p>
           <p className="text-xs text-cloistr-warning">
-            Once transferred, reversing this requires the new owner's cooperation.
+            You and all other admins lose your rights in this project. The new owner starts as its only admin and can name
+            admins again.
           </p>
-          <p className="text-xs text-cloistr-light/70">
-            They need to be a member. Members, name and privacy stay as they are.
-          </p>
+          <p className="text-xs text-cloistr-warning">You cannot take this back yourself: only the new owner can hand it back.</p>
           <Field
             label="New owner (npub or hex pubkey)"
             value={successor}
